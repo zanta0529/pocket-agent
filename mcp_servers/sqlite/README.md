@@ -17,8 +17,9 @@
 | `mcp_servers/sqlite/tools/_common.py` | 共用物件名稱驗證、識別字雙引號跳脫、虛擬表／Shadow Table 辨識、`run_readonly_tool` 樣板方法與遮罩截斷工具 |
 | `mcp_servers/sqlite/tools/schema.py` | 物件清單篩選、強化 Schema 檢視（`table_xinfo` 產生欄、遮罩預設值、複合主鍵順位與外鍵動作）及 `sqlite_get_ddl` |
 | `mcp_servers/sqlite/tools/query.py` | 串流防爆 `SELECT`／`WITH` 查詢、`EXPLAIN QUERY PLAN` 樹狀分析與 `sqlite_switch_database` 安全切換工具 |
-| `mcp_servers/sqlite/tools/health.py` | 空間／WAL／碎片／無主鍵／精準冗餘索引／外鍵健康巡檢與 `sqlite_check_integrity`（受 500 MB 熔斷保護） |
-| `mcp_servers/sqlite/tools/ops.py` | 引擎版本／編譯能力／PRAGMA 中繼資訊（`sqlite_database_info`）與 `dbstat`／`sqlite_stat1` 空間統計（`sqlite_table_stats`） |
+| `mcp_servers/sqlite/tools/health.py` | 空間／WAL／碎片／無主鍵／冗餘索引／未建索引外鍵／`sqlite_stat1` 選擇性巡檢與 `sqlite_check_integrity`（受 500 MB 熔斷保護） |
+| `mcp_servers/sqlite/tools/_storage_stats.py` | 儲存空間統計策略模組（`dbstat('main', 1)` 彙總／單次 `dbstat` B-Tree 明細／`sqlite_stat1` 降級與膨脹預警） |
+| `mcp_servers/sqlite/tools/ops.py` | 引擎版本／編譯能力／PRAGMA 中繼資訊（`sqlite_database_info`）與空間／頁級剖析（`sqlite_table_stats`，受 500 MB 熔斷保護） |
 
 ---
 
@@ -82,7 +83,7 @@ servers:
 
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
-| `sqlite_inspect_health` | 是 | 檢查主檔與 WAL 容量、Freelist 碎片率、缺少主鍵（排除虛擬表）、非 Partial 冗餘前綴索引、外鍵孤兒與受 500 MB 熔斷保護之 `quick_check` | `table_name`（選填）、`include_quick_check`（預設 `True`） |
+| `sqlite_inspect_health` | 是 | 檢查主檔與 WAL 容量、Freelist 碎片率、缺少主鍵（排除虛擬表）、非 Partial 冗餘前綴索引、未建索引之外鍵、外鍵孤兒、`sqlite_stat1` 覆蓋／選擇性與受 500 MB 熔斷保護之 `quick_check` | `table_name`（選填）、`include_quick_check`（預設 `True`） |
 | `sqlite_check_integrity` | **否（較重磁碟 I/O）** | 執行 `PRAGMA quick_check`（`quick`）或 `PRAGMA integrity_check`（`full`，含索引內容一致性），支援單表與外鍵驗證（受 500 MB 熔斷保護） | `table_name`（選填）、`check_mode`（`quick`/`full`）、`include_fk_check`（預設 `True`） |
 
 ### 4. 中繼狀態與空間統計
@@ -90,7 +91,7 @@ servers:
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
 | `sqlite_database_info` | 是 | 查詢 SQLite 版本、編譯能力白名單（`FTS5`／`JSON1`／`RTREE`／`DBSTAT`）、主檔／WAL／SHM 大小、PRAGMA 設定與各類物件統計 | 無 |
-| `sqlite_table_stats` | 是 | 統計各表與索引實體頁數、實佔容量與未用空間 Top N（優先使用 `dbstat`，不支援時優雅降級至 `sqlite_stat1`／結構摘要，絕不執行全表 `COUNT(*)`） | `top_n`（`1`~`50`，預設 `20`） |
+| `sqlite_table_stats` | 是 | 單次掃描統計各表與索引頁數、實佔容量、填充率與未用空間（支援單表下鑽與 `include_btree_detail` Overflow／Leaf／Internal 頁剖析，受 500 MB 全庫熔斷保護並可優雅降級至 `sqlite_stat1`，絕不執行全表 `COUNT(*)`） | `top_n`（`1`~`50`，預設 `20`）、`table_name`（選填）、`include_btree_detail`（預設 `False`） |
 
 ---
 

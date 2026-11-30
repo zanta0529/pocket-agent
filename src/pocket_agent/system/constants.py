@@ -167,6 +167,12 @@ SQLITE_FK_CHECK_MAX_VIOLATIONS = 50  # PRAGMA foreign_key_check 單次最多回�
 SQLITE_QUICK_CHECK_MAX_ERRORS = 10  # PRAGMA quick_check / integrity_check 單次最多回傳錯誤項目數
 SQLITE_TABLE_STATS_DEFAULT_TOP = 20  # sqlite_table_stats 預設回傳空間統計前幾名筆數
 SQLITE_TABLE_STATS_MAX_TOP = 50  # sqlite_table_stats 最大回傳空間統計筆數
+SQLITE_DBSTAT_MAX_BYTES = 500 * 1024 * 1024  # 500 MB: dbstat 全庫掃描安全熔斷上限
+SQLITE_DBSTAT_MIN_WARN_BYTES = 1024 * 1024  # 1 MB: 觸發頁內膨脹／Overflow／過度索引預警之最小物件容量
+SQLITE_OVERFLOW_WARN_RATIO = 0.15  # 單一物件 Overflow 頁佔比預警水位 (15%)
+SQLITE_INTRA_PAGE_UNUSED_WARN_RATIO = 0.30  # 單一物件頁內未用空間佔比預警水位 (30%)
+SQLITE_LOW_CARDINALITY_MIN_ROWS = 1000  # sqlite_stat1 觸發低區分度索引預警之最小估算資料列數
+SQLITE_LOW_CARDINALITY_DUP_RATIO = 0.50  # 前導欄平均重複數佔資料列比例預警水位 (50%)
 
 
 # ==============================================================================

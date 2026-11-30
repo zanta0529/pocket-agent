@@ -7,7 +7,27 @@ from typing import Any
 
 from mcp_servers._shared import CONSTANTS, format_bytes, t, validate_positive_int
 from mcp_servers.sqlite.adapter import SQLITE_ADAPTER
-from mcp_servers.sqlite.tools._common import is_virtual_table_sql, run_readonly_tool, truncate_text
+from mcp_servers.sqlite.tools._common import (
+    is_virtual_table_sql,
+    run_readonly_tool,
+    truncate_text,
+    validate_sqlite_object_name,
+)
+from mcp_servers.sqlite.tools._storage_stats import (
+    DbstatAggregateStrategy,
+    DbstatDetailStrategy,
+    Stat1FallbackStrategy,
+    StorageObjectStat,
+    StorageStatsResult,
+    StorageStatsStrategy,
+    StorageStatsThresholds,
+    collect_storage_stats,
+)
+
+SQLITE_DBSTAT_MAX_BYTES = CONSTANTS.sqlite_dbstat_max_bytes
+SQLITE_DBSTAT_MIN_WARN_BYTES = CONSTANTS.sqlite_dbstat_min_warn_bytes
+SQLITE_OVERFLOW_WARN_RATIO = CONSTANTS.sqlite_overflow_warn_ratio
+SQLITE_INTRA_PAGE_UNUSED_WARN_RATIO = CONSTANTS.sqlite_intra_page_unused_warn_ratio
 
 _CAPABILITY_PREFIXES = (
     "ENABLE_FTS5",
@@ -143,117 +163,241 @@ def sqlite_database_info(db_path: str = "") -> str:
     )
 
 
-def sqlite_table_stats(top_n: int = CONSTANTS.sqlite_table_stats_default_top, db_path: str = "") -> str:
-    """統計資料表與索引之實體頁數與儲存空間佔比（優先使用 dbstat，不支援時降級至 sqlite_stat1／結構摘要）"""
+def _format_storage_item_line(
+    item: StorageObjectStat,
+    *,
+    db_total_bytes: int,
+    meta: dict[str, tuple[str, str]],
+    detailed: bool,
+) -> str:
+    pct = (item.total_bytes / max(1, db_total_bytes)) * 100.0
+    otype, tbl = meta.get(item.name, (item.obj_type, item.tbl_name))
+    kind_str = f"{otype} on {tbl}" if otype == "INDEX" else otype
+    fill_str = ""
+    if item.payload_bytes is not None and item.total_bytes > 0:
+        fill_pct = (item.payload_bytes / item.total_bytes) * 100.0
+        fill_str = f", Fill={fill_pct:.1f}%"
+
+    if not detailed:
+        return (
+            f"- {item.name} [{kind_str}]: {format_bytes(item.total_bytes)} ({pct:.1f}%), "
+            f"Pages={item.pages}, Unused={format_bytes(item.unused_bytes)}{fill_str}"
+        )
+
+    page_detail = ""
+    if item.leaf_pages is not None and item.internal_pages is not None and item.overflow_pages is not None:
+        page_detail = f" (Leaf={item.leaf_pages}, Internal={item.internal_pages}, Overflow={item.overflow_pages})"
+    payload_str = format_bytes(item.payload_bytes) if item.payload_bytes is not None else "N/A"
+    fill_part = (
+        f" ({(item.payload_bytes / item.total_bytes) * 100.0:.1f}%)"
+        if (item.payload_bytes is not None and item.total_bytes > 0)
+        else ""
+    )
+    extra_parts = [
+        f"Pages={item.pages}{page_detail}",
+        f"Payload={payload_str}{fill_part}",
+        f"Unused={format_bytes(item.unused_bytes)}",
+    ]
+    if item.ncell is not None:
+        extra_parts.append(f"Cells={item.ncell}")
+    if item.max_payload is not None:
+        extra_parts.append(f"MaxPayload={format_bytes(item.max_payload)}")
+    return f"- {item.name} [{kind_str}]: {format_bytes(item.total_bytes)} ({pct:.1f}%), " + ", ".join(extra_parts)
+
+
+def _format_storage_stats_output(
+    result: StorageStatsResult,
+    *,
+    clean_table: str,
+    meta: dict[str, tuple[str, str]],
+    detailed: bool,
+) -> str:
+    if result.fallback_rows is not None:
+        if not result.fallback_rows:
+            return t("sqlite_mcp.stats_empty")
+        header = (
+            t(
+                "sqlite_mcp.stats_header_table",
+                table=clean_table,
+                count=len(result.fallback_rows),
+                source=result.source_label,
+            )
+            if clean_table
+            else t(
+                "sqlite_mcp.stats_header",
+                count=len(result.fallback_rows),
+                source=result.source_label,
+            )
+        )
+        lines = [header]
+        for row in result.fallback_rows:
+            lines.append(
+                f"- {row.name}: ApproxRows={row.approx_rows}, Columns={row.col_count}, Indexes={row.idx_count}"
+            )
+        return truncate_text("\n".join(lines))
+
+    if not result.items:
+        return t("sqlite_mcp.stats_empty")
+
+    header = (
+        t(
+            "sqlite_mcp.stats_header_table",
+            table=clean_table,
+            count=len(result.items),
+            source=result.source_label,
+        )
+        if clean_table
+        else t(
+            "sqlite_mcp.stats_header",
+            count=len(result.items),
+            source=result.source_label,
+        )
+    )
+    lines = [header]
+    if result.table_index_summary is not None:
+        _tbl, tbl_bytes, idx_bytes = result.table_index_summary
+        ratio_pct = (idx_bytes / tbl_bytes * 100.0) if tbl_bytes > 0 else 0.0
+        lines.append(
+            t(
+                "sqlite_mcp.stats_table_index_summary",
+                table_size=format_bytes(tbl_bytes),
+                index_size=format_bytes(idx_bytes),
+                ratio=ratio_pct,
+            )
+        )
+
+    for item in result.items:
+        lines.append(
+            _format_storage_item_line(
+                item,
+                db_total_bytes=result.db_total_bytes,
+                meta=meta,
+                detailed=detailed,
+            )
+        )
+
+    if result.warnings:
+        lines.extend(["", t("sqlite_mcp.stats_warnings_header")])
+        lines.extend(f"⚠️ {w}" for w in result.warnings)
+
+    return truncate_text("\n".join(lines))
+
+
+def sqlite_table_stats(
+    top_n: int = CONSTANTS.sqlite_table_stats_default_top,
+    table_name: str = "",
+    include_btree_detail: bool = False,
+    db_path: str = "",
+) -> str:
+    """統計資料表與索引之實體頁數、儲存空間佔比與 B-Tree 明細（具容量熔斷與 sqlite_stat1 降級）"""
     try:
         valid_top = validate_positive_int(top_n, "top_n", max_val=CONSTANTS.sqlite_table_stats_max_top)
+        clean_table = validate_sqlite_object_name(table_name, "table_name")
     except ValueError as exc:
         SQLITE_ADAPTER.audit.log(
             "sqlite_table_stats",
-            f"TABLE_STATS [top_n={top_n!r}]",
+            f"TABLE_STATS [top_n={top_n!r} table={table_name!r}]",
             target=SQLITE_ADAPTER.current_target(db_path),
             status="BLOCKED",
             detail=str(exc),
         )
         return f"[ERROR] {exc}"
 
-    sql_hint = f"SQLITE_TABLE_STATS [top_n={valid_top}]"
+    sql_hint = f"SQLITE_TABLE_STATS [top_n={valid_top} table={clean_table!r} detail={include_btree_detail}]"
 
     def _run(conn: sqlite3.Connection, target: str) -> str:
         cursor = conn.cursor()
+        page_size = int(_scalar_pragma(cursor, "page_size", 4096) or 4096)
+        page_count = int(_scalar_pragma(cursor, "page_count", 0) or 0)
+        freelist_count = int(_scalar_pragma(cursor, "freelist_count", 0) or 0)
+        allocated_bytes = max(0, (page_count - freelist_count) * page_size)
+
+        main_size, _ = _stat_info(Path(target))
+        wal_size, _ = _stat_info(Path(f"{target}-wal"))
+        effective_bytes = (main_size or (page_size * page_count)) + wal_size
+
         cursor.execute(
             "SELECT name, type, tbl_name FROM sqlite_master "
-            "WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%';"
+            "WHERE type IN ('table', 'index') "
+            "AND (name NOT LIKE 'sqlite_%' OR name LIKE 'sqlite_autoindex_%');"
         )
         meta = {str(r[0]): (str(r[1]).upper(), str(r[2])) for r in cursor.fetchall()}
 
-        try:
+        target_names: list[str] | None = None
+        real_table = ""
+        if clean_table:
             cursor.execute(
-                "SELECT name, COUNT(*) AS pages, SUM(pgsize) AS total_bytes, SUM(unused) AS unused_bytes "
-                "FROM dbstat GROUP BY name ORDER BY total_bytes DESC, name ASC LIMIT ?;",
-                (valid_top,),
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? AND name NOT LIKE 'sqlite_%';",
+                (clean_table,),
             )
-            dbstat_rows = cursor.fetchall()
-            if not dbstat_rows:
-                return t("sqlite_mcp.stats_empty")
+            tbl_row = cursor.fetchone()
+            if not tbl_row:
+                SQLITE_ADAPTER.audit.log(
+                    "sqlite_table_stats",
+                    sql_hint,
+                    target=target,
+                    status="NOT_FOUND",
+                    detail=f"not_found={clean_table}",
+                )
+                return t("sqlite_mcp.table_not_found", name=clean_table)
+            real_table = str(tbl_row[0])
+            related_indexes = sorted(
+                obj_name for obj_name, (otype, tbl) in meta.items() if otype == "INDEX" and tbl == real_table
+            )
+            target_names = [real_table, *related_indexes]
 
-            total_row = cursor.execute("SELECT COALESCE(SUM(pgsize), 0) FROM dbstat;").fetchone()
-            db_total_bytes = max(1, int(total_row[0] or 1)) if total_row else 1
-
-            lines = [
-                t(
-                    "sqlite_mcp.stats_header",
-                    count=len(dbstat_rows),
-                    source=t("sqlite_mcp.stats_source_dbstat"),
+        size_guarded = (not real_table) and (effective_bytes > SQLITE_DBSTAT_MAX_BYTES)
+        strategies: list[StorageStatsStrategy]
+        if size_guarded:
+            strategies = [
+                Stat1FallbackStrategy(
+                    size_guarded=True,
+                    effective_bytes=effective_bytes,
+                    max_bytes=SQLITE_DBSTAT_MAX_BYTES,
                 )
             ]
-            for name, pages, total_b, unused_b in dbstat_rows:
-                obj_name = str(name)
-                total_val = int(total_b or 0)
-                unused_val = int(unused_b or 0)
-                pct = (total_val / db_total_bytes) * 100.0
-                otype, tbl = meta.get(obj_name, ("SYSTEM", obj_name))
-                kind_str = f"{otype} on {tbl}" if otype == "INDEX" else otype
-                lines.append(
-                    f"- {obj_name} [{kind_str}]: {format_bytes(total_val)} ({pct:.1f}%), "
-                    f"Pages={int(pages or 0)}, Unused={format_bytes(unused_val)}"
-                )
+        elif include_btree_detail or real_table:
+            strategies = [DbstatDetailStrategy(), Stat1FallbackStrategy()]
+        else:
+            strategies = [DbstatAggregateStrategy(), DbstatDetailStrategy(), Stat1FallbackStrategy()]
 
-            SQLITE_ADAPTER.audit.log(
-                "sqlite_table_stats",
-                sql_hint,
-                target=target,
-                status="OK",
-                detail=f"source=dbstat rows={len(dbstat_rows)}",
-            )
-            return truncate_text("\n".join(lines))
-        except sqlite3.OperationalError:
-            pass
-
-        # 降級路徑：無 dbstat 虛擬表時讀取 sqlite_stat1 與表結構摘要，絕不執行全表 COUNT(*)
-        stat1_rows: dict[str, str] = {}
-        try:
-            cursor.execute("SELECT tbl, stat FROM sqlite_stat1;")
-            for tbl_name, stat_str in cursor.fetchall():
-                stat1_rows.setdefault(str(tbl_name), str(stat_str or "").split(" ", 1)[0])
-        except sqlite3.OperationalError:
-            pass
-
-        cursor.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT ?;",
-            (valid_top,),
+        thresholds = StorageStatsThresholds(
+            min_warn_bytes=SQLITE_DBSTAT_MIN_WARN_BYTES,
+            overflow_warn_ratio=SQLITE_OVERFLOW_WARN_RATIO,
+            intra_page_unused_warn_ratio=SQLITE_INTRA_PAGE_UNUSED_WARN_RATIO,
         )
-        tbl_names = [str(r[0]) for r in cursor.fetchall()]
-        if not tbl_names:
-            return t("sqlite_mcp.stats_empty")
+        result = collect_storage_stats(
+            cursor,
+            strategies,
+            top_n=valid_top,
+            target_names=target_names,
+            target_table=real_table,
+            meta=meta,
+            db_total_bytes=allocated_bytes,
+            thresholds=thresholds,
+        )
 
-        lines = [
-            t(
-                "sqlite_mcp.stats_header",
-                count=len(tbl_names),
-                source=t("sqlite_mcp.stats_source_fallback"),
-            )
-        ]
-        for t_name in tbl_names:
-            col_cnt = len(cursor.execute("SELECT name FROM pragma_table_info(?);", (t_name,)).fetchall())
-            idx_cnt = len(cursor.execute("SELECT name FROM pragma_index_list(?);", (t_name,)).fetchall())
-            est_rows = stat1_rows.get(t_name, "N/A (no sqlite_stat1)")
-            lines.append(f"- {t_name}: ApproxRows={est_rows}, Columns={col_cnt}, Indexes={idx_cnt}")
-
+        row_count = len(result.fallback_rows) if result.fallback_rows is not None else len(result.items)
         SQLITE_ADAPTER.audit.log(
             "sqlite_table_stats",
             sql_hint,
             target=target,
             status="OK",
-            detail=f"source=fallback rows={len(tbl_names)}",
+            detail=f"source={result.audit_source} rows={row_count}",
         )
-        return truncate_text("\n".join(lines))
+        return _format_storage_stats_output(
+            result,
+            clean_table=real_table,
+            meta=meta,
+            detailed=bool(include_btree_detail or real_table),
+        )
 
     return run_readonly_tool(
         "sqlite_table_stats",
         _run,
         sql_hint=sql_hint,
         db_path=db_path,
+        allow_diagnostic_pragmas=True,
         error_key="sqlite_mcp.stats_failed",
     )
 
