@@ -35,45 +35,79 @@ def _get_locales_dir() -> Path:
     return adjacent
 
 
+def _iter_locale_json_files(locale_dir: Path) -> list[Path]:
+    """遞迴列出語系目錄下的所有非隱藏 JSON 檔（依路徑排序）。"""
+    files: list[Path] = []
+    for path in sorted(locale_dir.rglob("*.json")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(locale_dir).parts
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        files.append(path)
+    return files
+
+
 def get_available_locales() -> list[str]:
-    """動態掃描 locales 目錄下所有可用的語系檔（不含 .json 副檔名）。"""
+    """動態掃描 locales 目錄下所有包含語系 JSON 的語系子目錄名稱。"""
     locales_dir = _get_locales_dir()
     if not locales_dir.is_dir():
         return list(SUPPORTED_LOCALES)
 
     found: list[str] = []
-    for f in sorted(locales_dir.glob("*.json")):
-        if f.is_file() and not f.name.startswith("."):
-            found.append(f.stem)
+    for entry in sorted(locales_dir.iterdir()):
+        if entry.is_dir() and not entry.name.startswith(".") and _iter_locale_json_files(entry):
+            found.append(entry.name)
 
     return found if found else list(SUPPORTED_LOCALES)
 
 
 def load_locale(locale: str) -> dict[str, Any]:
-    """載入指定語系之 JSON 翻譯表，具備記憶體快取。"""
+    """載入並合併指定語系目錄下所有 JSON 翻譯表，具備記憶體快取。"""
     if locale in _translations_cache:
         return _translations_cache[locale]
 
+    if not locale or Path(locale).name != locale or locale in (".", ".."):
+        _translations_cache[locale] = {}
+        return {}
+
     locales_dir = _get_locales_dir()
-    file_path = locales_dir / f"{locale}.json"
+    locale_dir = locales_dir / locale
 
-    if not file_path.is_file():
-        log.debug("Locale file not found: %s", file_path)
+    if not locale_dir.is_dir():
+        log.debug("Locale directory not found: %s", locale_dir)
         _translations_cache[locale] = {}
         return {}
 
-    try:
-        with file_path.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-            if isinstance(data, dict):
-                _translations_cache[locale] = data
-                return data
-            _translations_cache[locale] = {}
-            return {}
-    except Exception as e:
-        log.warning("Failed to load locale %s: %s", locale, e)
-        _translations_cache[locale] = {}
-        return {}
+    merged: dict[str, Any] = {}
+    seen_sources: dict[str, str] = {}
+    for file_path in _iter_locale_json_files(locale_dir):
+        rel_name = file_path.relative_to(locale_dir).as_posix()
+        try:
+            with file_path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            log.warning("Failed to load locale file %s/%s: %s", locale, rel_name, e)
+            continue
+
+        if not isinstance(data, dict):
+            log.warning("Locale file %s/%s root must be a JSON object", locale, rel_name)
+            continue
+
+        for namespace, section in data.items():
+            if namespace in seen_sources:
+                log.warning(
+                    "Duplicate top-level namespace '%s' in locale %s (%s overrides %s)",
+                    namespace,
+                    locale,
+                    rel_name,
+                    seen_sources[namespace],
+                )
+            seen_sources[namespace] = rel_name
+            merged[namespace] = section
+
+    _translations_cache[locale] = merged
+    return merged
 
 
 def clear_cache() -> None:

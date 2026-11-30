@@ -1,0 +1,47 @@
+{
+  "mcp_shared": {
+    "invalid_port": "非法的 {env_name} 連接埠數值（必須為 1~65535 之間的整數）。",
+    "invalid_identifier": "非法的 {field_name} 參數格式（僅允許安全識別字字元，且不得以連字號開頭）。",
+    "invalid_host": "非法的 {field_name} 參數格式（僅允許合法的 IPv4、IPv6 或主機名稱）。",
+    "invalid_positive_int": "無效的 {field_name} 參數：{value}（必須為正整數）。",
+    "invalid_positive_int_range": "無效的 {field_name} 參數：{value}（範圍須為 1 ~ {max_val}）。",
+    "tty_password_unavailable": "沒有安全的互動終端機，請由上層注入連線參數。",
+    "tty_password_read_failed": "無法安全讀取密碼，請由上層注入連線參數。",
+    "tty_unavailable": "沒有可用的互動終端機，請於環境變數或 mcp_config.yaml 設定 {hint}；不讀取 MCP stdin。",
+    "output_truncated": "\n\n... [輸出已截斷：超過單次 {max_chars} 字元上限。{hint}]",
+    "db_no_columns": "查詢未產生欄位結果。",
+    "db_empty_result": "查詢結果為空。",
+    "db_query_truncated": "\n\n... (查詢結果已截斷，達單次上限 {max_chars} 字元，已呈現前 {shown_rows} 筆紀錄)\n[提示：若需檢視特定區段資料，請在 SQL 中加入 WHERE 條件或 LIMIT/OFFSET 分頁]",
+    "db_health_truncated": "\n\n... (健康檢查報告已截斷，達單次上限 {max_chars} 字元；建議指定 table_name 或 database 縮小巡檢範圍)",
+    "db_redundant_exact": "{name_a} ({cols_a}) 與 {name_b} ({cols_b}) 欄位完全重複",
+    "db_redundant_prefix": "{name_a} ({cols_a}) 為 {name_b} ({cols_b}) 的冗餘前導索引",
+    "missing_required_param": "缺少必要連線參數：{env_key}。"
+  },
+  "github_mcp": {
+    "pr_ctx_failed": "無法準備 PR 上下文",
+    "pr_title_empty": "PR 標題 (title) 不可為空白。",
+    "pr_title_invalid_chars": "PR 標題 (title) 包含無效的換行或控制字元。",
+    "pr_outbound_blocked": "[ERROR] 安全攔截：PR 內容疑似包含機密（{reason}），已阻斷外發以防外洩。",
+    "pr_create_failed": "無法建立 Pull Request"
+  },
+  "memory_mcp": {
+    "stored": "已成功儲存記憶：{key} = {value}",
+    "empty": "目前沒有任何長期記憶。",
+    "invalid_query": "請提供有效的搜尋關鍵字。",
+    "not_found": "找不到與「{query}」相關的記憶。",
+    "found_header": "找到 {count} 筆最相關的記憶："
+  },
+  "rhel_mcp": {
+    "prompt_host": "請輸入 RHEL 主機 IP 或位址 (RHEL_HOST): ",
+    "prompt_port": "請輸入 SSH 連接埠 (RHEL_SSH_PORT) [預設 22]: ",
+    "prompt_user": "請輸入 {host} 的 SSH 登入帳號 (RHEL_SSH_USER): ",
+    "prompt_password": "請輸入 {user}@{host} 的 SSH 登入密碼: ",
+    "prompt_key_passphrase": "請輸入加密私鑰 {key_name} 的解鎖通行碼 (Passphrase): ",
+    "missing_host": "未提供 RHEL 主機位址 (RHEL_HOST)。",
+    "missing_user": "未提供 SSH 登入帳號 (RHEL_SSH_USER)。",
+    "missing_password": "未提供 SSH 登入密碼 (RHEL_SSH_PASSWORD)；未指定私鑰時必須提供密碼驗證。",
+    "missing_key_passphrase": "加密 SSH 私鑰需要解鎖通行碼 (RHEL_SSH_KEY_PASSPHRASE)。",
+    "invalid_key_path": "指定的 SSH 私鑰檔案不存在或無法存取：{key_path}",
+    "output_truncated": "\n... (輸出過長已截斷，已達 {max_chars} 字元上限)\n[提示：若需檢視後續內容或縮小範圍，請指定更精確的查詢條件、縮短 since 時間範圍，或調整行數上限]"
+  }
+}

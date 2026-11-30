@@ -49,7 +49,7 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 ### 3.1 多語系（i18n）開發規範
 
-- **語系檔維護**：所有使用者可見文字一律維護於 `src/pocket_agent/locales/*.json`（`zh_TW.json`、`en_US.json`），透過 `pocket_agent.system.i18n.t(key, **kwargs)` 讀取，**嚴禁寫死顯示文字或冗餘 `default` 文案**；異動時須同步更新所有語系檔並維持佔位符一致（查無鍵值時直接回傳 `key`）。
+- **語系檔維護**：所有使用者可見文字一律維護於 `src/pocket_agent/locales/<locale>/**/*.json`（如 `zh_TW/`、`en_US/` 下依領域拆分之分檔），透過 `pocket_agent.system.i18n.t(key, **kwargs)` 讀取，**嚴禁寫死顯示文字或冗餘 `default` 文案**；異動時須同步更新所有語系檔並維持佔位符一致（查無鍵值時直接回傳 `key`）。
 - **解析順序**：`set_locale()` ＞ `POCKET_AGENT_LANG` ＞ `config.json` `locale` ＞ `zh_TW`（`setup` 精靈未設定時預設 `en_US`）。
 - **不可翻譯邊界**：內部工具名稱、送往 LLM 的 System Prompt／Instructions、內部狀態前綴（如 `[CONN_AUTH]`、`[ERROR]`、`ConfirmationBridge._is_fs_edit`）及後台 `logging` 訊息不得納入 UI 多語系替換。
 - **獨立模組與測試隔離**：`mcp_servers/` 優先匯入 `mcp_servers._shared.t`；`tests/conftest.py` 透過 `autouse=True` 固定測試語系為 `zh_TW`。
