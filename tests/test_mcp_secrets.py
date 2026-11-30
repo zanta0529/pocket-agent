@@ -557,3 +557,54 @@ def test_pytest_isolates_system_keyring():
     assert keyring.get_password("pocket-agent", "mcp.github.github_token") is None
     with pytest.raises(PasswordDeleteError):
         keyring.delete_password("pocket-agent", "mcp.github.github_token")
+
+
+def test_secret_config_key_classification_and_client_secret_protection(tmp_path):
+    """驗證機密鍵分類精準度、Gemini client_secret 保護、選填不誤報、舊明碼遷移與鎖定保護。"""
+    from pocket_agent.system.config import is_secret_config_key
+
+    assert is_secret_config_key("providers.gemini.client_secret") is True
+    assert is_secret_config_key("providers.openrouter.api_key") is True
+    assert is_secret_config_key("mcp.github.github_token") is True
+    assert is_secret_config_key("GITHUB_TOKEN") is True
+    assert is_secret_config_key("providers.openai.token_url") is False
+    assert is_secret_config_key("system.max_tokens") is False
+    assert is_secret_config_key("oauth_storage.openai-token") is False
+
+    mgr = _isolated_config_manager(tmp_path)
+    kr_store: dict[str, str] = {}
+    with (
+        patch.object(mgr.keyring_provider, "get", side_effect=lambda k: kr_store.get(k)),
+        patch.object(mgr.keyring_provider, "set", side_effect=lambda k, v: kr_store.__setitem__(k, v) or True),
+        patch.object(mgr.keyring_provider, "delete", side_effect=lambda k: kr_store.pop(k, None) is not None),
+    ):
+        # 選填 client_secret 未設定時回傳 default，不拋 MissingKeyException
+        assert mgr.get("providers.gemini.client_secret", "") == ""
+
+        # 寫入 client_secret 時應進 Keyring，config.json 只保留佔位符號
+        mgr.set("providers.gemini.client_secret", "gsec-top-secret-123")
+        raw_cfg = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+        assert raw_cfg["providers"]["gemini"]["client_secret"] == SECRET_PLACEHOLDER_KEYRING
+        assert "gsec-top-secret-123" not in json.dumps(raw_cfg)
+        assert mgr.get("providers.gemini.client_secret", "") == "gsec-top-secret-123"
+
+        # 模擬舊版明碼寫入 config.json：讀取時自動遷移至 Keyring 並清除明碼
+        mgr.json_provider.set("providers.gemini.client_secret", "legacy-plain-secret")
+        mgr.json_provider.save()
+        kr_store.clear()
+        assert mgr.get("providers.gemini.client_secret", "") == "legacy-plain-secret"
+        assert kr_store["providers.gemini.client_secret"] == "legacy-plain-secret"
+        migrated_cfg = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+        assert migrated_cfg["providers"]["gemini"]["client_secret"] == SECRET_PLACEHOLDER_KEYRING
+
+    # 加密庫存在且鎖定時，set 不得覆寫既有加密庫或修改 config.json
+    mgr.encrypted_provider.set("providers.openrouter.api_key", "keep_me")
+    mgr.encrypted_provider.save_vault("pw-vault")
+    mgr_locked = _isolated_config_manager(tmp_path)
+    with (
+        patch.object(mgr_locked.keyring_provider, "set", return_value=False),
+        pytest.raises(AuthException),
+    ):
+        mgr_locked.set("providers.gemini.client_secret", "new-secret-while-locked")
+    assert mgr_locked.unlock("pw-vault") is True
+    assert mgr_locked.encrypted_provider.get("providers.openrouter.api_key") == "keep_me"

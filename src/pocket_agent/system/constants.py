@@ -329,6 +329,46 @@ SECRET_PLACEHOLDERS: tuple[str, ...] = (
     SECRET_PLACEHOLDER_ENCRYPTED,
 )
 
+# 機密設定欄位分類常數（集中維護，避免將 token_url / max_tokens 誤判為機密，或遺漏 client_secret）
+SECRET_CONFIG_EXACT_LEAVES: frozenset[str] = frozenset(
+    {
+        "api_key",
+        "client_secret",
+        "secret",
+        "password",
+        "token",
+        "access_token",
+        "refresh_token",
+        "bearer_token",
+        "github_token",
+    }
+)
+SECRET_CONFIG_SUFFIXES: tuple[str, ...] = (
+    "_api_key",
+    "_secret",
+    "_password",
+    "_token",
+)
+OPTIONAL_SECRET_CONFIG_KEYS: frozenset[str] = frozenset({"providers.gemini.client_secret"})
+
+# 強制人工確認之 MCP 工具硬底線（即使 safe_read_tools 誤設為 "*" 亦不可繞過或納入背景唯讀子代理）
+ALWAYS_CONFIRM_MCP_TOOLS: frozenset[str] = frozenset(
+    {
+        "github_create_pr",
+        "github_update_pr",
+        "github_create_pr_review",
+        "win_rdp_mouse_action",
+        "win_rdp_keyboard_action",
+        "netdiag_diagnose",
+        "netdiag_dns_compare",
+    }
+)
+
+# 會話 HMAC 簽章版本與 Keyring 鍵名常數
+SESSION_SIG_VERSION_LEGACY = 1
+SESSION_SIG_VERSION_CURRENT = 2
+SESSION_HMAC_KEYRING_NAME = "session-hmac-key-v2"
+
 
 @dataclass(frozen=True)
 class SystemConstants:

@@ -38,9 +38,8 @@ class GeminiOAuthProvider(_GeminiBaseProvider):
     @classmethod
     def setup_wizard(cls, config) -> None:
         from rich.console import Console
-        from rich.prompt import Confirm, Prompt
+        from rich.prompt import Prompt
 
-        from pocket_agent.system.auth import _is_expired, _load_token, get_access_token, logout
         from pocket_agent.system.i18n import t
 
         console = Console()
@@ -51,30 +50,29 @@ class GeminiOAuthProvider(_GeminiBaseProvider):
         if new_client_id.strip():
             config.set("providers.gemini.client_id", new_client_id.strip())
 
-        current_client_secret = config.get("providers.gemini.client_secret", "")
-        secret_display = "***" if current_client_secret else unset_label
-        console.print(f"[dim]{t('provider_setup.gemini_client_secret', val=secret_display)}[/dim]")
-        new_client_secret = Prompt.ask(t("provider_setup.enter_client_secret"), default="")
-        if new_client_secret.strip():
-            config.set("providers.gemini.client_secret", new_client_secret.strip())
-
-        token = _load_token(PROVIDER_GEMINI_OAUTH)
-        if token and not _is_expired(token):
-            console.print(f"[green]{t('provider_setup.oauth_logged_in', provider='GEMINI-OAUTH')}[/green]")
-            if not Confirm.ask(t("provider_setup.oauth_relogin"), default=False):
-                console.print()
-                return
-            logout(PROVIDER_GEMINI_OAUTH)
+        cls.prompt_secret(
+            "providers.gemini.client_secret",
+            "Google OAuth Client Secret",
+            config,
+            current_prompt_key="provider_setup.gemini_client_secret",
+            enter_prompt_key="provider_setup.enter_client_secret",
+            updated_prompt_key=None,
+            mask_input=True,
+            password_hint_mask=True,
+        )
 
         client_id_check = config.get("providers.gemini.client_id")
         if not client_id_check:
             console.print(f"[red]{t('provider_setup.gemini_missing_client_id')}[/red]")
             return
 
-        console.print(f"{t('provider_setup.oauth_opening_browser', account='Google')}\n")
-        input(t("provider_setup.press_enter"))
-        get_access_token(provider=PROVIDER_GEMINI_OAUTH)
-        console.print()
+        cls.setup_oauth_flow(
+            PROVIDER_GEMINI_OAUTH,
+            config,
+            account_label="Google",
+            display_label="GEMINI-OAUTH",
+            console=console,
+        )
 
     def _resolve_api_key(self) -> str | None:
         from pocket_agent.system.auth import get_access_token

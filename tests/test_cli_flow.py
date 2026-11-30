@@ -1060,3 +1060,28 @@ def test_confirmation_bridge_panel_style_differs_between_file_edit_and_shell():
         assert fs_body in fs_panel.renderable.plain
         assert shell_title in shell_panel.title
         assert shell_panel.border_style == "bold red"
+
+
+def test_accept_edits_syncs_active_subagents_via_agent_and_confirmation_bridge():
+    """CR-008：確認面板啟用與 Agent.set_accept_edits 皆須同步所有執行中子代理。"""
+    from pocket_agent.core.agent import Agent
+    from pocket_agent.frontend.cli.confirmation import ConfirmationBridge
+
+    parent = Agent(client=Mock(), mcp=Mock(openai_tools=lambda: []), model="m")
+    sub = SimpleNamespace(accept_edits=False)
+    parent.active_subagents.append(sub)
+
+    state = CliState("openai", "m")
+    bridge = object.__new__(ConfirmationBridge)
+    bridge.state = state
+    bridge.agent = parent
+    bridge.renderer = SimpleNamespace(message=Mock())
+
+    bridge._enable_accept_edits()
+    assert state.accept_edits is True
+    assert parent.accept_edits is True
+    assert sub.accept_edits is True
+
+    parent.set_accept_edits(False)
+    assert parent.accept_edits is False
+    assert sub.accept_edits is False

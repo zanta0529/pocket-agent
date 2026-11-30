@@ -26,8 +26,55 @@ class BaseProvider(ABC):
         pass
 
     @staticmethod
-    def prompt_api_key(config_key: str, display_name: str, config) -> None:
-        """共用輔助函式：提示並更新 API Key"""
+    def unlock_vault_interactive(config, console: Any = None) -> bool:
+        """提示使用者輸入主密碼以解鎖加密庫。"""
+        from rich.console import Console
+        from rich.prompt import Prompt
+
+        from pocket_agent.system.i18n import t
+
+        con = console or Console()
+        con.print(f"\n[yellow]{t('provider_setup.vault_locked')}[/yellow]")
+        pwd = Prompt.ask(t("provider_setup.master_password_prompt"), password=True)
+        if config.unlock(pwd):
+            con.print(f"[green]{t('provider_setup.unlock_success')}[/green]\n")
+            return True
+        con.print(f"[red]{t('provider_setup.unlock_failed')}[/red]")
+        return False
+
+    @staticmethod
+    def create_vault_interactive(config, console: Any = None) -> None:
+        """引導使用者建立主密碼並寫入 JWE 加密庫。"""
+        from rich.console import Console
+        from rich.prompt import Prompt
+
+        from pocket_agent.system.i18n import t
+
+        con = console or Console()
+        con.print(f"\n[yellow]{t('provider_setup.vault_creating')}[/yellow]")
+        while True:
+            pwd1 = Prompt.ask(t("provider_setup.set_master_password"), password=True)
+            pwd2 = Prompt.ask(t("provider_setup.confirm_master_password"), password=True)
+            if pwd1 == pwd2 and pwd1:
+                config.encrypted_provider.save_vault(pwd1)
+                con.print(f"[green]{t('provider_setup.vault_created')}[/green]")
+                return
+            con.print(f"[red]{t('provider_setup.password_mismatch')}[/red]")
+
+    @classmethod
+    def prompt_secret(
+        cls,
+        config_key: str,
+        display_name: str,
+        config,
+        *,
+        current_prompt_key: str = "provider_setup.current_api_key",
+        enter_prompt_key: str = "provider_setup.enter_api_key",
+        updated_prompt_key: str | None = "provider_setup.api_key_updated",
+        mask_input: bool = False,
+        password_hint_mask: bool = False,
+    ) -> None:
+        """共用安全輸入樣板（Template Method）：處理加密庫解鎖、遮罩提示、隱藏輸入與建庫儲存。"""
         from rich.console import Console
         from rich.prompt import Prompt
 
@@ -44,34 +91,95 @@ class BaseProvider(ABC):
                 current_key = ""
                 break
             except AuthException:
-                console.print(f"\n[yellow]{t('provider_setup.vault_locked')}[/yellow]")
-                pwd = Prompt.ask(t("provider_setup.master_password_prompt"), password=True)
-                if config.unlock(pwd):
-                    console.print(f"[green]{t('provider_setup.unlock_success')}[/green]\n")
-                    continue
-                else:
-                    console.print(f"[red]{t('provider_setup.unlock_failed')}[/red]")
+                cls.unlock_vault_interactive(config, console)
 
-        key_hint = "*" * 10 + current_key[-4:] if current_key and len(current_key) > 4 else t("provider_setup.unset")
-        console.print(f"[dim]{t('provider_setup.current_api_key', hint=key_hint)}[/dim]")
-        new_key = Prompt.ask(t("provider_setup.enter_api_key", name=display_name), default="")
+        unset_label = t("provider_setup.unset")
+        if password_hint_mask:
+            hint = "***" if current_key else unset_label
+            console.print(f"[dim]{t(current_prompt_key, val=hint)}[/dim]")
+        else:
+            hint = "*" * 10 + current_key[-4:] if current_key and len(current_key) > 4 else unset_label
+            console.print(f"[dim]{t(current_prompt_key, hint=hint)}[/dim]")
+
+        prompt_kwargs: dict[str, Any] = {"default": ""}
+        if mask_input:
+            prompt_kwargs["password"] = True
+        enter_msg = (
+            t(enter_prompt_key)
+            if enter_prompt_key == "provider_setup.enter_client_secret"
+            else t(enter_prompt_key, name=display_name)
+        )
+        new_key = Prompt.ask(enter_msg, **prompt_kwargs)
 
         if new_key.strip():
-            try:
-                config.set(config_key, new_key.strip())
-            except RequireMasterPasswordException:
-                console.print(f"\n[yellow]{t('provider_setup.vault_creating')}[/yellow]")
-                while True:
-                    pwd1 = Prompt.ask(t("provider_setup.set_master_password"), password=True)
-                    pwd2 = Prompt.ask(t("provider_setup.confirm_master_password"), password=True)
-                    if pwd1 == pwd2 and pwd1:
-                        config.encrypted_provider.save_vault(pwd1)
-                        console.print(f"[green]{t('provider_setup.vault_created')}[/green]")
-                        break
-                    else:
-                        console.print(f"[red]{t('provider_setup.password_mismatch')}[/red]")
+            while True:
+                try:
+                    config.set(config_key, new_key.strip())
+                    break
+                except AuthException:
+                    cls.unlock_vault_interactive(config, console)
+                except RequireMasterPasswordException:
+                    cls.create_vault_interactive(config, console)
+                    break
 
-        console.print(f"[green]{t('provider_setup.api_key_updated', name=display_name)}[/green]\n")
+        if updated_prompt_key:
+            console.print(f"[green]{t(updated_prompt_key, name=display_name)}[/green]\n")
+
+    @classmethod
+    def setup_oauth_flow(
+        cls,
+        provider_id: str,
+        config,
+        *,
+        account_label: str,
+        display_label: str,
+        console: Any = None,
+    ) -> None:
+        """共用 OAuth 設定精靈流程（Template Method），支援 JWE 加密庫解鎖與建立。"""
+        from rich.console import Console
+        from rich.prompt import Confirm
+
+        from pocket_agent.system import auth as auth_mod
+        from pocket_agent.system.auth import _is_expired, _load_token, get_access_token, logout
+        from pocket_agent.system.config import AuthException, RequireMasterPasswordException
+        from pocket_agent.system.constants import SECRET_PLACEHOLDER_ENCRYPTED
+        from pocket_agent.system.i18n import t
+
+        con = console or Console()
+        token = None
+        while True:
+            try:
+                token = _load_token(provider_id)
+                break
+            except AuthException:
+                cls.unlock_vault_interactive(config, con)
+
+        if token and not _is_expired(token):
+            con.print(f"[green]{t('provider_setup.oauth_logged_in', provider=display_label)}[/green]")
+            if not Confirm.ask(t("provider_setup.oauth_relogin"), default=False):
+                con.print()
+                return
+            logout(provider_id)
+
+        con.print(f"{t('provider_setup.oauth_opening_browser', account=account_label)}\n")
+        input(t("provider_setup.press_enter"))
+        while True:
+            try:
+                get_access_token(provider=provider_id)
+                break
+            except AuthException:
+                cls.unlock_vault_interactive(config, con)
+            except RequireMasterPasswordException:
+                cls.create_vault_interactive(config, con)
+                norm = auth_mod._normalize_oauth_provider(provider_id)
+                auth_mod._token_store._set_storage_marker(f"{norm}-token", SECRET_PLACEHOLDER_ENCRYPTED)
+                break
+        con.print()
+
+    @classmethod
+    def prompt_api_key(cls, config_key: str, display_name: str, config) -> None:
+        """共用輔助函式：提示並更新 API Key"""
+        cls.prompt_secret(config_key, display_name, config)
 
     @staticmethod
     def is_valid_http_url(url: str) -> bool:

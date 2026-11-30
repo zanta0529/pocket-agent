@@ -289,7 +289,7 @@ def test_prune_sessions_and_cli_command(tmp_path, monkeypatch):
 
     fake_sessions_dir = tmp_path / "sessions"
     monkeypatch.setattr(sess_mod, "SESSIONS_DIR", fake_sessions_dir)
-    monkeypatch.setattr("pocket_agent.core.sessions._CACHED_HMAC_KEY", b"test-key-32-bytes-long-enough-1234")
+    sess_mod._reset_hmac_key_cache()
 
     # 建立三筆測試 session（透過 save_session 並調整 updated_at）
     sess_mod.save_session("cur-sess", [{"role": "user", "content": "current"}], title="目前對話")
@@ -300,10 +300,11 @@ def test_prune_sessions_and_cli_command(tmp_path, monkeypatch):
     old_data = sess_mod.load_session("old-sess")
     old_data["updated_at"] = time.time() - (40 * 86400)
     payload_str = __import__("json").dumps(old_data, ensure_ascii=False)
-    sig = sess_mod._sign_data(payload_str)
+    sig, sig_ver = sess_mod._sign_payload(payload_str)
     sess_mod._path("old-sess").write_text(
         __import__("json").dumps(
             {
+                "sig_version": sig_ver,
                 "signature": sig,
                 "meta": {"id": "old-sess", "title": "舊對話", "updated_at": old_data["updated_at"]},
                 "payload": payload_str,
@@ -342,7 +343,7 @@ def test_prune_ignores_forged_meta_and_mismatched_filename_id(tmp_path, monkeypa
 
     fake_sessions_dir = tmp_path / "sessions"
     monkeypatch.setattr(sess_mod, "SESSIONS_DIR", fake_sessions_dir)
-    monkeypatch.setattr("pocket_agent.core.sessions._CACHED_HMAC_KEY", b"test-key-32-bytes-long-enough-1234")
+    sess_mod._reset_hmac_key_cache()
 
     sess_mod.save_session("cur-sess", [{"role": "user", "content": "current"}], title="目前對話")
     sess_mod.save_session("victim-sess", [{"role": "user", "content": "victim"}], title="受害會話")
@@ -365,10 +366,11 @@ def test_prune_ignores_forged_meta_and_mismatched_filename_id(tmp_path, monkeypa
         },
         ensure_ascii=False,
     )
-    mismatch_sig = sess_mod._sign_data(mismatch_payload)
+    mismatch_sig, mismatch_ver = sess_mod._sign_payload(mismatch_payload)
     (fake_sessions_dir / "mismatched-file.json").write_text(
         json.dumps(
             {
+                "sig_version": mismatch_ver,
                 "signature": mismatch_sig,
                 "meta": {"id": "victim-sess", "title": "假冒檔案", "updated_at": old_ts},
                 "payload": mismatch_payload,

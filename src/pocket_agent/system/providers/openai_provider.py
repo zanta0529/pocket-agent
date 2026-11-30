@@ -19,25 +19,18 @@ class OpenAIProvider(BaseProvider):
     @classmethod
     def setup_wizard(cls, config) -> None:
         from rich.console import Console
-        from rich.prompt import Confirm
 
-        from pocket_agent.system.auth import _is_expired, _load_token, get_access_token, logout
         from pocket_agent.system.i18n import t
 
         console = Console()
         console.print(f"[dim]{t('provider_setup.openai_oauth_hint')}[/dim]\n")
-
-        token = _load_token(PROVIDER_OPENAI)
-        if token and not _is_expired(token):
-            console.print(f"[green]{t('provider_setup.oauth_logged_in', provider='OPENAI')}[/green]")
-            if not Confirm.ask(t("provider_setup.oauth_relogin"), default=False):
-                console.print()
-                return
-            logout(PROVIDER_OPENAI)
-        console.print(f"{t('provider_setup.oauth_opening_browser', account='OPENAI')}\n")
-        input(t("provider_setup.press_enter"))
-        get_access_token(provider=PROVIDER_OPENAI)
-        console.print()
+        cls.setup_oauth_flow(
+            PROVIDER_OPENAI,
+            config,
+            account_label="OPENAI",
+            display_label="OPENAI",
+            console=console,
+        )
 
     def get_client(self) -> Any:
         # 為了避免循環依賴，以及保留 OAuth 邏輯在 auth.py，這裡直接從 auth.py 引入

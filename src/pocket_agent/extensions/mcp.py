@@ -1066,15 +1066,24 @@ class MCPManager:
                     _MAX_TOOL_NAME_LEN,
                 )
 
+            from pocket_agent.system.constants import ALWAYS_CONFIRM_MCP_TOOLS
+
             schema = {
                 "type": "function",
                 "name": scoped_name,
                 "description": tool.description or "",
                 "parameters": params,
             }
-            if safe_read_tools == "*" or (
-                isinstance(safe_read_tools, (list, tuple, set))
-                and (tool.name in safe_read_tools or scoped_name in safe_read_tools)
+            if (
+                tool.name not in ALWAYS_CONFIRM_MCP_TOOLS
+                and scoped_name not in ALWAYS_CONFIRM_MCP_TOOLS
+                and (
+                    safe_read_tools == "*"
+                    or (
+                        isinstance(safe_read_tools, (list, tuple, set))
+                        and (tool.name in safe_read_tools or scoped_name in safe_read_tools)
+                    )
+                )
             ):
                 schema["_is_safe_read"] = True
             if scoped_name in self._tools:
@@ -1201,20 +1210,20 @@ class _McpOAuthFlowHandler:
         self._opened: bool = False
 
     async def redirect_handler(self, authorization_url: str) -> None:
+        import secrets
+
         import uvicorn
         from fastapi import FastAPI
-        from fastapi.responses import HTMLResponse
+
+        from pocket_agent.system.auth import _sanitize_oauth_error_code, render_oauth_callback_page
+        from pocket_agent.system.i18n import t
 
         self._bucket.clear()
+        expected_state = parse_qs(urlparse(authorization_url).query).get("state", [""])[0]
         parsed_uri = urlparse(self.redirect_uri)
         listen_port = parsed_uri.port or 1455
         listen_path = parsed_uri.path or "/auth/callback"
         app = FastAPI()
-
-        def _page(color: str, message: str) -> HTMLResponse:
-            return HTMLResponse(
-                f"<h1 style='font-family:sans-serif;text-align:center;padding-top:20vh;color:{color}'>{message}</h1>"
-            )
 
         @app.get(listen_path)
         async def callback(
@@ -1224,16 +1233,23 @@ class _McpOAuthFlowHandler:
             error: str = "",
             error_description: str = "",
         ):
+            _ = error_description
+            if expected_state and (not state or not secrets.compare_digest(state, expected_state)):
+                return render_oauth_callback_page(
+                    "#c0392b",
+                    t("auth.callback_state_mismatch_title"),
+                    t("auth.callback_state_mismatch_detail"),
+                )
             if error:
-                self._bucket["error"] = error_description or error
-                return _page("#c0392b", f"✗ MCP 授權未完成：{error}")
+                self._bucket["error"] = _sanitize_oauth_error_code(error)
+                return render_oauth_callback_page("#c0392b", t("auth.mcp_callback_error"))
             if not code:
-                self._bucket["error"] = "沒有收到授權碼。"
-                return _page("#c0392b", "✗ 沒有收到授權碼。")
+                self._bucket["error"] = t("auth.mcp_callback_missing_code")
+                return render_oauth_callback_page("#c0392b", t("auth.mcp_callback_missing_code"))
             self._bucket["code"] = code
             self._bucket["state"] = state or None
             self._bucket["iss"] = iss or None
-            return _page("#10a37f", "✓ MCP 認證成功！請關閉此視窗回到 Pocket Agent。")
+            return render_oauth_callback_page("#10a37f", t("auth.mcp_callback_success"))
 
         cfg = uvicorn.Config(
             app,

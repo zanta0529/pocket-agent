@@ -1119,5 +1119,25 @@
     "attachments_sub_clear": "Clear pending attachment queue",
     "attachments_sub_remove": "Remove a pending attachment by index",
     "prune_opt_keep": "Keep only latest N sessions (e.g. --keep 20)"
+  },
+  "auth": {
+    "callback_error_title": "✗ Authorization failed",
+    "callback_error_detail": "The authorization server denied or aborted sign-in. Please close this window and return to Pocket Agent.",
+    "callback_state_mismatch_title": "✗ State mismatch",
+    "callback_state_mismatch_detail": "This may be a stale tab or invalid callback request. Please close this window and retry.",
+    "callback_missing_code": "✗ No authorization code received.",
+    "callback_success": "✓ Authentication succeeded! Please close this window and return to Pocket Agent.",
+    "mcp_callback_error": "✗ MCP authorization failed. Please close this window and return to Pocket Agent.",
+    "mcp_callback_missing_code": "✗ No MCP authorization code received.",
+    "mcp_callback_success": "✓ MCP authentication succeeded! Please close this window and return to Pocket Agent.",
+    "state_mismatch_error": "OAuth state mismatch.",
+    "token_exchange_failed": "Token exchange failed (HTTP {status}){detail}",
+    "keyring_and_vault_failed": "Failed to write to both OS Keyring and JWE encrypted vault; plaintext fallback is strictly forbidden.",
+    "vault_locked_oauth": "OAuth credentials are stored in a locked encrypted vault; please unlock with your master password first.",
+    "logout_success": "✓ Logged out.",
+    "logout_none": "(No saved login credentials found)",
+    "logout_incomplete": "⚠ Logout could not remove all local credentials ({detail}); metadata was kept so you can retry logout.",
+    "logout_vault_locked": "encrypted vault is locked and stored OAuth credentials could not be removed",
+    "logout_legacy_file_warning": "legacy plaintext file {path} could not be safely cleaned; please remove it manually"
   }
 }

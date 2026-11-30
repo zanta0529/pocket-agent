@@ -141,3 +141,35 @@ def test_engine_factory_preserves_explicit_provider_name():
 
     engine = EngineFactory.create("ollamacloud", MagicMock(), "llama3")
     assert engine.provider_name == "ollamacloud"
+
+
+def test_always_confirm_mcp_tools_hard_floor_and_mixed_unc_guard():
+    """即使 safe_read_tools 誤設為 '*'，強制確認工具仍不可標記免確認且混合斜線 UNC 必遭攔截。"""
+    mgr = MCPManager()
+    session = MagicMock()
+    tools = [
+        SimpleNamespace(name="github_create_pr", description="PR", inputSchema={"type": "object", "properties": {}}),
+        SimpleNamespace(name="netdiag_diagnose", description="Net", inputSchema={"type": "object", "properties": {}}),
+        SimpleNamespace(
+            name="win_rdp_mouse_action", description="RDP", inputSchema={"type": "object", "properties": {}}
+        ),
+        SimpleNamespace(
+            name="sqlite_switch_database", description="DB", inputSchema={"type": "object", "properties": {}}
+        ),
+    ]
+    session.list_tools = AsyncMock(return_value=SimpleNamespace(tools=tools))
+    asyncio.run(mgr._register_tools("mixed", session, inject={}, safe_read_tools="*"))
+
+    assert "_is_safe_read" not in mgr._tools["mcp__mixed__github_create_pr"].schema
+    assert "_is_safe_read" not in mgr._tools["mcp__mixed__netdiag_diagnose"].schema
+    assert "_is_safe_read" not in mgr._tools["mcp__mixed__win_rdp_mouse_action"].schema
+    assert mgr._tools["mcp__mixed__sqlite_switch_database"].schema.get("_is_safe_read") is True
+
+    agent = Agent(client=MagicMock(), mcp=mgr, model="m")
+    agent._build_tools()
+    assert agent._needs_mcp_confirm("mcp__mixed__github_create_pr", {}) is True
+    assert agent._needs_mcp_confirm("mcp__mixed__netdiag_diagnose", {}) is True
+    assert agent._needs_mcp_confirm("mcp__mixed__win_rdp_mouse_action", {}) is True
+    assert "mcp__mixed__github_create_pr" not in agent._readonly_safe_tool_set()
+    assert agent._needs_mcp_confirm("mcp__mixed__sqlite_switch_database", {"target_db_path": "/\\evil\\a.db"}) is True
+    assert agent._needs_mcp_confirm("mcp__mixed__sqlite_switch_database", {"target_db_path": "\\/evil/a.db"}) is True

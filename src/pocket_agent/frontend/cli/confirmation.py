@@ -331,9 +331,13 @@ class ConfirmationBridge:
 
     def _enable_accept_edits(self) -> None:
         self.state.accept_edits = True
-        self.agent.accept_edits = True
-        for sub in getattr(self.agent, "active_subagents", []):
-            sub.accept_edits = True
+        setter = getattr(self.agent, "set_accept_edits", None)
+        if callable(setter):
+            setter(True)
+        else:
+            self.agent.accept_edits = True
+            for sub in getattr(self.agent, "active_subagents", []):
+                sub.accept_edits = True
         self.renderer.message(t("confirmation.accept_edits_enabled"), "green")
 
     def _render_confirm_panel(self, command: str, *, is_fs_edit: bool = False) -> Any:

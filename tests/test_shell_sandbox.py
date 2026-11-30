@@ -221,3 +221,24 @@ def test_windows_job_containment_cleanup_is_idempotent_and_thread_safe():
     assert closed_handles == [98765]
     assert containment._job_handle is None
     assert containment._attached is False
+
+
+def test_shell_tool_never_spawns_process_for_non_true_confirmations():
+    """CR-007 回歸：confirm 為 None、非 True 值或拋例外時，Popen 呼叫次數必須為 0。"""
+    import pytest
+
+    cases = [None, lambda _c: False, lambda _c: 1, lambda _c: "yes", lambda _c: object()]
+    for confirm_cb in cases:
+        with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
+            res = call_shell_tool("run_command", {"command": "echo should-not-run"}, confirm=confirm_cb)
+            mock_popen.assert_not_called()
+            assert res
+
+    def _boom(_c):
+        raise RuntimeError("confirm crashed")
+
+    with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
+        res_err = call_shell_tool("run_command", {"command": "echo should-not-run"}, confirm=_boom)
+        mock_popen.assert_not_called()
+        assert res_err
+    _ = pytest  # keep local sanity

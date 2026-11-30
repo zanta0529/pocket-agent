@@ -1119,5 +1119,25 @@
     "attachments_sub_clear": "清空待送附件佇列",
     "attachments_sub_remove": "依編號移除單一待送附件",
     "prune_opt_keep": "僅保留最近 N 筆歷史對話（例如 --keep 20）"
+  },
+  "auth": {
+    "callback_error_title": "✗ 授權未完成",
+    "callback_error_detail": "授權伺服器已拒絕或中止本次登入，請關閉此視窗並回到 Pocket Agent 查看詳情。",
+    "callback_state_mismatch_title": "✗ 驗證碼不符",
+    "callback_state_mismatch_detail": "可能是舊的分頁或無效的回呼請求，請關閉此視窗後重試。",
+    "callback_missing_code": "✗ 沒有收到授權碼。",
+    "callback_success": "✓ 認證成功！請關閉此視窗回到 Pocket Agent。",
+    "mcp_callback_error": "✗ MCP 授權未完成，請關閉此視窗並回到 Pocket Agent。",
+    "mcp_callback_missing_code": "✗ 沒有收到 MCP 授權碼。",
+    "mcp_callback_success": "✓ MCP 認證成功！請關閉此視窗回到 Pocket Agent。",
+    "state_mismatch_error": "授權驗證碼不符 (State mismatch)。",
+    "token_exchange_failed": "Token 交換失敗 (HTTP {status}){detail}",
+    "keyring_and_vault_failed": "系統憑證庫 (Keyring) 與 JWE 加密庫皆無法寫入，基於安全考量拒絕明碼降級儲存。",
+    "vault_locked_oauth": "OAuth 憑證存於加密庫且目前處於鎖定狀態，請先輸入主密碼解鎖。",
+    "logout_success": "✓ 已登出。",
+    "logout_none": "（沒有找到已儲存的登入資訊）",
+    "logout_incomplete": "⚠ 登出未完全清除所有本機憑證（{detail}）；已保留索引以便再次執行登出重試。",
+    "logout_vault_locked": "加密庫處於鎖定狀態，無法清除儲存於其中的 OAuth 憑證",
+    "logout_legacy_file_warning": "舊版明碼檔案 {path} 無法安全清理，請手動刪除"
   }
 }

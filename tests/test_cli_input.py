@@ -284,18 +284,22 @@ def test_slash_command_alias_display_names():
 
 def test_shift_tab_toggles_accept_edits():
     state = CliState("openai", "model")
-    agent = SimpleNamespace(accept_edits=False)
+    sub = SimpleNamespace(accept_edits=False)
+    agent = SimpleNamespace(accept_edits=False, active_subagents=[sub])
     bindings = key_bindings(lambda: False, state=state, agent=agent)
     event = SimpleNamespace(app=SimpleNamespace(invalidate=lambda: None))
     handler = bindings.get_bindings_for_keys((Keys.BackTab,))[-1].handler
 
     assert state.accept_edits is False
     assert agent.accept_edits is False
+    assert sub.accept_edits is False
 
     handler(event)
     assert state.accept_edits is True
     assert agent.accept_edits is True
+    assert sub.accept_edits is True
 
     handler(event)
     assert state.accept_edits is False
     assert agent.accept_edits is False
+    assert sub.accept_edits is False
