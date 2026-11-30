@@ -63,6 +63,11 @@ _SEARCH_EXCLUDED_DIRS = frozenset(
         "__pycache__",
         ".pytest_cache",
         ".ruff_cache",
+        ".cache",
+        ".mypy_cache",
+        ".tox",
+        ".nox",
+        ".eggs",
         "dist",
         "build",
         ".agents",
@@ -1315,6 +1320,7 @@ def iter_workspace_files(
     *,
     max_files: int = SEARCH_MAX_SCAN_FILES,
     is_explicit_file: bool = False,
+    extensions: frozenset[str] | None = None,
 ) -> tuple[list[ScannedFile], bool]:
     """以 os.walk 原地剪枝走訪指定工作區根目錄，回傳 (ScannedFile 清單, 是否達掃描上限)。"""
     try:
@@ -1343,6 +1349,8 @@ def iter_workspace_files(
         if not root.exists():
             continue
         if root.is_file():
+            if extensions is not None and root.suffix.lower() not in extensions:
+                continue
             if not _is_path_allowed_for_search(root, global_user_dir, user_dir_name_lower, workspace_dirs):
                 continue
             try:
@@ -1384,6 +1392,8 @@ def iter_workspace_files(
             filenames.sort(key=str.lower)
             for fname in filenames:
                 check_cancelled()
+                if extensions is not None and Path(fname).suffix.lower() not in extensions:
+                    continue
                 f_path = cur_dir / fname
                 if not _is_path_allowed_for_search(f_path, global_user_dir, user_dir_name_lower, workspace_dirs):
                     continue

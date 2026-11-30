@@ -187,6 +187,7 @@ DEFAULT_SPILLOVER_HEAD_CHARS = 1500  # 輸出溢出落盤時保留的前端啟�
 DEFAULT_SPILLOVER_TAIL_CHARS = 1500  # 輸出溢出落盤時保留的尾端測試結論字元數
 DEFAULT_COMPACTION_KEEP_MESSAGES = 6  # /compact 摘要時保留的最近對話訊息數
 DEFAULT_REPO_MAP_BUDGET_TOKENS = 1024  # AST 鳥瞰地圖佔用的 Token 預算
+REPO_MAP_MAX_SCAN_FILES = 2_000  # Repo Map 單次掃描之 Python 檔案數量防護上限
 DEFAULT_RAG_TOP_K = 5  # 本機 FTS5 檢索預設回傳代碼片段數
 MAX_RAG_TOP_K = 10  # 本機 FTS5 檢索最大片段數
 DEFAULT_RAG_MAX_FILE_LINES = 2000  # 舊版 RAG 索引單檔行數常數（保留向下相容）
