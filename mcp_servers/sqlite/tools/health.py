@@ -25,6 +25,8 @@ SQLITE_QUICK_CHECK_MAX_BYTES = CONSTANTS.sqlite_quick_check_max_bytes
 DB_HEALTH_MAX_TABLES = CONSTANTS.db_health_max_tables
 DB_FRAGMENTATION_WARN_RATIO = CONSTANTS.db_fragmentation_warn_ratio
 DB_FRAGMENTATION_MIN_FREE_BYTES = CONSTANTS.db_fragmentation_min_free_bytes
+SQLITE_LOW_CARDINALITY_MIN_ROWS = CONSTANTS.sqlite_low_cardinality_min_rows
+SQLITE_LOW_CARDINALITY_DUP_RATIO = CONSTANTS.sqlite_low_cardinality_dup_ratio
 
 
 def _stat_file_bytes(path: Path) -> int:
@@ -48,6 +50,138 @@ def _scalar_pragma(cursor: sqlite3.Cursor, pragma_name: str, default: Any = 0) -
         return row[0] if row and row[0] is not None else default
     except Exception:
         return default
+
+
+def _find_unindexed_fks(
+    cursor: sqlite3.Cursor,
+    table_name: str,
+    pk_cols: list[str],
+    covering_prefixes: list[list[str]],
+) -> list[tuple[str, list[str]]]:
+    """找出子表中缺少前導索引（或主鍵）涵蓋之外鍵欄位組合。"""
+    effective_prefixes: list[list[str]] = [[c.lower() for c in cols] for cols in covering_prefixes if cols]
+    if pk_cols:
+        effective_prefixes.append([c.lower() for c in pk_cols])
+
+    try:
+        cursor.execute(
+            "SELECT id, seq, [table], [from] FROM pragma_foreign_key_list(?) ORDER BY id, seq;",
+            (table_name,),
+        )
+        fk_rows = cursor.fetchall()
+    except Exception:
+        return []
+
+    grouped: dict[int, tuple[str, list[str]]] = {}
+    for fk_id, _seq, parent_tbl, from_col in fk_rows:
+        if from_col is None:
+            continue
+        fid = int(fk_id or 0)
+        if fid not in grouped:
+            grouped[fid] = (str(parent_tbl or ""), [])
+        grouped[fid][1].append(str(from_col))
+
+    uncovered: list[tuple[str, list[str]]] = []
+    for parent_tbl, fk_cols in grouped.values():
+        if not fk_cols:
+            continue
+        fk_sorted = sorted(c.lower() for c in fk_cols)
+        k_len = len(fk_sorted)
+        covered = any(len(pref) >= k_len and sorted(pref[:k_len]) == fk_sorted for pref in effective_prefixes)
+        if not covered:
+            uncovered.append((parent_tbl, fk_cols))
+    return uncovered
+
+
+def _inspect_stat1_summary(
+    cursor: sqlite3.Cursor,
+    regular_tables: set[str],
+    non_partial_indexes: set[str],
+    clean_table: str,
+    effective_bytes: int,
+) -> tuple[str, list[str], list[str]]:
+    """分析 sqlite_stat1 統計覆蓋率與索引選擇性（純中繼資料讀取，零全表掃描）。"""
+    warnings_list: list[str] = []
+    selectivity_lines: list[str] = []
+
+    has_stat1 = bool(
+        cursor.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1';").fetchone()
+    )
+    if not has_stat1:
+        if effective_bytes >= DB_FRAGMENTATION_MIN_FREE_BYTES and non_partial_indexes:
+            warnings_list.append(t("sqlite_mcp.health_warn_stat1_missing"))
+        return t("sqlite_mcp.health_stat1_missing"), warnings_list, selectivity_lines
+
+    try:
+        if clean_table:
+            cursor.execute("SELECT tbl, idx, stat FROM sqlite_stat1 WHERE tbl = ?;", (clean_table,))
+        else:
+            cursor.execute("SELECT tbl, idx, stat FROM sqlite_stat1;")
+        stat_rows = cursor.fetchall()
+    except sqlite3.OperationalError:
+        return t("sqlite_mcp.health_stat1_missing"), warnings_list, selectivity_lines
+
+    analyzed_tables: set[str] = set()
+    analyzed_indexes: set[str] = set()
+    for tbl_raw, idx_raw, stat_raw in stat_rows:
+        tbl_name = str(tbl_raw or "")
+        if tbl_name in regular_tables:
+            analyzed_tables.add(tbl_name)
+        if idx_raw is None:
+            continue
+        idx_name = str(idx_raw)
+        if idx_name not in non_partial_indexes:
+            continue
+        analyzed_indexes.add(idx_name)
+        tokens = str(stat_raw or "").split()
+        nums: list[int] = []
+        for tok in tokens:
+            try:
+                nums.append(int(tok))
+            except ValueError:
+                break
+        if len(nums) >= 2:
+            rows_est = nums[0]
+            lead_dup = max(1, nums[1])
+            est_distinct = max(1, rows_est // lead_dup)
+            selectivity_lines.append(
+                f"- {idx_name} (on {tbl_name}): EstRows={rows_est}, LeadColAvgDup={lead_dup} (~{est_distinct} distinct)"
+            )
+            if rows_est >= SQLITE_LOW_CARDINALITY_MIN_ROWS and lead_dup >= rows_est * SQLITE_LOW_CARDINALITY_DUP_RATIO:
+                warnings_list.append(
+                    t(
+                        "sqlite_mcp.health_warn_low_cardinality",
+                        table=tbl_name,
+                        index=idx_name,
+                        rows=rows_est,
+                        avg_dup=lead_dup,
+                    )
+                )
+
+    missing_tables = regular_tables - analyzed_tables
+    missing_indexes = non_partial_indexes - analyzed_indexes
+    if missing_tables or missing_indexes:
+        warnings_list.append(
+            t(
+                "sqlite_mcp.health_warn_stat1_stale",
+                tables=len(missing_tables),
+                indexes=len(missing_indexes),
+            )
+        )
+        summary = t(
+            "sqlite_mcp.health_stat1_present_partial",
+            tables=len(analyzed_tables),
+            indexes=len(analyzed_indexes),
+            missing_tables=len(missing_tables),
+            missing_indexes=len(missing_indexes),
+        )
+    else:
+        summary = t(
+            "sqlite_mcp.health_stat1_present_ok",
+            tables=len(analyzed_tables),
+            indexes=len(analyzed_indexes),
+        )
+    return summary, warnings_list, selectivity_lines
 
 
 def sqlite_inspect_health(
@@ -120,6 +254,8 @@ def sqlite_inspect_health(
         view_count = 0
         overview_lines: list[str] = []
         warnings_list: list[str] = []
+        regular_tables: set[str] = set()
+        non_partial_indexes: set[str] = set()
 
         if free_bytes >= DB_FRAGMENTATION_MIN_FREE_BYTES and total_bytes > 0:
             frag_ratio = free_bytes / total_bytes
@@ -146,11 +282,18 @@ def sqlite_inspect_health(
                 continue
 
             table_count += 1
+            regular_tables.add(t_name)
             cursor.execute("SELECT name, type, [notnull], dflt_value, pk FROM pragma_table_info(?);", (t_name,))
             cols = cursor.fetchall()
-            has_pk = any(bool(c[4]) for c in cols)
+            pk_pairs = sorted(
+                ((int(c[4] or 0), str(c[0])) for c in cols if int(c[4] or 0) > 0),
+                key=lambda item: item[0],
+            )
+            pk_cols = [name for _ord, name in pk_pairs]
+            has_pk = bool(pk_cols)
 
             idx_map: dict[str, tuple[bool, list[str]]] = {}
+            covering_prefixes: list[list[str]] = []
             idx_total = 0
             try:
                 cursor.execute("SELECT name, [unique], origin, partial FROM pragma_index_list(?);", (t_name,))
@@ -162,10 +305,13 @@ def sqlite_inspect_health(
                     is_partial = bool(idx_row[3]) if len(idx_row) > 3 else False
                     if is_partial:
                         continue
+                    non_partial_indexes.add(iname)
                     cursor.execute("SELECT name FROM pragma_index_info(?) ORDER BY seqno;", (iname,))
                     raw_cols = [r[0] for r in cursor.fetchall()]
                     if raw_cols and all(c is not None for c in raw_cols):
-                        idx_map[iname] = (is_uniq, [str(c) for c in raw_cols])
+                        col_names = [str(c) for c in raw_cols]
+                        idx_map[iname] = (is_uniq, col_names)
+                        covering_prefixes.append(col_names)
             except Exception:
                 pass
 
@@ -175,6 +321,24 @@ def sqlite_inspect_health(
                 warnings_list.append(t("sqlite_mcp.health_warn_missing_pk", table=t_name))
             for red_msg in find_redundant_prefix_indexes(idx_map):
                 warnings_list.append(t("sqlite_mcp.health_warn_redundant_idx", table=t_name, msg=red_msg))
+            for parent_tbl, fk_cols in _find_unindexed_fks(cursor, t_name, pk_cols, covering_prefixes):
+                warnings_list.append(
+                    t(
+                        "sqlite_mcp.health_warn_unindexed_fk",
+                        table=t_name,
+                        cols=", ".join(fk_cols),
+                        parent=parent_tbl,
+                    )
+                )
+
+        stat1_summary, stat1_warnings, selectivity_lines = _inspect_stat1_summary(
+            cursor,
+            regular_tables,
+            non_partial_indexes,
+            clean_table,
+            effective_bytes,
+        )
+        warnings_list.extend(stat1_warnings)
 
         scan_skipped = effective_bytes > SQLITE_QUICK_CHECK_MAX_BYTES
         limit_str = format_bytes(SQLITE_QUICK_CHECK_MAX_BYTES)
@@ -270,6 +434,7 @@ def sqlite_inspect_health(
                 ),
                 f"{t('sqlite_mcp.health_label_fk_check')}: {fk_summary}",
                 f"{t('sqlite_mcp.health_label_quick_check')}: {quick_check_summary}",
+                f"{t('sqlite_mcp.health_label_stat1')}: {stat1_summary}",
                 "",
                 t("sqlite_mcp.health_warnings_header"),
             ]
@@ -283,6 +448,9 @@ def sqlite_inspect_health(
 
         report.extend(["", t("sqlite_mcp.health_overview_header")])
         report.extend(overview_lines)
+        if selectivity_lines:
+            report.extend(["", t("sqlite_mcp.health_stat1_section_header")])
+            report.extend(selectivity_lines)
         return truncate_health_report(report, max_chars=CONSTANTS.max_output_chars)
 
     return run_readonly_tool(

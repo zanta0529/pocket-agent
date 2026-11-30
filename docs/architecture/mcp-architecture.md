@@ -206,10 +206,10 @@ Pocket Agent 的解決方案：
 | `sqlite_get_ddl` | 是 | 唯讀取得指定 Table（含附屬 Index 與 Trigger）、View、Index 或 Trigger 之原始 `CREATE` DDL 定義 | `object_name`（必填）、`object_type`（選填）、`include_related`（預設 `True`） |
 | `sqlite_run_select_query` | 是 | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆、截斷即中止、逾時熔斷與機密欄位遮罩） | `query`（必填） |
 | `sqlite_explain_query` | 是 | 執行 `EXPLAIN QUERY PLAN` 分析純 `SELECT`／`WITH` 查詢計畫，並自動標記 `SCAN`、`USE TEMP B-TREE` 與 `CORRELATED` 警訊 | `query`（必填） |
-| `sqlite_inspect_health` | 是 | 執行唯讀健康巡檢（主檔／WAL 大小、碎片率、無主鍵、非 Partial 冗餘索引、外鍵檢查與受 500 MB 熔斷保護之 `PRAGMA quick_check`） | `table_name`（選填）、`include_quick_check`（預設 `True`） |
+| `sqlite_inspect_health` | 是 | 執行唯讀健康巡檢（主檔／WAL 大小、碎片率、無主鍵、非 Partial 冗餘索引、未建索引之外鍵、外鍵檢查、`sqlite_stat1` 選擇性與受 500 MB 熔斷保護之 `PRAGMA quick_check`） | `table_name`（選填）、`include_quick_check`（預設 `True`） |
 | `sqlite_check_integrity` | **否（較重磁碟 I/O）** | 執行 `PRAGMA quick_check`（`quick`）或 `PRAGMA integrity_check`（`full`），支援單表與外鍵驗證（受 500 MB 熔斷保護） | `table_name`（選填）、`check_mode`（`quick`/`full`）、`include_fk_check`（預設 `True`） |
 | `sqlite_database_info` | 是 | 查詢 SQLite 版本、編譯能力白名單（`FTS5`／`JSON1`／`RTREE`／`DBSTAT`）、主檔／WAL／SHM 大小、PRAGMA 設定與物件統計 | 無 |
-| `sqlite_table_stats` | 是 | 統計各表與索引實體頁數與容量佔比 Top N（優先使用 `dbstat`，不支援時優雅降級至 `sqlite_stat1`／結構摘要） | `top_n`（`1`~`50`，預設 `20`） |
+| `sqlite_table_stats` | 是 | 單次掃描統計各表與索引頁數、填充率與未用空間（支援單表下鑽、B-Tree Overflow 頁剖析與 500 MB 全庫熔斷，不支援 `dbstat` 時優雅降級至 `sqlite_stat1`） | `top_n`（`1`~`50`，預設 `20`）、`table_name`（選填）、`include_btree_detail`（預設 `False`） |
 | `sqlite_switch_database` | 是（路徑動態授權） | 於對話中切換目前連線的 SQLite 資料庫檔案；以唯讀連線驗證為合法 SQLite 後才生效，失敗時保留原連線 | `target_db_path`（必填） |
 
 #### 切換資料庫的兩種方式

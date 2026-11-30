@@ -104,6 +104,12 @@ class McpConstants:
     sqlite_quick_check_max_errors: int = 10
     sqlite_table_stats_default_top: int = 20
     sqlite_table_stats_max_top: int = 50
+    sqlite_dbstat_max_bytes: int = 500 * 1024 * 1024
+    sqlite_dbstat_min_warn_bytes: int = 1024 * 1024
+    sqlite_overflow_warn_ratio: float = 0.15
+    sqlite_intra_page_unused_warn_ratio: float = 0.30
+    sqlite_low_cardinality_min_rows: int = 1000
+    sqlite_low_cardinality_dup_ratio: float = 0.50
 
 
 def load_constants() -> McpConstants:
@@ -187,6 +193,12 @@ def load_constants() -> McpConstants:
             sqlite_quick_check_max_errors=sys_const.SQLITE_QUICK_CHECK_MAX_ERRORS,
             sqlite_table_stats_default_top=sys_const.SQLITE_TABLE_STATS_DEFAULT_TOP,
             sqlite_table_stats_max_top=sys_const.SQLITE_TABLE_STATS_MAX_TOP,
+            sqlite_dbstat_max_bytes=sys_const.SQLITE_DBSTAT_MAX_BYTES,
+            sqlite_dbstat_min_warn_bytes=sys_const.SQLITE_DBSTAT_MIN_WARN_BYTES,
+            sqlite_overflow_warn_ratio=sys_const.SQLITE_OVERFLOW_WARN_RATIO,
+            sqlite_intra_page_unused_warn_ratio=sys_const.SQLITE_INTRA_PAGE_UNUSED_WARN_RATIO,
+            sqlite_low_cardinality_min_rows=sys_const.SQLITE_LOW_CARDINALITY_MIN_ROWS,
+            sqlite_low_cardinality_dup_ratio=sys_const.SQLITE_LOW_CARDINALITY_DUP_RATIO,
         )
     except ImportError:
         return McpConstants()

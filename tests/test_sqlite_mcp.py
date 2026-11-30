@@ -656,3 +656,257 @@ def test_sqlite_p0_and_p1_tools_and_registry(tmp_path, monkeypatch):
         "sqlite_database_info",
         "sqlite_table_stats",
     }
+
+
+def test_sqlite_table_stats_single_table_drilldown_and_validation(tmp_path):
+    """驗證 sqlite_table_stats 單表下鑽、附屬索引彙總與非法 table_name 攔截。"""
+    db_file = _create_sample_db(tmp_path / "drill.db")
+
+    users_out = sqlite_mcp.sqlite_table_stats(table_name="users", db_path=str(db_file))
+    assert "[SQLite Table & Index Storage Stats: users]" in users_out
+    if "未啟用 dbstat" not in users_out:
+        assert "表與索引容量彙總" in users_out
+        assert "users [TABLE]" in users_out
+        assert "idx_users_username [INDEX on users]" in users_out
+    else:
+        assert "users: ApproxRows=" in users_out
+
+    dept_out = sqlite_mcp.sqlite_table_stats(table_name="departments", db_path=str(db_file))
+    assert "[SQLite Table & Index Storage Stats: departments]" in dept_out
+    if "未啟用 dbstat" not in dept_out:
+        assert "sqlite_autoindex_departments_1 [INDEX on departments]" in dept_out
+    else:
+        assert "departments: ApproxRows=" in dept_out
+
+    missing_out = sqlite_mcp.sqlite_table_stats(table_name="nonexistent_tbl", db_path=str(db_file))
+    assert "找不到資料表 nonexistent_tbl" in missing_out
+
+    bad_out = sqlite_mcp.sqlite_table_stats(table_name="users; DROP TABLE users", db_path=str(db_file))
+    assert bad_out.startswith("[ERROR]")
+
+
+def test_sqlite_table_stats_size_guard_and_dbstat_fallback(tmp_path, monkeypatch):
+    """驗證全庫 dbstat 容量熔斷保護、單表下鑽豁免，以及無 dbstat 時降級至 sqlite_stat1。"""
+    from mcp_servers.sqlite.tools import _storage_stats as storage_stats_mod
+    from mcp_servers.sqlite.tools import ops as sqlite_ops_tools
+
+    db_file = _create_sample_db(tmp_path / "guard.db")
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.execute("ANALYZE;")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with monkeypatch.context() as m:
+        m.setattr(sqlite_ops_tools, "SQLITE_DBSTAT_MAX_BYTES", 10)
+        guarded_out = sqlite_mcp.sqlite_table_stats(db_path=str(db_file))
+        assert "超過" in guarded_out
+        assert "已略過全庫 dbstat 掃描" in guarded_out
+        assert "ApproxRows=" in guarded_out
+
+        # 指定單表下鑽不受全庫熔斷限制
+        drill_out = sqlite_mcp.sqlite_table_stats(table_name="users", db_path=str(db_file))
+        assert "已略過全庫 dbstat 掃描" not in drill_out
+        assert "[SQLite Table & Index Storage Stats: users]" in drill_out
+
+    # 模擬環境未編譯 ENABLE_DBSTAT_VTAB，強制觸發 Stat1FallbackStrategy
+    monkeypatch.setattr(storage_stats_mod.DbstatAggregateStrategy, "collect", lambda *_a, **_kw: None)
+    monkeypatch.setattr(storage_stats_mod.DbstatDetailStrategy, "collect", lambda *_a, **_kw: None)
+    fallback_out = sqlite_mcp.sqlite_table_stats(db_path=str(db_file))
+    assert "目前 SQLite 未啟用 dbstat 虛擬表" in fallback_out
+    assert "users: ApproxRows=1" in fallback_out
+
+
+def test_sqlite_table_stats_btree_detail_and_bloat_warnings(tmp_path, monkeypatch):
+    """驗證 B-Tree 頁明細格式與頁內膨脹／Overflow／過度索引預警邏輯。"""
+    from mcp_servers.sqlite.tools import _storage_stats as storage_stats_mod
+    from mcp_servers.sqlite.tools import ops as sqlite_ops_tools
+
+    thresholds = storage_stats_mod.StorageStatsThresholds(
+        min_warn_bytes=1024,
+        overflow_warn_ratio=0.15,
+        intra_page_unused_warn_ratio=0.30,
+    )
+    sample_items = [
+        storage_stats_mod.StorageObjectStat(
+            name="big_tbl",
+            obj_type="TABLE",
+            tbl_name="big_tbl",
+            pages=100,
+            total_bytes=409_600,
+            unused_bytes=204_800,
+            payload_bytes=180_000,
+            ncell=500,
+            max_payload=8192,
+            leaf_pages=70,
+            internal_pages=5,
+            overflow_pages=25,
+        ),
+        storage_stats_mod.StorageObjectStat(
+            name="idx_big_tbl_a",
+            obj_type="INDEX",
+            tbl_name="big_tbl",
+            pages=120,
+            total_bytes=491_520,
+            unused_bytes=10_000,
+            payload_bytes=450_000,
+            ncell=500,
+            max_payload=64,
+            leaf_pages=115,
+            internal_pages=5,
+            overflow_pages=0,
+        ),
+    ]
+    warnings = storage_stats_mod.build_storage_warnings(
+        sample_items,
+        thresholds,
+        table_index_summary=("big_tbl", 409_600, 491_520),
+    )
+    joined_warn = "\n".join(warnings)
+    assert "[Intra-Page Bloat]" in joined_warn
+    assert "[Overflow Pages]" in joined_warn
+    assert "[Heavy Indexing]" in joined_warn
+
+    # 驗證 B-Tree 明細格式化與表／索引佔比輸出（不依賴宿主機是否編譯 ENABLE_DBSTAT_VTAB）
+    stub_result = storage_stats_mod.StorageStatsResult(
+        source_label="dbstat 虛擬表",
+        audit_source="dbstat",
+        items=sample_items,
+        db_total_bytes=901_120,
+        warnings=warnings,
+        table_index_summary=("big_tbl", 409_600, 491_520),
+    )
+    rendered = sqlite_ops_tools._format_storage_stats_output(
+        stub_result,
+        clean_table="big_tbl",
+        meta={"big_tbl": ("TABLE", "big_tbl"), "idx_big_tbl_a": ("INDEX", "big_tbl")},
+        detailed=True,
+    )
+    assert "big_tbl [TABLE]" in rendered
+    assert "Leaf=70, Internal=5, Overflow=25" in rendered
+    assert "Payload=" in rendered
+    assert "MaxPayload=" in rendered
+    assert "表與索引容量彙總" in rendered
+    assert "[Storage Warnings]" in rendered
+
+    # 實庫測試 include_btree_detail=True 與 Overflow 頁輸出（依宿主環境是否支援 dbstat 分支驗證）
+    db_file = tmp_path / "overflow.db"
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.execute("CREATE TABLE blobs (id INTEGER PRIMARY KEY, body TEXT);")
+        conn.execute("INSERT INTO blobs (body) VALUES (?);", ("X" * 20_000,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(sqlite_ops_tools, "SQLITE_DBSTAT_MIN_WARN_BYTES", 1024)
+    detail_out = sqlite_mcp.sqlite_table_stats(include_btree_detail=True, db_path=str(db_file))
+    if "未啟用 dbstat" not in detail_out:
+        assert "blobs [TABLE]" in detail_out
+        assert "Leaf=" in detail_out
+        assert "Overflow=" in detail_out
+        assert "Payload=" in detail_out
+        assert "MaxPayload=" in detail_out
+        assert "[Overflow Pages]" in detail_out
+    else:
+        assert "目前 SQLite 未啟用 dbstat 虛擬表" in detail_out
+        assert "blobs: ApproxRows=" in detail_out
+
+
+def test_sqlite_inspect_health_unindexed_fk_detection(tmp_path):
+    """驗證未建立索引之外鍵偵測（含單欄、複合前導欄、INTEGER PRIMARY KEY 與排除 Partial Index）。"""
+    db_file = tmp_path / "fk_idx.db"
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE parents (id INTEGER PRIMARY KEY);
+            CREATE TABLE child_unindexed (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER,
+                FOREIGN KEY (parent_id) REFERENCES parents(id)
+            );
+            CREATE TABLE child_partial_only (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER,
+                active INTEGER,
+                FOREIGN KEY (parent_id) REFERENCES parents(id)
+            );
+            CREATE INDEX idx_partial_fk ON child_partial_only(parent_id) WHERE active = 1;
+            CREATE TABLE child_indexed_comp (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER,
+                tag TEXT,
+                FOREIGN KEY (parent_id) REFERENCES parents(id)
+            );
+            CREATE INDEX idx_comp_fk ON child_indexed_comp(parent_id, tag);
+            CREATE TABLE child_pk_fk (
+                parent_id INTEGER PRIMARY KEY,
+                FOREIGN KEY (parent_id) REFERENCES parents(id)
+            );
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    out = sqlite_mcp.sqlite_inspect_health(db_path=str(db_file))
+    assert "[Unindexed FK] child_unindexed (parent_id) -> 參照 parents" in out
+    assert "[Unindexed FK] child_partial_only (parent_id) -> 參照 parents" in out
+    assert "[Unindexed FK] child_indexed_comp" not in out
+    assert "[Unindexed FK] child_pk_fk" not in out
+
+
+def test_sqlite_inspect_health_stat1_summary_stale_and_low_cardinality(tmp_path, monkeypatch):
+    """驗證 sqlite_stat1 統計摘要、低區分度索引預警、過期統計與無統計大庫警示。"""
+    db_file = tmp_path / "stat1.db"
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE events (id INTEGER PRIMARY KEY, is_done INTEGER NOT NULL);
+            CREATE INDEX idx_events_done ON events(is_done);
+            """
+        )
+        conn.executemany(
+            "INSERT INTO events (is_done) VALUES (?);",
+            [(0,) for _ in range(30)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 未執行 ANALYZE 且模擬超過門檻的大庫：應提示 [Missing ANALYZE]
+    with monkeypatch.context() as m:
+        m.setattr(sqlite_health_tools, "DB_FRAGMENTATION_MIN_FREE_BYTES", 10)
+        missing_out = sqlite_mcp.sqlite_inspect_health(db_path=str(db_file))
+        assert "最佳化統計 (sqlite_stat1): 未建立" in missing_out
+        assert "[Missing ANALYZE]" in missing_out
+
+    # 執行 ANALYZE 並降低列數門檻驗證選擇性與低區分度預警
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.execute("ANALYZE;")
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(sqlite_health_tools, "SQLITE_LOW_CARDINALITY_MIN_ROWS", 10)
+    analyzed_out = sqlite_mcp.sqlite_inspect_health(db_path=str(db_file))
+    assert "最佳化統計 (sqlite_stat1): OK" in analyzed_out
+    assert "[Index Selectivity (sqlite_stat1)]" in analyzed_out
+    assert "idx_events_done (on events): EstRows=30, LeadColAvgDup=30" in analyzed_out
+    assert "[Low-Cardinality Index] events.idx_events_done" in analyzed_out
+
+    # 新增未分析的新表後，應偵測到過期／不完整統計
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.execute("CREATE TABLE late_tbl (id INTEGER PRIMARY KEY, code TEXT);")
+        conn.commit()
+    finally:
+        conn.close()
+
+    stale_out = sqlite_mcp.sqlite_inspect_health(db_path=str(db_file))
+    assert "最佳化統計 (sqlite_stat1): 部分覆蓋" in stale_out
+    assert "[Stale ANALYZE]" in stale_out
