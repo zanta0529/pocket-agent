@@ -16,8 +16,27 @@ from pocket_agent.system import auth, updater
 # ============================================================================
 # 1. auth.py：Token 儲存防禦性交易機制
 # ============================================================================
-def test_auth_save_chunked_failure_keeps_old_token(monkeypatch):
+def _isolated_auth_cfg(tmp_path: Path):
+    from pocket_agent.system.config import (
+        ConfigManager,
+        EncryptedConfigProvider,
+        JsonConfigProvider,
+        KeyringConfigProvider,
+    )
+
+    mgr = ConfigManager.__new__(ConfigManager)
+    mgr.json_provider = JsonConfigProvider(tmp_path / "config.json")
+    mgr.keyring_provider = KeyringConfigProvider()
+    mgr.encrypted_provider = EncryptedConfigProvider(tmp_path / "secrets.json")
+    mgr.providers = [mgr.keyring_provider, mgr.encrypted_provider, mgr.json_provider]
+    return mgr
+
+
+def test_auth_save_chunked_failure_keeps_old_token(tmp_path, monkeypatch):
     """驗證新長 Token 在切塊寫入失敗時，既有的有效 Token 完好無缺且能正常載入。"""
+    from pocket_agent.system.config import RequireMasterPasswordException
+
+    monkeypatch.setattr(auth, "config", _isolated_auth_cfg(tmp_path))
     store: dict[str, str] = {}
 
     def fake_get_password(service, key):
@@ -38,7 +57,7 @@ def test_auth_save_chunked_failure_keeps_old_token(monkeypatch):
     auth._save_token("openai", old_token)
     assert auth._load_token("openai")["access_token"] == "original_valid_access_token"
 
-    # 2. 模擬儲存需要切塊的新長 Token，但在寫入第二個切塊時發生例外
+    # 2. 模擬儲存需要切塊的新長 Token，但在寫入第二個切塊時發生例外（且 JWE 尚未建立）
     new_token = {"access_token": "new_long_token_" * 150, "expires_in": 3600}
     real_set = fake_set_password
     set_count = 0
@@ -52,7 +71,7 @@ def test_auth_save_chunked_failure_keeps_old_token(monkeypatch):
 
     monkeypatch.setattr(auth.keyring, "set_password", failing_set_password)
 
-    with pytest.raises(RuntimeError, match="系統憑證庫 \\(Keyring\\) 寫入失敗"):
+    with pytest.raises(RequireMasterPasswordException):
         auth._save_token("openai", new_token)
 
     # 3. 驗證原 Token 依然存在且完全可載入
@@ -62,8 +81,11 @@ def test_auth_save_chunked_failure_keeps_old_token(monkeypatch):
     assert loaded["access_token"] == "original_valid_access_token"
 
 
-def test_auth_save_short_token_failure_keeps_old_token(monkeypatch):
+def test_auth_save_short_token_failure_keeps_old_token(tmp_path, monkeypatch):
     """驗證新短 Token 寫入失敗時，既有的切塊 Token 不會被提前刪除。"""
+    from pocket_agent.system.config import RequireMasterPasswordException
+
+    monkeypatch.setattr(auth, "config", _isolated_auth_cfg(tmp_path))
     store: dict[str, str] = {}
 
     monkeypatch.setattr(auth.keyring, "get_password", lambda s, k: store.get(f"{s}:{k}"))
@@ -75,13 +97,13 @@ def test_auth_save_short_token_failure_keeps_old_token(monkeypatch):
     auth._save_token("openai", long_token)
     assert auth._load_token("openai")["access_token"].startswith("long_token_chunked_")
 
-    # 模擬寫入新短 Token 時 set_password 失敗
+    # 模擬寫入新短 Token 時 set_password 失敗（且 JWE 尚未建立）
     def failing_set(s, k, v):
         raise RuntimeError("Write failed")
 
     monkeypatch.setattr(auth.keyring, "set_password", failing_set)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RequireMasterPasswordException):
         auth._save_token("openai", {"access_token": "short", "expires_in": 3600})
 
     # 原長 Token 應不受影響
@@ -129,6 +151,8 @@ def test_sessions_salt_concurrency_race(tmp_path, monkeypatch):
 
 def test_sessions_default_fixture_isolates_user_home(_isolate_pocket_user_dir):
     """驗證預設 pytest fixture 透過 user_dir() 隔離會話目錄、salt 路徑與 HMAC 快取。"""
+    import json
+
     from pocket_agent.system.constants import USER_DATA_DIR_NAME
 
     real_user_dir = Path.home() / USER_DATA_DIR_NAME
@@ -138,11 +162,18 @@ def test_sessions_default_fixture_isolates_user_home(_isolate_pocket_user_dir):
     assert sessions._session_salt_path() == _isolate_pocket_user_dir / "session_salt"
     assert sessions._sessions_dir().resolve() != (real_user_dir / "sessions").resolve()
     assert sessions._session_salt_path().resolve() != (real_user_dir / "session_salt").resolve()
+    assert sessions._CACHED_V2_HMAC_KEY is None
     assert sessions._CACHED_HMAC_KEY is None
     assert sessions._CACHED_LEGACY_HMAC_KEY is None
 
     sessions.save_session("isolated-default-sess", [{"role": "user", "content": "isolated"}])
-    assert (_isolate_pocket_user_dir / "sessions" / "isolated-default-sess.json").is_file()
+    saved_path = _isolate_pocket_user_dir / "sessions" / "isolated-default-sess.json"
+    assert saved_path.is_file()
+    saved_data = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved_data["sig_version"] == 2
+    assert sessions._CACHED_V2_HMAC_KEY is not None
+
+    sessions._get_hmac_key()
     assert (_isolate_pocket_user_dir / "session_salt").is_file()
 
 

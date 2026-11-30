@@ -426,8 +426,8 @@ class McpCommand(CliCommand):
             return CommandResult()
 
         clean = raw_path.strip().strip("'\"")
-        # 必須早於任何 Path 解析，避免 UNC 路徑觸發 SMB 認證外洩
-        if not clean or clean.startswith(("\\\\", "//")):
+        # 必須早於任何 Path 解析，避免 UNC／混合斜線網路路徑觸發 SMB 認證外洩
+        if not clean or clean.startswith(("\\\\", "//", "/\\", "\\/")):
             ctx.renderer.message(t("misc_cmd.mcp_sqlite_unc_rejected"), "red")
             return CommandResult()
 

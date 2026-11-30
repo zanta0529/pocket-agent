@@ -3,20 +3,38 @@
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import tempfile
 import time
+from abc import ABC, abstractmethod
 from pathlib import Path
 
 from pocket_agent.system import paths
+from pocket_agent.system.constants import (
+    SESSION_HMAC_KEYRING_NAME,
+    SESSION_SIG_VERSION_CURRENT,
+    SESSION_SIG_VERSION_LEGACY,
+)
+
+log = logging.getLogger("pocket-agent")
 
 SESSIONS_DIR: Path | None = None
 SESSION_SALT_PATH: Path | None = None
 PBKDF2_ITERATIONS = 600_000
 LEGACY_PBKDF2_ITERATIONS = 100_000
 
+_CACHED_V2_HMAC_KEY: bytes | None = None
 _CACHED_HMAC_KEY: bytes | None = None
 _CACHED_LEGACY_HMAC_KEY: bytes | None = None
+
+
+def _reset_hmac_key_cache() -> None:
+    """清除會話 HMAC 金鑰記憶體快取（供測試隔離使用）。"""
+    global _CACHED_V2_HMAC_KEY, _CACHED_HMAC_KEY, _CACHED_LEGACY_HMAC_KEY
+    _CACHED_V2_HMAC_KEY = None
+    _CACHED_HMAC_KEY = None
+    _CACHED_LEGACY_HMAC_KEY = None
 
 
 def _sessions_dir() -> Path:
@@ -86,17 +104,120 @@ def _get_hmac_key(iterations: int = PBKDF2_ITERATIONS) -> bytes:
     return key
 
 
+class _SessionKeyStrategy(ABC):
+    """會話 HMAC-SHA256 獨立金鑰取得策略介面（Strategy）。"""
+
+    @abstractmethod
+    def get_key(self, *, create_if_missing: bool) -> bytes | None:
+        """取得 32-byte 隨機金鑰；無法取得時回傳 None，絕不阻塞免密功能。"""
+
+
+class _KeyringSessionKeyStrategy(_SessionKeyStrategy):
+    """優先使用作業系統原生 Keyring 保存獨立會話簽章金鑰。"""
+
+    SERVICE_NAME = "pocket-agent"
+
+    @staticmethod
+    def _is_fail_backend() -> bool:
+        try:
+            import keyring
+
+            backend = keyring.get_keyring()
+            fail_cls = getattr(getattr(keyring, "backends", None), "fail", None)
+            fail_keyring = getattr(fail_cls, "Keyring", None)
+            return bool(fail_keyring is not None and isinstance(backend, fail_keyring))
+        except Exception:
+            return True
+
+    def get_key(self, *, create_if_missing: bool) -> bytes | None:
+        if self._is_fail_backend():
+            return None
+        try:
+            import keyring
+
+            raw = keyring.get_password(self.SERVICE_NAME, SESSION_HMAC_KEYRING_NAME)
+            if raw:
+                parsed = bytes.fromhex(raw.strip())
+                if len(parsed) == 32:
+                    return parsed
+            if not create_if_missing:
+                return None
+            new_key = secrets.token_bytes(32)
+            keyring.set_password(self.SERVICE_NAME, SESSION_HMAC_KEYRING_NAME, new_key.hex())
+            return new_key
+        except Exception as exc:
+            log.debug("Keyring 會話金鑰存取略過 (%s): %s", type(exc).__name__, exc)
+            return None
+
+
+class _UnlockedVaultSessionKeyStrategy(_SessionKeyStrategy):
+    """若主密碼 JWE 加密庫已於本會話解鎖，則複用其保存隨機簽章金鑰（未鎖定不主動彈窗阻塞）。"""
+
+    def get_key(self, *, create_if_missing: bool) -> bytes | None:
+        try:
+            from pocket_agent.system.config import config
+
+            ep = config.encrypted_provider
+            if not getattr(ep, "_is_unlocked", False):
+                return None
+            raw = ep.get(SESSION_HMAC_KEYRING_NAME)
+            if isinstance(raw, str) and raw.strip():
+                parsed = bytes.fromhex(raw.strip())
+                if len(parsed) == 32:
+                    return parsed
+            if not create_if_missing:
+                return None
+            new_key = secrets.token_bytes(32)
+            ep.set(SESSION_HMAC_KEYRING_NAME, new_key.hex())
+            ep.save_vault()
+            return new_key
+        except Exception as exc:
+            log.debug("JWE 會話金鑰存取略過 (%s): %s", type(exc).__name__, exc)
+            return None
+
+
+def _get_v2_hmac_key(*, create_if_missing: bool) -> bytes | None:
+    global _CACHED_V2_HMAC_KEY
+    if _CACHED_V2_HMAC_KEY is not None:
+        return _CACHED_V2_HMAC_KEY
+    for strategy in (_KeyringSessionKeyStrategy(), _UnlockedVaultSessionKeyStrategy()):
+        key = strategy.get_key(create_if_missing=create_if_missing)
+        if key is not None:
+            _CACHED_V2_HMAC_KEY = key
+            return key
+    return None
+
+
 def _sign_data(data_str: str, iterations: int = PBKDF2_ITERATIONS) -> str:
     return hmac.new(_get_hmac_key(iterations), data_str.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def _verify_payload_signature(payload_str: str, signature: str) -> bool:
-    """驗證 payload 簽章（同時支援新版與舊版 PBKDF2 迭代次數）。"""
-    expected_sig = _sign_data(payload_str)
-    if hmac.compare_digest(expected_sig, signature):
-        return True
-    legacy_sig = _sign_data(payload_str, iterations=LEGACY_PBKDF2_ITERATIONS)
-    return hmac.compare_digest(legacy_sig, signature)
+def _sign_payload(payload_str: str) -> tuple[str, int]:
+    """依安全層級簽署會話 payload：優先使用獨立隨機金鑰 (v2)，無後端時非阻塞降級 v1。"""
+    v2_key = _get_v2_hmac_key(create_if_missing=True)
+    if v2_key is not None:
+        return hmac.new(v2_key, payload_str.encode("utf-8"), hashlib.sha256).hexdigest(), SESSION_SIG_VERSION_CURRENT
+    log.debug("無法取得獨立會話簽章金鑰，非阻塞降級使用 v1 簽章格式。")
+    return _sign_data(payload_str, iterations=PBKDF2_ITERATIONS), SESSION_SIG_VERSION_LEGACY
+
+
+def _verify_payload_signature(payload_str: str, signature: str, sig_version: int | None = None) -> bool:
+    """驗證 payload 簽章：v2 嚴格禁止降級驗證，v1（含無版號舊檔）維持向下相容。"""
+    if not isinstance(signature, str) or not signature:
+        return False
+    if sig_version == SESSION_SIG_VERSION_CURRENT:
+        v2_key = _get_v2_hmac_key(create_if_missing=False)
+        if v2_key is None:
+            return False
+        expected_v2 = hmac.new(v2_key, payload_str.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected_v2, signature)
+    if sig_version is None or sig_version == SESSION_SIG_VERSION_LEGACY:
+        expected_sig = _sign_data(payload_str)
+        if hmac.compare_digest(expected_sig, signature):
+            return True
+        legacy_sig = _sign_data(payload_str, iterations=LEGACY_PBKDF2_ITERATIONS)
+        return hmac.compare_digest(legacy_sig, signature)
+    return False
 
 
 def new_session_id() -> str:
@@ -163,9 +284,10 @@ def save_session(
         "history": history,
     }
     payload_str = json.dumps(payload, ensure_ascii=False)
-    signature = _sign_data(payload_str)
+    signature, sig_version = _sign_payload(payload_str)
 
     data = {
+        "sig_version": sig_version,
         "signature": signature,
         "meta": {"id": session_id, "title": resolved_title, "updated_at": updated_at},
         "payload": payload_str,
@@ -195,7 +317,7 @@ def load_session(session_id: str) -> dict | None:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         if "signature" in data and "payload" in data:
-            if not _verify_payload_signature(data["payload"], data["signature"]):
+            if not _verify_payload_signature(data["payload"], data["signature"], sig_version=data.get("sig_version")):
                 import logging
 
                 logging.getLogger("pocket-agent").warning(
@@ -233,7 +355,11 @@ def list_sessions() -> list[dict]:
             raw_data = json.loads(f.read_text(encoding="utf-8"))
             if "signature" not in raw_data or "payload" not in raw_data:
                 continue
-            if not _verify_payload_signature(raw_data["payload"], raw_data["signature"]):
+            if not _verify_payload_signature(
+                raw_data["payload"],
+                raw_data["signature"],
+                sig_version=raw_data.get("sig_version"),
+            ):
                 continue
 
             d = json.loads(raw_data["payload"])

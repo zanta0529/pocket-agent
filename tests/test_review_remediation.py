@@ -434,6 +434,49 @@ def test_save_session_does_not_reuse_title_from_tampered_file(tmp_path, monkeypa
     assert loaded["title"] == "新的使用者訊息"
 
 
+def test_session_hmac_v2_keyring_and_strict_no_downgrade(tmp_path, monkeypatch):
+    """驗證會話 HMAC v2 使用獨立隨機金鑰、嚴格禁止降級驗證，並維持 v1 向下相容與非阻塞降級。"""
+    import json
+
+    from pocket_agent.core import sessions
+
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", tmp_path)
+    sessions._reset_hmac_key_cache()
+
+    sessions.save_session("v2-sess", [{"role": "user", "content": "hi"}], title="V2")
+    raw = json.loads((tmp_path / "v2-sess.json").read_text(encoding="utf-8"))
+    assert raw["sig_version"] == 2
+
+    # 以 v1 金鑰簽署卻宣稱 sig_version=2 的偽造檔案必須被拒絕（不得降級驗證）
+    forged_sig = sessions._sign_data(raw["payload"])
+    raw["signature"] = forged_sig
+    (tmp_path / "v2-sess.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert sessions.load_session("v2-sess") is None
+    assert all(m["id"] != "v2-sess" for m in sessions.list_sessions())
+
+    # 舊版 v1（無 sig_version）仍可正常載入，且再次儲存時自動升級為 v2
+    v1_payload = json.dumps(
+        {"id": "v1-sess", "title": "V1", "updated_at": 100.0, "history": [{"role": "user", "content": "old"}]},
+        ensure_ascii=False,
+    )
+    (tmp_path / "v1-sess.json").write_text(
+        json.dumps({"signature": sessions._sign_data(v1_payload), "payload": v1_payload}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    assert sessions.load_session("v1-sess") is not None
+    sessions.save_session("v1-sess", [{"role": "user", "content": "upgraded"}])
+    upgraded_raw = json.loads((tmp_path / "v1-sess.json").read_text(encoding="utf-8"))
+    assert upgraded_raw["sig_version"] == 2
+
+    # Keyring 不可用且 JWE 未解鎖時，必須非阻塞降級為 v1，不拋出 AuthException
+    sessions._reset_hmac_key_cache()
+    monkeypatch.setattr(sessions._KeyringSessionKeyStrategy, "_is_fail_backend", staticmethod(lambda: True))
+    sessions.save_session("headless-sess", [{"role": "user", "content": "ollama"}])
+    headless_raw = json.loads((tmp_path / "headless-sess.json").read_text(encoding="utf-8"))
+    assert headless_raw["sig_version"] == 1
+    assert sessions.load_session("headless-sess") is not None
+
+
 # ==========================================
 # 7. 2026-10-20 審查修補回歸測試：SQLite MCP 唯讀防護、RHEL MCP 安全通道
 # ==========================================

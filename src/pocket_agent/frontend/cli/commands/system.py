@@ -342,8 +342,9 @@ class ConfigCommand(CliCommand):
 
     @staticmethod
     def _is_secret_key(key: str) -> bool:
-        k_lower = key.lower()
-        return any(word in k_lower for word in ("key", "token", "password", "secret"))
+        from pocket_agent.system.config import is_secret_config_key
+
+        return is_secret_config_key(key)
 
     async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
         from pocket_agent.system.config import config

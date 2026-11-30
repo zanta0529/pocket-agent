@@ -91,6 +91,8 @@ class ConfigCommand(SysCommand):
             return CommandResult("interactive_config", "", payload={"data": data})
 
         if len(parts) >= 3 and parts[0].lower() == "set":
+            from pocket_agent.system.config import is_secret_config_key
+
             key = parts[1]
             val_str = " ".join(parts[2:])
 
@@ -111,8 +113,7 @@ class ConfigCommand(SysCommand):
                     val = val_str
 
             config.set(key, val)
-            is_secret = any(x in key.lower() for x in ("key", "token", "password", "secret"))
-            display_val = "********" if is_secret else val
+            display_val = "********" if is_secret_config_key(key) else val
             return CommandResult("success", f"✓ 已將 {key} 設定為 {display_val}")
 
         return CommandResult("error", "⚠ 用法：/config 顯示設定，或 /config set <key> <value> 更改設定")

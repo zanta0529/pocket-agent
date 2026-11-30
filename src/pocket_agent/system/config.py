@@ -22,9 +22,23 @@ from pocket_agent.system.constants import (
     DEFAULT_SPILLOVER_HEAD_CHARS,
     DEFAULT_SPILLOVER_TAIL_CHARS,
     DEFAULT_TOOL_OUTPUT_CHARS,
+    OPTIONAL_SECRET_CONFIG_KEYS,
+    SECRET_CONFIG_EXACT_LEAVES,
+    SECRET_CONFIG_SUFFIXES,
     SECRET_PLACEHOLDER_ENCRYPTED,
     SECRET_PLACEHOLDER_KEYRING,
+    SECRET_PLACEHOLDERS,
 )
+
+
+def is_secret_config_key(key: str) -> bool:
+    """判斷設定鍵是否屬於敏感機密欄位（精確比對末段鍵名或安全後綴，避免誤判 token_url 等設定）。"""
+    cleaned = str(key or "").strip().lower()
+    if not cleaned or cleaned.startswith("oauth_storage."):
+        return False
+    leaf = cleaned.rsplit(".", 1)[-1]
+    return leaf in SECRET_CONFIG_EXACT_LEAVES or leaf.endswith(SECRET_CONFIG_SUFFIXES)
+
 
 log = logging.getLogger("pocket-agent")
 
@@ -250,8 +264,7 @@ class KeyringConfigProvider(ConfigProvider):
 
     @staticmethod
     def _is_secret_key(key: str) -> bool:
-        lower = key.lower()
-        return "api_key" in lower or "token" in lower
+        return is_secret_config_key(key)
 
     def get(self, key: str) -> Optional[Any]:
         if self._is_secret_key(key):
@@ -468,6 +481,24 @@ class ConfigManager:
             self.json_provider,
         ]
 
+    def _try_migrate_plaintext_secret(self, key: str, secret_val: str) -> None:
+        """將舊版明碼寫入 config.json 的機密遷移至安全儲存，確認寫入成功後才移除明碼。"""
+        if self.keyring_provider.set(key, secret_val):
+            self.json_provider.set(key, SECRET_PLACEHOLDER_KEYRING)
+            self.json_provider.save()
+            return
+        if self.encrypted_provider._is_unlocked:
+            try:
+                self.encrypted_provider.set(key, secret_val)
+                self.encrypted_provider.save_vault()
+                self.json_provider.set(key, SECRET_PLACEHOLDER_ENCRYPTED)
+                self.json_provider.save()
+                return
+            except Exception as exc:
+                log.warning("遷移設定機密至加密庫失敗 (key=%s, type=%s): %s", key, type(exc).__name__, exc)
+                return
+        log.warning("偵測到明碼設定機密 (key=%s)，但安全儲存尚未就緒，暫時略過自動遷移。", key)
+
     def get(self, key: str, default: Any = None) -> Any:
         """依照責任鏈順序取得設定值"""
         val_found = None
@@ -480,30 +511,54 @@ class ConfigManager:
         if val_found is None:
             val_found = default
 
-        # 若需要 api_key 卻找不到，進行精準延遲載入判斷
-        if "api_key" in key or "token" in key:
+        # 若需要機密欄位卻找不到，進行精準延遲載入判斷（選填機密僅在未設定時回傳預設值）
+        if is_secret_config_key(key):
+            json_val = self.json_provider.get(key)
+            if (
+                isinstance(json_val, str)
+                and json_val != ""
+                and json_val not in SECRET_PLACEHOLDERS
+                and val_found == json_val
+            ):
+                self._try_migrate_plaintext_secret(key, json_val)
+
             if val_found == SECRET_PLACEHOLDER_ENCRYPTED and not self.encrypted_provider._is_unlocked:
                 raise AuthException(f"需要存取 {key}，加密庫已鎖定，請解鎖。")
-            if val_found in (None, "", SECRET_PLACEHOLDER_KEYRING, SECRET_PLACEHOLDER_ENCRYPTED):
+            if key in OPTIONAL_SECRET_CONFIG_KEYS:
+                if val_found in (None, ""):
+                    return default
+                if val_found in SECRET_PLACEHOLDERS:
+                    raise MissingKeyException(f"找不到 {key}，請先執行設定。")
+            elif val_found in (None, "", SECRET_PLACEHOLDER_KEYRING, SECRET_PLACEHOLDER_ENCRYPTED):
                 raise MissingKeyException(f"找不到 {key}，請先執行設定。")
 
         return val_found
 
     def set(self, key: str, value: Any) -> None:
         """寫入設定。若是敏感資訊，優先寫入 Keyring，若失敗則降級至 JWE 加密庫"""
-        if "api_key" in key or "token" in key:
-            success = self.keyring_provider.set(key, str(value))
-            if success:
+        if is_secret_config_key(key):
+            if value is None or str(value) == "":
+                self.keyring_provider.delete(key)
+                self.encrypted_provider.delete(key)
+                self.json_provider.set(key, "")
+                self.json_provider.save()
+                return
+
+            secret_str = str(value)
+            if self.keyring_provider.set(key, secret_str):
                 self.json_provider.set(key, SECRET_PLACEHOLDER_KEYRING)
             else:
-                self.json_provider.set(key, SECRET_PLACEHOLDER_ENCRYPTED)
-                self.encrypted_provider.set(key, str(value))
+                if not self.encrypted_provider._is_unlocked and self.encrypted_provider.path.exists():
+                    raise AuthException(f"需要寫入 {key}，加密庫已鎖定，請先解鎖。")
                 if not self.encrypted_provider._is_unlocked and not self.encrypted_provider._cek:
                     # 尚未建立過密碼，拋出例外請呼叫端提示使用者，然後再由呼叫端自行呼叫 save_vault(password)
+                    self.json_provider.set(key, SECRET_PLACEHOLDER_ENCRYPTED)
+                    self.encrypted_provider.set(key, secret_str)
                     self.json_provider.save()
                     raise RequireMasterPasswordException("需要設定主密碼以建立加密庫")
-                else:
-                    self.encrypted_provider.save_vault()
+                self.encrypted_provider.set(key, secret_str)
+                self.encrypted_provider.save_vault()
+                self.json_provider.set(key, SECRET_PLACEHOLDER_ENCRYPTED)
         else:
             self.json_provider.set(key, value)
 

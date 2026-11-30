@@ -376,9 +376,13 @@ def key_bindings(
             new_mode = not getattr(state, "accept_edits", False)
             state.accept_edits = new_mode
         if agent is not None:
-            agent.accept_edits = new_mode
-            for sub in getattr(agent, "active_subagents", []):
-                sub.accept_edits = new_mode
+            setter = getattr(agent, "set_accept_edits", None)
+            if callable(setter):
+                setter(new_mode)
+            else:
+                agent.accept_edits = new_mode
+                for sub in getattr(agent, "active_subagents", []):
+                    sub.accept_edits = new_mode
         event.app.invalidate()
 
     @bindings.add("c-l")

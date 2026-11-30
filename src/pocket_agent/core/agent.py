@@ -44,6 +44,7 @@ from pocket_agent.extensions.skills import (
 )
 from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
+    ALWAYS_CONFIRM_MCP_TOOLS,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
     DEFAULT_MAX_STREAM_RETRIES,
@@ -559,13 +560,20 @@ class Agent:
         self.scratch_note_paths.clear()
         self.activity.rebuild_from_history(self.history)
 
+    def set_accept_edits(self, enabled: bool) -> None:
+        """統一設定主代理與所有執行中子代理的 Accept-edits 模式。"""
+        flag = bool(enabled)
+        self.accept_edits = flag
+        for sub in list(self.active_subagents):
+            sub.accept_edits = flag
+
     def reset_session(self, *, session_id: str | None = None) -> None:
         """徹底清空當前會話歷史與相關狀態旗標，並清除已結束的背景工作紀錄。"""
         if session_id is not None:
             self.session_id = session_id
         self.clear_history()
         self.is_sensitive_session = False
-        self.accept_edits = False
+        self.set_accept_edits(False)
         self.context_usage = None
         self.last_images.clear()
         self.last_files.clear()
@@ -679,6 +687,8 @@ class Agent:
             if not t_name:
                 continue
             server_name, raw_name = parse_mcp_tool_name(t_name)
+            if t_name in ALWAYS_CONFIRM_MCP_TOOLS or raw_name in ALWAYS_CONFIRM_MCP_TOOLS:
+                continue
             if t_name in _PATH_GATED_SAFE_TOOLS or raw_name in _PATH_GATED_SAFE_TOOLS:
                 continue
             if (server_name and server_name.lower() in STATEFUL_MCP_SERVER_NAMES) or raw_name.startswith(
@@ -763,19 +773,21 @@ class Agent:
         return await AutoLearnService.extract_skill(self)
 
     def _needs_mcp_confirm(self, name: str, args: dict) -> bool:
-        """判斷 MCP 工具是否需要人工確認；路徑型 safe_read 工具僅在工作區內才免確認。
+        """判斷 MCP 工具是否需要人工確認；強制確認工具不可豁免，路徑型工具僅工作區內免確認。
 
         通過工作區檢查時，會就地將路徑參數正規化為絕對路徑，避免 MCP 子行程以不同 CWD 解析。
         """
+        _, raw_name = parse_mcp_tool_name(name)
+        if name in ALWAYS_CONFIRM_MCP_TOOLS or raw_name in ALWAYS_CONFIRM_MCP_TOOLS:
+            return True
         if name not in getattr(self, "_safe_read_tools", set()):
             return True
-        _, raw_name = parse_mcp_tool_name(name)
         arg_key = _PATH_GATED_SAFE_TOOLS.get(name) or _PATH_GATED_SAFE_TOOLS.get(raw_name)
         if arg_key is None:
             return False
         raw = str(args.get(arg_key) or "").strip().strip("'\"")
-        # UNC／網路路徑須在任何檔案系統操作前攔下，避免 resolve() 觸發 SMB 認證外洩
-        if not raw or raw.startswith(("\\\\", "//")):
+        # UNC／混合斜線網路路徑須在任何檔案系統操作前攔下，避免 resolve() 觸發 SMB 認證外洩
+        if not raw or raw.startswith(("\\\\", "//", "/\\", "\\/")):
             return True
         try:
             args[arg_key] = str(_validate_safe_path(raw, self.workspace_dirs))
