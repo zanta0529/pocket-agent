@@ -266,7 +266,7 @@ class _ChunkedKeyringTokenBackend(_OAuthTokenBackend):
                         pass
             return True
         except Exception as exc:
-            log.warning("Keyring 寫入 OAuth 憑證失敗 (key=%s, type=%s)", key, type(exc).__name__)
+            log.warning("Keyring 寫入 OAuth 憑證失敗 (type=%s)", type(exc).__name__)
             return False
 
     def load(self, key: str) -> str | None:
@@ -624,7 +624,7 @@ def _browser_oauth(provider: str, client_id: str, client_secret: str = "", on_au
 
         if error:
             safe_err = _sanitize_oauth_error_code(error)
-            log.error("OAuth 授權被拒絕：error=%s", safe_err)
+            log.error("OAuth 授權回呼收到錯誤回應，已中止本次登入流程。")
             bucket["error"] = safe_err
             return render_oauth_callback_page(
                 "#c0392b",
