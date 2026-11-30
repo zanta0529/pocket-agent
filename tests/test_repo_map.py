@@ -1,7 +1,10 @@
 """RepoMapGenerator 專案結構地圖單元測試。"""
 
 import sqlite3
+import warnings
+from pathlib import Path
 
+from pocket_agent.tools.fs import iter_workspace_files
 from pocket_agent.tools.repo_map import RepoMapGenerator, extract_file_skeleton
 
 
@@ -165,3 +168,115 @@ def test_rag_indexed_search_skips_sensitive_clamps_top_k_and_i18n(tmp_path, monk
 
     res_none_en = rag.call_indexed_search({"query": "nonexistent_symbol_xyz"}, workspace_dirs=[str(tmp_path)])
     assert "No relevant code found" in res_none_en
+
+
+def test_extract_file_skeleton_and_repo_map_suppress_syntax_warning(tmp_path: Path) -> None:
+    """驗證含無效跳脫字元之 .py 檔於萃取與建置 Repo Map 時不發出 SyntaxWarning。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    bad_escape_file = proj / "escape_sample.py"
+    bad_escape_file.write_text(
+        "def escape_demo() -> str:\n    return '\\ '\n",
+        encoding="utf-8",
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        skeleton = extract_file_skeleton(bad_escape_file)
+        assert "def escape_demo() -> str: ..." in skeleton
+
+        gen = RepoMapGenerator(db_path=tmp_path / "warn_cache.db")
+        res = gen.build_repo_map([proj], budget_tokens=500)
+        assert "escape_sample.py" in res
+        assert "def escape_demo() -> str: ..." in res
+
+    syntax_warnings = [w for w in caught if issubclass(w.category, SyntaxWarning)]
+    assert syntax_warnings == []
+
+
+def test_repo_map_excludes_cache_and_gitignored_dirs(tmp_path: Path) -> None:
+    """驗證 .cache 與 .gitignore 排除目錄不會被掃描、解析或寫入快取資料庫。"""
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / ".cache" / "pre-commit").mkdir(parents=True)
+    (proj / "ignored_pkg").mkdir(parents=True)
+
+    (proj / ".gitignore").write_text("ignored_pkg/\n", encoding="utf-8")
+    (proj / "src" / "app.py").write_text("def run_app() -> None:\n    pass\n", encoding="utf-8")
+    (proj / ".cache" / "pre-commit" / "bad.py").write_text(
+        "def cached_bad() -> str:\n    return '\\ '\n",
+        encoding="utf-8",
+    )
+    (proj / "ignored_pkg" / "skip.py").write_text("def ignored_fn() -> None:\n    pass\n", encoding="utf-8")
+
+    db_file = tmp_path / "exclude_cache.db"
+    gen = RepoMapGenerator(db_path=db_file)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = gen.build_repo_map([proj], budget_tokens=800)
+
+    assert [w for w in caught if issubclass(w.category, SyntaxWarning)] == []
+    assert "app.py" in res
+    assert "def run_app() -> None: ..." in res
+    assert "cached_bad" not in res
+    assert "ignored_fn" not in res
+
+    with sqlite3.connect(db_file) as conn:
+        cached_paths = [r[0] for r in conn.execute("SELECT path FROM file_ast_cache").fetchall()]
+    assert any("app.py" in p for p in cached_paths)
+    assert not any(".cache" in p or "ignored_pkg" in p for p in cached_paths)
+
+
+def test_repo_map_skips_home_and_parent_roots_but_allows_project_subdir(tmp_path: Path, monkeypatch) -> None:
+    """驗證傳入使用者家目錄或其上層目錄時略過掃描，但家目錄下之專案子目錄仍正常建圖。"""
+    fake_home = tmp_path / "fake_home"
+    proj_dir = fake_home / "proj"
+    proj_dir.mkdir(parents=True)
+
+    (fake_home / "loose.py").write_text("def home_loose() -> None:\n    pass\n", encoding="utf-8")
+    (proj_dir / "mod.py").write_text("def project_fn() -> None:\n    pass\n", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    gen = RepoMapGenerator(db_path=tmp_path / "home_guard.db")
+    assert gen.build_repo_map([fake_home], budget_tokens=500) == ""
+    assert gen.build_repo_map([tmp_path], budget_tokens=500) == ""
+
+    res_sub = gen.build_repo_map([proj_dir], budget_tokens=500)
+    assert "mod.py" in res_sub
+    assert "def project_fn() -> None: ..." in res_sub
+    assert "home_loose" not in res_sub
+
+
+def test_iter_workspace_files_extensions_and_repo_map_budget_early_stop(tmp_path: Path, monkeypatch) -> None:
+    """驗證 extensions 過濾僅收錄 .py 檔，且 Repo Map 達 Token 預算上限後立即停止解析剩餘檔案。"""
+    from pocket_agent.tools import repo_map as repo_map_mod
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "readme.md").write_text("# Doc\n", encoding="utf-8")
+    (proj / "notes.txt").write_text("plain\n", encoding="utf-8")
+
+    for idx in range(5):
+        (proj / f"mod_{idx:02d}.py").write_text(
+            f"def func_{idx:02d}(alpha: int, beta: str) -> bool:\n    return True\n",
+            encoding="utf-8",
+        )
+
+    scanned, _ = iter_workspace_files([proj], [str(proj)], extensions=frozenset({".py"}))
+    assert len(scanned) == 5
+    assert all(sf.path.suffix == ".py" for sf in scanned)
+
+    parse_calls: list[str] = []
+    orig_extract = repo_map_mod.extract_file_skeleton
+
+    def _counting_extract(py_path: Path) -> str:
+        parse_calls.append(py_path.name)
+        return orig_extract(py_path)
+
+    monkeypatch.setattr(repo_map_mod, "extract_file_skeleton", _counting_extract)
+
+    gen = RepoMapGenerator(db_path=tmp_path / "early_stop.db")
+    res = gen.build_repo_map([proj], budget_tokens=80)
+    assert "mod_00.py" in res
+    assert len(parse_calls) < 5

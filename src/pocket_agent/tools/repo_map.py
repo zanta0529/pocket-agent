@@ -9,6 +9,8 @@ import ast
 import logging
 import sqlite3
 import threading
+import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,33 +19,17 @@ from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
     DEFAULT_REPO_MAP_BUDGET_TOKENS,
     MAX_FILE_SEARCH_SIZE_BYTES,
-    USER_DATA_DIR_NAME,
+    REPO_MAP_MAX_SCAN_FILES,
 )
 from pocket_agent.system.paths import user_dir
+from pocket_agent.tools.fs import iter_workspace_files
 
 log = logging.getLogger("pocket-agent")
 
 # 向後相容別名 (對齊 constants.py)
 DEFAULT_REPO_MAP_BUDGET = DEFAULT_REPO_MAP_BUDGET_TOKENS
 
-_IGNORE_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "env",
-        "__pycache__",
-        "node_modules",
-        ".pytest_cache",
-        ".ruff_cache",
-        "build",
-        "dist",
-        ".agents",
-        USER_DATA_DIR_NAME.lower(),
-    }
-)
+_PY_EXTENSIONS = frozenset({".py"})
 
 
 class _AstSignatureExtractor(ast.NodeVisitor):
@@ -86,7 +72,9 @@ def extract_file_skeleton(py_path: Path) -> str:
         if py_path.stat().st_size > MAX_FILE_SEARCH_SIZE_BYTES:
             return ""
         source = py_path.read_text(encoding="utf-8", errors="replace")
-        tree = ast.parse(source, filename=str(py_path))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(source, filename=str(py_path))
         extractor = _AstSignatureExtractor()
         for stmt in tree.body:
             if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -95,6 +83,15 @@ def extract_file_skeleton(py_path: Path) -> str:
     except Exception as e:
         log.debug("無法解析 AST: %s: %s", py_path, e)
         return ""
+
+
+def _is_broad_non_project_root(root: Path, home_dir: Path | None) -> bool:
+    """判斷目錄是否為磁碟根目錄或涵蓋使用者家目錄之廣域非專案根目錄。"""
+    if root == root.parent:
+        return True
+    if home_dir is not None and home_dir.is_relative_to(root):
+        return True
+    return False
 
 
 def _format_rel_path(file_path: Path, cwd: Path, root_paths: list[Path]) -> str:
@@ -228,6 +225,39 @@ class RepoMapGenerator:
                 log.warning("Repo Map 孤兒快取清理失敗: %s", e)
                 return 0
 
+    @staticmethod
+    def _collect_blocks_within_budget(
+        file_mtimes: list[tuple[Path, float]],
+        root_paths: list[Path],
+        cwd: Path,
+        budget_tokens: int,
+        resolve_skeleton: Callable[[Path, float], str],
+    ) -> str:
+        """依排序後的檔案清單逐一解析並組裝至 Token 預算上限，超額即停止解析。"""
+        selected_blocks: list[str] = []
+        header = "## 專案核心結構鳥瞰圖 (Pocket Repo Map)\n以下為工作區核心模組與公開介面骨架（簽名摘要）：\n"
+        current_tokens = estimate_tokens(header)
+
+        for file_path, mtime in file_mtimes:
+            skeleton = resolve_skeleton(file_path, mtime)
+            if not skeleton.strip():
+                continue
+            rel_path = _format_rel_path(file_path, cwd, root_paths)
+            block = f"{rel_path}:\n"
+            for line in skeleton.splitlines():
+                block += f"  {line}\n"
+
+            block_tokens = estimate_tokens(block)
+            if current_tokens + block_tokens > budget_tokens:
+                # 超過預算則停止塞入與解析更多模組，保留頭部最具代表性之架構
+                break
+            selected_blocks.append(block)
+            current_tokens += block_tokens
+
+        if not selected_blocks:
+            return ""
+        return header + "\n".join(selected_blocks)
+
     def build_repo_map(self, root_dirs: list[Path | str], budget_tokens: int | None = None) -> str:
         """掃描目標目錄產生動態預算之 Repo Map Markdown 字串。"""
         if budget_tokens is None:
@@ -240,59 +270,47 @@ class RepoMapGenerator:
         if budget_tokens <= 0:
             return ""
 
-        py_files: list[Path] = []
+        try:
+            home_dir: Path | None = Path.home().resolve()
+        except Exception:
+            home_dir = None
+
         root_paths: list[Path] = []
-        seen_files: set[Path] = set()
+        seen_roots: set[Path] = set()
         for r in root_dirs:
             try:
                 rp = Path(r).resolve()
             except OSError:
                 continue
-            if not rp.exists():
+            if not rp.exists() or rp in seen_roots:
                 continue
+            if rp.is_dir() and _is_broad_non_project_root(rp, home_dir):
+                log.debug("略過廣域非專案根目錄之 Repo Map 掃描: %s", rp)
+                continue
+            seen_roots.add(rp)
             root_paths.append(rp)
-            if rp.is_file() and rp.suffix == ".py":
-                if rp not in seen_files:
-                    seen_files.add(rp)
-                    py_files.append(rp)
-                continue
-            # 遍歷收集 Python 檔案，排除無關目錄與 symlink
-            for p in rp.rglob("*.py"):
-                if any(part.lower() in _IGNORE_DIRS for part in p.parts):
-                    continue
-                if p.is_symlink():
-                    continue
-                try:
-                    resolved_p = p.resolve()
-                except OSError:
-                    continue
-                if resolved_p not in seen_files:
-                    seen_files.add(resolved_p)
-                    py_files.append(resolved_p)
 
-        if not py_files:
+        if not root_paths:
+            return ""
+
+        scanned_files, _ = iter_workspace_files(
+            root_paths,
+            [str(rp) for rp in root_paths],
+            max_files=REPO_MAP_MAX_SCAN_FILES,
+            extensions=_PY_EXTENSIONS,
+        )
+        filtered_files = [sf for sf in scanned_files if sf.size <= MAX_FILE_SEARCH_SIZE_BYTES]
+        if not filtered_files:
             return ""
 
         # 排序：__init__ 與核心目錄模組排在前面
-        def file_rank(p: Path) -> tuple[int, str]:
-            stem = p.stem.lower()
+        def file_rank(sf) -> tuple[int, str]:
+            stem = sf.path.stem.lower()
             name_weight = 0 if stem in ("__init__", "base", "main", "core") else 1
-            return (name_weight, str(p))
+            return (name_weight, str(sf.path))
 
-        py_files.sort(key=file_rank)
-
-        file_mtimes: list[tuple[Path, float]] = []
-        for f in py_files:
-            try:
-                stat = f.stat()
-                if stat.st_size > MAX_FILE_SEARCH_SIZE_BYTES:
-                    continue
-                file_mtimes.append((f, stat.st_mtime))
-            except OSError:
-                continue
-
-        if not file_mtimes:
-            return ""
+        filtered_files.sort(key=file_rank)
+        file_mtimes: list[tuple[Path, float]] = [(sf.path, sf.mtime) for sf in filtered_files]
 
         state_fingerprint = hash(tuple((str(f), mt) for f, mt in file_mtimes))
         cache_key = (state_fingerprint, budget_tokens)
@@ -300,52 +318,40 @@ class RepoMapGenerator:
             if cache_key in self._map_cache:
                 return self._map_cache[cache_key]
 
-            entries: list[tuple[str, str]] = []  # (rel_path_str, skeleton)
             cwd = Path.cwd().resolve()
+            result_map = ""
 
             try:
                 target_db = self._ensure_db()
                 with sqlite3.connect(target_db) as conn:
                     _, valid_rows = self._prune_stale_in_conn(conn)
                     db_cache = {r[0]: (r[1], r[2]) for r in valid_rows}
-                    for f, mt in file_mtimes:
-                        skeleton = self._get_cached_or_parse(f, conn, db_cache=db_cache, current_mtime=mt)
-                        if skeleton.strip():
-                            entries.append((_format_rel_path(f, cwd, root_paths), skeleton))
+                    result_map = self._collect_blocks_within_budget(
+                        file_mtimes,
+                        root_paths,
+                        cwd,
+                        budget_tokens,
+                        lambda f, mt: self._get_cached_or_parse(
+                            f,
+                            conn,
+                            db_cache=db_cache,
+                            current_mtime=mt,
+                        ),
+                    )
                     conn.commit()
             except sqlite3.OperationalError as e:
                 log.warning("Repo Map 快取存取失敗，使用即時解析: %s", e)
-                for f, _mt in file_mtimes:
-                    skeleton = extract_file_skeleton(f)
-                    if skeleton.strip():
-                        entries.append((_format_rel_path(f, cwd, root_paths), skeleton))
+                result_map = self._collect_blocks_within_budget(
+                    file_mtimes,
+                    root_paths,
+                    cwd,
+                    budget_tokens,
+                    lambda f, _mt: extract_file_skeleton(f),
+                )
 
-            if not entries:
+            if not result_map:
                 return ""
 
-            # 二元搜尋 / 貪婪截斷填裝至預算上限
-            selected_blocks: list[str] = []
-            current_tokens = 0
-
-            header = "## 專案核心結構鳥瞰圖 (Pocket Repo Map)\n以下為工作區核心模組與公開介面骨架（簽名摘要）：\n"
-            current_tokens += estimate_tokens(header)
-
-            for rel_path, skeleton in entries:
-                block = f"{rel_path}:\n"
-                for line in skeleton.splitlines():
-                    block += f"  {line}\n"
-
-                block_tokens = estimate_tokens(block)
-                if current_tokens + block_tokens > budget_tokens:
-                    # 超過預算則停止塞入更多模組，保留頭部最具代表性之架構
-                    break
-                selected_blocks.append(block)
-                current_tokens += block_tokens
-
-            if not selected_blocks:
-                return ""
-
-            result_map = header + "\n".join(selected_blocks)
             self._map_cache[cache_key] = result_map
             return result_map
 

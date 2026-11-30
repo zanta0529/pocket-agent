@@ -28,6 +28,7 @@ def test_constants_values_and_types():
     assert constants.DEFAULT_SPILLOVER_TAIL_CHARS == 1500
     assert constants.DEFAULT_COMPACTION_KEEP_MESSAGES == 6
     assert constants.DEFAULT_REPO_MAP_BUDGET_TOKENS == 1024
+    assert constants.REPO_MAP_MAX_SCAN_FILES == 2_000
     assert constants.DEFAULT_CLI_TIMEOUT_SEC == 60
     assert constants.MAX_CLI_TIMEOUT_SEC == 600
     assert constants.DEFAULT_MAX_PARALLEL_SUBAGENTS == 3
