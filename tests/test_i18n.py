@@ -1,5 +1,12 @@
 """Tests for pocket_agent.system.i18n module."""
 
+import ast
+import json
+import logging
+from pathlib import Path
+from string import Formatter
+from typing import Any
+
 import pytest
 
 from pocket_agent.system import i18n
@@ -144,6 +151,16 @@ def test_t_accepts_key_in_kwargs():
     assert t("system_cmd.config_edit_normal", key="locale") == "Edit locale: "
 
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_LOCALES_DIR = _REPO_ROOT / "src" / "pocket_agent" / "locales"
+_DYNAMIC_KEY_PREFIXES: tuple[str, ...] = (
+    "commands.",
+    "quota.rl_metric_",
+    "quota.rl_window_",
+    "system_cmd.reasoning_",
+)
+
+
 def _flatten_locale_keys(data: dict, prefix: str = "") -> dict[str, str]:
     flat: dict[str, str] = {}
     for k, v in data.items():
@@ -156,35 +173,172 @@ def _flatten_locale_keys(data: dict, prefix: str = "") -> dict[str, str]:
 
 
 def _extract_format_fields(template: str) -> set[str]:
-    from string import Formatter
-
     return {field_name for _, field_name, _, _ in Formatter().parse(template) if field_name is not None}
 
 
+def _iter_json_relpaths(locale_dir: Path) -> list[str]:
+    relpaths: list[str] = []
+    for path in sorted(locale_dir.rglob("*.json")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(locale_dir)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        relpaths.append(rel.as_posix())
+    return relpaths
+
+
+def _locale_dirs() -> list[Path]:
+    return [
+        entry
+        for entry in sorted(_LOCALES_DIR.iterdir())
+        if entry.is_dir() and not entry.name.startswith(".") and _iter_json_relpaths(entry)
+    ]
+
+
+def _load_locale_tree_strict(locale_dir: Path) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    seen_sources: dict[str, str] = {}
+    for rel_path in _iter_json_relpaths(locale_dir):
+        data = json.loads((locale_dir / rel_path).read_text(encoding="utf-8"))
+        assert isinstance(data, dict), f"{locale_dir.name}/{rel_path} root must be a JSON object"
+        for namespace, section in data.items():
+            assert namespace not in seen_sources, (
+                f"Duplicate top-level namespace '{namespace}' in {locale_dir.name}: "
+                f"{rel_path} conflicts with {seen_sources[namespace]}"
+            )
+            seen_sources[namespace] = rel_path
+            merged[namespace] = section
+    return merged
+
+
+def _iter_source_py_files() -> list[Path]:
+    files: list[Path] = []
+    for root_name in ("src", "mcp_servers"):
+        root = _REPO_ROOT / root_name
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            files.append(path)
+    return files
+
+
+def test_locale_directory_structure_symmetric():
+    """驗證所有語系目錄結構與分檔相對路徑完全對稱。"""
+    base_dir = _LOCALES_DIR / "zh_TW"
+    assert base_dir.is_dir()
+    base_relpaths = _iter_json_relpaths(base_dir)
+    assert base_relpaths
+
+    secondary_dirs = [d for d in _locale_dirs() if d.name != "zh_TW"]
+    assert secondary_dirs, "Expected at least one secondary locale directory"
+
+    for loc_dir in secondary_dirs:
+        loc_relpaths = _iter_json_relpaths(loc_dir)
+        assert loc_relpaths == base_relpaths, (
+            f"{loc_dir.name} file layout mismatch: expected {base_relpaths}, got {loc_relpaths}"
+        )
+
+
+def test_no_duplicate_top_level_namespaces():
+    """驗證同語系所有分檔之間不存在重複的頂層命名空間。"""
+    dirs = _locale_dirs()
+    assert dirs
+    for loc_dir in dirs:
+        _load_locale_tree_strict(loc_dir)
+
+
 def test_locale_files_keys_and_placeholders_aligned():
-    """驗證所有語系檔與基準語系 zh_TW.json 的鍵值集合及格式化佔位符完全對齊。"""
-    import json
-    from pathlib import Path
+    """驗證所有語系分檔與基準語系 zh_TW 的鍵值集合、分檔歸屬及格式化佔位符完全對齊。"""
+    base_dir = _LOCALES_DIR / "zh_TW"
+    assert base_dir.is_dir()
+    base_relpaths = _iter_json_relpaths(base_dir)
+    base_flat = _flatten_locale_keys(_load_locale_tree_strict(base_dir))
 
-    locales_dir = Path(__file__).resolve().parent.parent / "src" / "pocket_agent" / "locales"
-    base_file = locales_dir / "zh_TW.json"
-    assert base_file.is_file()
+    secondary_dirs = [d for d in _locale_dirs() if d.name != "zh_TW"]
+    assert secondary_dirs, "Expected at least one secondary locale directory"
 
-    base_flat = _flatten_locale_keys(json.loads(base_file.read_text(encoding="utf-8")))
-    locale_files = sorted(p for p in locales_dir.glob("*.json") if p.name != "zh_TW.json")
-    assert locale_files, "Expected at least one secondary locale file"
-
-    for loc_file in locale_files:
-        loc_flat = _flatten_locale_keys(json.loads(loc_file.read_text(encoding="utf-8")))
+    for loc_dir in secondary_dirs:
+        loc_flat = _flatten_locale_keys(_load_locale_tree_strict(loc_dir))
         missing = sorted(set(base_flat) - set(loc_flat))
         extra = sorted(set(loc_flat) - set(base_flat))
-        assert not missing, f"{loc_file.name} missing keys: {missing}"
-        assert not extra, f"{loc_file.name} has extra keys: {extra}"
+        assert not missing, f"{loc_dir.name} missing keys: {missing}"
+        assert not extra, f"{loc_dir.name} has extra keys: {extra}"
+
+        for rel_path in base_relpaths:
+            base_part = json.loads((base_dir / rel_path).read_text(encoding="utf-8"))
+            loc_part = json.loads((loc_dir / rel_path).read_text(encoding="utf-8"))
+            assert set(_flatten_locale_keys(base_part)) == set(_flatten_locale_keys(loc_part)), (
+                f"{loc_dir.name}/{rel_path} keys differ from zh_TW/{rel_path}"
+            )
 
         for key, base_val in base_flat.items():
             base_fields = _extract_format_fields(base_val)
             loc_fields = _extract_format_fields(loc_flat[key])
             assert base_fields == loc_fields, (
-                f"{loc_file.name} placeholder mismatch at '{key}': "
+                f"{loc_dir.name} placeholder mismatch at '{key}': "
                 f"expected {sorted(base_fields)}, got {sorted(loc_fields)}"
             )
+
+
+def test_load_locale_merges_subdirs_and_warns_on_duplicate_namespace(tmp_path, monkeypatch, caplog):
+    """驗證 load_locale 遞迴合併子目錄 JSON、忽略空目錄與頂層舊檔，並在命名空間重複時記錄警告。"""
+    zh_dir = tmp_path / "zh_TW"
+    (zh_dir / "sub").mkdir(parents=True)
+    (tmp_path / "empty_dir").mkdir()
+    (tmp_path / "legacy.json").write_text('{"legacy": {"k": "v"}}', encoding="utf-8")
+    (zh_dir / "a.json").write_text('{"ns1": {"k1": "first"}}', encoding="utf-8")
+    (zh_dir / "sub" / "b.json").write_text(
+        '{"ns1": {"k1": "override"}, "ns2": {"k2": "ok"}}',
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(i18n, "_get_locales_dir", lambda: tmp_path)
+    clear_cache()
+
+    assert i18n.get_available_locales() == ["zh_TW"]
+
+    with caplog.at_level(logging.WARNING, logger="pocket-agent"):
+        loaded = i18n.load_locale("zh_TW")
+
+    assert loaded["ns2"]["k2"] == "ok"
+    assert any("Duplicate top-level namespace" in rec.message and "ns1" in rec.message for rec in caplog.records)
+
+
+def test_all_literal_t_calls_exist_in_locales():
+    """以 AST 掃描 src/ 與 mcp_servers/ 中所有字面 t('...') 呼叫，確保無缺鍵或拼寫錯誤。"""
+    base_flat = _flatten_locale_keys(_load_locale_tree_strict(_LOCALES_DIR / "zh_TW"))
+    missing_calls: list[str] = []
+
+    for py_file in _iter_source_py_files():
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        rel = py_file.relative_to(_REPO_ROOT).as_posix()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if not (isinstance(node.func, ast.Name) and node.func.id == "t"):
+                continue
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                key = node.args[0].value
+                if key not in base_flat:
+                    missing_calls.append(f"{rel}:{node.lineno} -> {key}")
+
+    assert not missing_calls, "Missing i18n keys referenced by t(...):\n" + "\n".join(missing_calls)
+
+
+def test_no_orphan_locale_keys():
+    """以 AST 掃描 src/ 與 mcp_servers/ 中的字串常數，偵測未被引用的孤兒語系鍵。"""
+    base_flat = _flatten_locale_keys(_load_locale_tree_strict(_LOCALES_DIR / "zh_TW"))
+    referenced: set[str] = set()
+
+    for py_file in _iter_source_py_files():
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value in base_flat:
+                    referenced.add(node.value)
+
+    orphans = sorted(k for k in base_flat if k not in referenced and not k.startswith(_DYNAMIC_KEY_PREFIXES))
+    assert not orphans, f"Orphan locale keys found ({len(orphans)}): {orphans}"

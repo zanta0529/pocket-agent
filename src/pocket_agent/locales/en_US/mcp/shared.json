@@ -1,0 +1,47 @@
+{
+  "mcp_shared": {
+    "invalid_port": "Invalid {env_name} port value (must be an integer between 1 and 65535).",
+    "invalid_identifier": "Invalid {field_name} format (only safe identifier characters allowed and cannot start with '-').",
+    "invalid_host": "Invalid {field_name} format (only valid IPv4, IPv6, or hostname allowed).",
+    "invalid_positive_int": "Invalid {field_name} parameter: {value} (must be a positive integer).",
+    "invalid_positive_int_range": "Invalid {field_name} parameter: {value} (must be between 1 and {max_val}).",
+    "tty_password_unavailable": "No secure interactive terminal available; please inject connection parameters from the parent process.",
+    "tty_password_read_failed": "Unable to read password securely; please inject connection parameters from the parent process.",
+    "tty_unavailable": "No interactive terminal available; configure {hint} via environment variables or mcp_config.yaml (MCP stdin is never read).",
+    "output_truncated": "\n\n... [Output truncated: exceeded single-response limit of {max_chars} chars. {hint}]",
+    "db_no_columns": "Query produced no columns.",
+    "db_empty_result": "Query returned no rows.",
+    "db_query_truncated": "\n\n... (Query output truncated at {max_chars} chars; showing first {shown_rows} rows)\n[Hint: add WHERE filters or LIMIT/OFFSET pagination to inspect specific slices]",
+    "db_health_truncated": "\n\n... (Health report truncated at {max_chars} chars; specify table_name or database to narrow the scope)",
+    "db_redundant_exact": "{name_a} ({cols_a}) duplicates exact columns of {name_b} ({cols_b})",
+    "db_redundant_prefix": "{name_a} ({cols_a}) is a redundant prefix index of {name_b} ({cols_b})",
+    "missing_required_param": "Missing required connection parameter: {env_key}."
+  },
+  "github_mcp": {
+    "pr_ctx_failed": "Unable to prepare PR context",
+    "pr_title_empty": "PR title cannot be empty.",
+    "pr_title_invalid_chars": "PR title contains invalid newlines or control characters.",
+    "pr_outbound_blocked": "[ERROR] Security block: PR content may contain secrets ({reason}); outbound request blocked.",
+    "pr_create_failed": "Unable to create Pull Request"
+  },
+  "memory_mcp": {
+    "stored": "Memory saved: {key} = {value}",
+    "empty": "No long-term memories stored yet.",
+    "invalid_query": "Please provide valid search keywords.",
+    "not_found": "No memories found matching \"{query}\".",
+    "found_header": "Found {count} most relevant memories:"
+  },
+  "rhel_mcp": {
+    "prompt_host": "Enter RHEL host IP or address (RHEL_HOST): ",
+    "prompt_port": "Enter SSH port (RHEL_SSH_PORT) [default 22]: ",
+    "prompt_user": "Enter SSH username for {host} (RHEL_SSH_USER): ",
+    "prompt_password": "Enter SSH password for {user}@{host}: ",
+    "prompt_key_passphrase": "Enter passphrase for encrypted key {key_name}: ",
+    "missing_host": "Missing RHEL host address (RHEL_HOST).",
+    "missing_user": "Missing SSH username (RHEL_SSH_USER).",
+    "missing_password": "Missing SSH password (RHEL_SSH_PASSWORD); required when no private key is configured.",
+    "missing_key_passphrase": "Passphrase is required for the encrypted SSH private key (RHEL_SSH_KEY_PASSPHRASE).",
+    "invalid_key_path": "Specified SSH private key does not exist or is unreadable: {key_path}",
+    "output_truncated": "\n... (Output truncated at {max_chars} character limit)\n[Hint: narrow query filters, shorten the since window, or reduce max_lines to inspect more]"
+  }
+}
