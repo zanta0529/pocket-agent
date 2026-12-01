@@ -1,126 +1,113 @@
+import io
 import os
+import subprocess
 import sys
-from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-# 確保可以 import 根目錄的套件
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import pytest
 
-from pocket_agent.tools.shell import call_shell_tool
+from pocket_agent.extensions.mcp import MCPManager
+from pocket_agent.system.constants import DEFAULT_CLI_TIMEOUT_SEC, MAX_CLI_TIMEOUT_SEC
+from pocket_agent.tools.shell import (
+    ShellTerminationStatus,
+    _resolve_timeout_sec,
+    _WindowsJobContainment,
+    call_shell_tool,
+    interrupt_active_shell_processes,
+    scrub_subprocess_env,
+)
 
 
-def test_shell_tool_no_sandbox():
-    """測試預設情況下（無沙盒），指令會以 shell=True 執行"""
-    args = {"command": "echo hello"}
+@pytest.mark.parametrize(
+    ("env_vars", "command", "expected_popen_cmd", "expected_shell", "stdout_bytes", "expected_substr"),
+    [
+        ({"USE_SANDBOX": "none"}, "echo hello", "echo hello", True, b"hello\n", "hello"),
+        (
+            {"USE_SANDBOX": "wsl"},
+            "ls -l",
+            ["wsl", "--", "sh", "-c", "ls -l"],
+            False,
+            b"list of files\n",
+            "list of files",
+        ),
+        (
+            {"USE_SANDBOX": "docker", "SANDBOX_CONTAINER": "my_sandbox"},
+            "npm test",
+            ["docker", "exec", "my_sandbox", "sh", "-c", "npm test"],
+            False,
+            b"tests passed\n",
+            "tests passed",
+        ),
+    ],
+)
+def test_shell_tool_sandbox_modes(env_vars, command, expected_popen_cmd, expected_shell, stdout_bytes, expected_substr):
+    """驗證無沙盒、WSL 與 Docker 三種模式的命令組裝與 shell 旗標。"""
+    with (
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+        patch.dict(os.environ, env_vars),
+    ):
+        mock_proc = MagicMock()
+        mock_proc.stdout = io.BytesIO(stdout_bytes)
+        mock_proc.returncode = 0
+        mock_popen.return_value = mock_proc
 
+        result = call_shell_tool("run_command", {"command": command}, confirm=lambda _: True)
+        mock_popen.assert_called_once()
+        call_args, call_kwargs = mock_popen.call_args
+        assert call_args[0] == expected_popen_cmd
+        assert call_kwargs["shell"] is expected_shell
+        assert expected_substr in result
+
+
+@pytest.mark.parametrize(
+    ("confirm_return", "command", "expected_parts"),
+    [
+        (
+            "請不要自己執行測試指令，而是最後再把指令列出來由我自己手動執行",
+            "pytest tests/",
+            (
+                "使用者拒絕執行此指令",
+                "請不要自己執行測試指令，而是最後再把指令列出來由我自己手動執行",
+                "切勿再次嘗試執行違背該指示的指令",
+            ),
+        ),
+        ((False, "改由手動提交"), "git commit -m 'test'", ("改由手動提交",)),
+    ],
+)
+def test_shell_tool_rejection_with_instruction(confirm_return, command: str, expected_parts: tuple[str, ...]):
+    """測試 confirm 回傳字串或 (False, instruction) 時正確包裝拒絕訊息且不執行。"""
     with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
-        with patch.dict(os.environ, {"USE_SANDBOX": "none"}):
-            # mock 回傳值，Popen 回傳 proc, proc.stdout is a file-like object
-            import io
-
-            mock_proc = MagicMock()
-            mock_proc.stdout = io.BytesIO(b"hello\n")
-            mock_proc.returncode = 0
-            mock_popen.return_value = mock_proc
-
-            result = call_shell_tool("run_command", args, confirm=lambda _: True)
-
-            # 檢查傳遞給 subprocess.Popen 的參數
-            mock_popen.assert_called_once()
-            call_args, call_kwargs = mock_popen.call_args
-
-            assert call_args[0] == "echo hello"
-            assert call_kwargs["shell"] is True
-            assert "hello" in result
-
-
-def test_shell_tool_wsl_sandbox():
-    """測試 WSL 沙盒模式會將指令包裝成 wsl -- sh -c 且不使用 shell=True"""
-    args = {"command": "ls -l"}
-
-    with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
-        with patch.dict(os.environ, {"USE_SANDBOX": "wsl"}):
-            import io
-
-            mock_proc = MagicMock()
-            mock_proc.stdout = io.BytesIO(b"list of files\n")
-            mock_proc.returncode = 0
-            mock_popen.return_value = mock_proc
-
-            result = call_shell_tool("run_command", args, confirm=lambda _: True)
-
-            mock_popen.assert_called_once()
-            call_args, call_kwargs = mock_popen.call_args
-
-            assert call_args[0] == ["wsl", "--", "sh", "-c", "ls -l"]
-            assert call_kwargs["shell"] is False
-            assert "list of files" in result
-
-
-def test_shell_tool_docker_sandbox():
-    """測試 Docker 沙盒模式會將指令包裝成 docker exec"""
-    args = {"command": "npm test"}
-
-    with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
-        with patch.dict(os.environ, {"USE_SANDBOX": "docker", "SANDBOX_CONTAINER": "my_sandbox"}):
-            import io
-
-            mock_proc = MagicMock()
-            mock_proc.stdout = io.BytesIO(b"tests passed\n")
-            mock_proc.returncode = 0
-            mock_popen.return_value = mock_proc
-
-            result = call_shell_tool("run_command", args, confirm=lambda _: True)
-
-            mock_popen.assert_called_once()
-            call_args, call_kwargs = mock_popen.call_args
-
-            assert call_args[0] == ["docker", "exec", "my_sandbox", "sh", "-c", "npm test"]
-            assert call_kwargs["shell"] is False
-            assert "tests passed" in result
-
-
-def test_shell_tool_custom_instruction():
-    """測試使用者自訂指示會被正確包裝於拒絕訊息中回傳給模型，且不執行指令"""
-    args = {"command": "pytest tests/"}
-
-    with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
-        custom_inst = "請不要自己執行測試指令，而是最後再把指令列出來由我自己手動執行"
-        result = call_shell_tool("run_command", args, confirm=lambda _: custom_inst)
-
+        result = call_shell_tool("run_command", {"command": command}, confirm=lambda _: confirm_return)
         mock_popen.assert_not_called()
-        assert "使用者拒絕執行此指令" in result
-        assert custom_inst in result
-        assert "切勿再次嘗試執行違背該指示的指令" in result
-
-
-def test_shell_tool_tuple_rejection_with_instruction():
-    """測試 confirm 回傳 (False, instruction) 時正確包裝"""
-    args = {"command": "git commit -m 'test'"}
-
-    with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
-        result = call_shell_tool("run_command", args, confirm=lambda _: (False, "改由手動提交"))
-
-        mock_popen.assert_not_called()
-        assert "改由手動提交" in result
+        for part in expected_parts:
+            assert part in result
 
 
 def test_shell_env_scrubbing_and_mcp_preserves_explicit_env(tmp_path):
-    """驗證子行程會剝除敏感 API Key，但 MCP 明確設定的 env 仍會保留。"""
-    from pocket_agent.extensions.mcp import MCPManager
-    from pocket_agent.tools.shell import scrub_subprocess_env
-
+    """驗證子行程不分大小寫剝除敏感 API Key，但 allowlist 與 MCP 明確設定的 env 仍保留。"""
     synthetic_env = {
         "PATH": "/usr/bin",
         "OPENAI_API_KEY": "sk-synthetic-secret",
+        "OpenAI_Api_Key": "sk-mixed-case",
+        "github_token": "ghp-lower-case",
+        "pocket_agent_oauth_google": "oauth-lower",
         "GEMINI_API_KEY": "gem-synthetic-secret",
         "POCKET_AGENT_TOKEN_TEST": "tok-synthetic",
+        "Groq_Api_Key": "gsk-allowed",
         "CUSTOM_SAFE_VAR": "keep-me",
     }
-    cleaned = scrub_subprocess_env(synthetic_env)
-    assert "OPENAI_API_KEY" not in cleaned
-    assert "GEMINI_API_KEY" not in cleaned
-    assert "POCKET_AGENT_TOKEN_TEST" not in cleaned
+    cleaned = scrub_subprocess_env(synthetic_env, extra_allowlist=["groq_api_key"])
+    for blocked in (
+        "OPENAI_API_KEY",
+        "OpenAI_Api_Key",
+        "github_token",
+        "pocket_agent_oauth_google",
+        "GEMINI_API_KEY",
+        "POCKET_AGENT_TOKEN_TEST",
+    ):
+        assert blocked not in cleaned
+    assert cleaned["Groq_Api_Key"] == "gsk-allowed"
     assert cleaned["CUSTOM_SAFE_VAR"] == "keep-me"
 
     with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-parent-secret", "SAFE_PARENT": "ok"}, clear=False):
@@ -134,10 +121,6 @@ def test_shell_env_scrubbing_and_mcp_preserves_explicit_env(tmp_path):
 
 def test_shell_timeout_honest_termination_status():
     """驗證程序樹清理未確認時，逾時訊息不可宣稱已強制終止。"""
-    import subprocess
-
-    from pocket_agent.tools.shell import ShellTerminationStatus
-
     unconfirmed = ShellTerminationStatus(
         exited=True,
         tree_cleanup_confirmed=False,
@@ -156,32 +139,8 @@ def test_shell_timeout_honest_termination_status():
     assert "已強制終止" not in res
 
 
-def test_scrub_subprocess_env_is_case_insensitive():
-    """驗證 scrub_subprocess_env 不分大小寫剝除敏感環境變數，並支援大小寫無關的 allowlist。"""
-    from pocket_agent.tools.shell import scrub_subprocess_env
-
-    mixed_env = {
-        "OpenAI_Api_Key": "sk-mixed-case",
-        "github_token": "ghp-lower-case",
-        "pocket_agent_oauth_google": "oauth-lower",
-        "Groq_Api_Key": "gsk-allowed",
-        "NORMAL_VAR": "ok",
-    }
-    cleaned = scrub_subprocess_env(mixed_env, extra_allowlist=["groq_api_key"])
-    assert "OpenAI_Api_Key" not in cleaned
-    assert "github_token" not in cleaned
-    assert "pocket_agent_oauth_google" not in cleaned
-    assert cleaned["Groq_Api_Key"] == "gsk-allowed"
-    assert cleaned["NORMAL_VAR"] == "ok"
-
-
 def test_shell_timeout_clamping_and_external_tag_escaping():
     """驗證 _resolve_timeout_sec 對非正數或超界值夾限，且指令輸出會跳脫偽造的 <external_content> 標籤。"""
-    import io
-
-    from pocket_agent.system.constants import DEFAULT_CLI_TIMEOUT_SEC, MAX_CLI_TIMEOUT_SEC
-    from pocket_agent.tools.shell import _resolve_timeout_sec
-
     assert _resolve_timeout_sec(None) == DEFAULT_CLI_TIMEOUT_SEC
     assert _resolve_timeout_sec(0) == DEFAULT_CLI_TIMEOUT_SEC
     assert _resolve_timeout_sec(-10) == DEFAULT_CLI_TIMEOUT_SEC
@@ -202,11 +161,6 @@ def test_shell_timeout_clamping_and_external_tag_escaping():
 
 def test_windows_job_containment_cleanup_is_idempotent_and_thread_safe():
     """驗證 _WindowsJobContainment.cleanup 在多執行緒並發呼叫時僅關閉一次 Handle。"""
-    import sys
-    from types import SimpleNamespace
-
-    from pocket_agent.tools.shell import _WindowsJobContainment
-
     containment = _WindowsJobContainment()
     containment._job_handle = 98765
     containment._attached = True
@@ -225,8 +179,6 @@ def test_windows_job_containment_cleanup_is_idempotent_and_thread_safe():
 
 def test_shell_tool_never_spawns_process_for_non_true_confirmations():
     """CR-007 回歸：confirm 為 None、非 True 值或拋例外時，Popen 呼叫次數必須為 0。"""
-    import pytest
-
     cases = [None, lambda _c: False, lambda _c: 1, lambda _c: "yes", lambda _c: object()]
     for confirm_cb in cases:
         with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
@@ -241,4 +193,68 @@ def test_shell_tool_never_spawns_process_for_non_true_confirmations():
         res_err = call_shell_tool("run_command", {"command": "echo should-not-run"}, confirm=_boom)
         mock_popen.assert_not_called()
         assert res_err
-    _ = pytest  # keep local sanity
+
+
+def _py_cmd(code: str) -> str:
+    return f'"{sys.executable}" -c "{code}"'
+
+
+def test_shell_multibyte_output_not_garbled():
+    """輸出超過 1024 位元組的多位元組字元，不應因分段解碼而亂碼。"""
+    code = "import sys; sys.stdout.buffer.write((chr(0x4e2d) * 3000).encode('utf-8'))"
+    result = call_shell_tool("run_command", {"command": _py_cmd(code)}, confirm=lambda _: True)
+    assert chr(0x4E2D) * 3000 in result
+
+
+def test_shell_timeout_keeps_partial_output():
+    code = "import sys, time; print('partial-output', flush=True); time.sleep(30)"
+    result = call_shell_tool(
+        "run_command",
+        {"command": _py_cmd(code), "timeout_sec": 2},
+        confirm=lambda _: True,
+    )
+    assert "逾時" in result
+    assert "partial-output" in result
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf ~",
+        "rm -rf $HOME",
+        "rd /s /q C:\\",
+        "del /f /s /q C:\\*",
+        "format C:",
+        "rm -rf --no-preserve-root /",
+        "dd if=/dev/zero of=/dev/sda",
+        "> /dev/sda",
+        "shred -u -z /dev/sda",
+    ],
+)
+def test_shell_hard_floor_blocks(command):
+    called = []
+    result = call_shell_tool("run_command", {"command": command}, confirm=lambda c: called.append(c) or True)
+    assert "安全底線" in result
+    assert called == []
+
+
+def test_shell_rejects_missing_cwd(tmp_path):
+    result = call_shell_tool(
+        "run_command",
+        {"command": "echo hi", "cwd": str(tmp_path / "nope")},
+        confirm=lambda _: True,
+    )
+    assert "工作目錄不存在" in result
+
+
+def test_shell_interrupt_during_confirm_prevents_spawn():
+    """驗證在確認對話框等待期間若觸發中斷，確認返回後指令亦絕不啟動執行。"""
+
+    def fake_confirm(_cmd):
+        interrupt_active_shell_processes()
+        return True
+
+    with patch("subprocess.Popen") as mock_popen:
+        res = call_shell_tool("run_command", {"command": "echo test"}, confirm=fake_confirm)
+        assert "指令未建立與執行" in res
+        mock_popen.assert_not_called()

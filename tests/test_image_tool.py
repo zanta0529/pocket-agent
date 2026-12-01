@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pocket_agent.core.cancellation import CancellationScope, current_scope
 from pocket_agent.tools import image as image_tool_mod
 
 
@@ -19,14 +18,22 @@ class _FixedDatetime(datetime):
         return cls(2026, 11, 16, 8, 46, 9)
 
 
-def test_save_image_b64_uses_timestamp_filename(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("rel_path", "raw_bytes", "expected_rel"),
+    [
+        ("nested/image.png", b"fake-png-bytes", "nested/image-20261116_084609.png"),
+        ("portrait.webp", b"custom", "portrait-20261116_084609.webp"),
+    ],
+)
+def test_save_image_b64_uses_timestamp_and_preserves_stem_suffix(
+    tmp_path, monkeypatch, rel_path: str, raw_bytes: bytes, expected_rel: str
+):
     monkeypatch.setattr(image_tool_mod, "datetime", _FixedDatetime)
-    payload = base64.b64encode(b"fake-png-bytes").decode()
+    payload = base64.b64encode(raw_bytes).decode()
 
-    out = image_tool_mod.save_image_b64(payload, tmp_path / "nested" / "image.png")
-
-    assert out == (tmp_path / "nested" / "image-20261116_084609.png").resolve()
-    assert out.read_bytes() == b"fake-png-bytes"
+    out = image_tool_mod.save_image_b64(payload, tmp_path / rel_path)
+    assert out == (tmp_path / expected_rel).resolve()
+    assert out.read_bytes() == raw_bytes
 
 
 def test_save_image_b64_avoids_same_second_collision(tmp_path, monkeypatch):
@@ -46,16 +53,6 @@ def test_save_image_b64_avoids_same_second_collision(tmp_path, monkeypatch):
     assert out1.read_bytes() == b"first"
     assert out2.read_bytes() == b"second"
     assert out3.read_bytes() == b"third"
-
-
-def test_save_image_b64_preserves_custom_stem_and_suffix(tmp_path, monkeypatch):
-    monkeypatch.setattr(image_tool_mod, "datetime", _FixedDatetime)
-    payload = base64.b64encode(b"custom").decode()
-
-    out = image_tool_mod.save_image_b64(payload, tmp_path / "portrait.webp")
-
-    assert out.name == "portrait-20261116_084609.webp"
-    assert out.read_bytes() == b"custom"
 
 
 def test_save_image_b64_parallel_atomic_no_overwrite(tmp_path, monkeypatch):
@@ -176,25 +173,6 @@ def test_generate_image_rescues_to_scratch_when_final_save_fails(tmp_path, monke
     rescued_file = tmp_path / "scratch" / "generated_images" / "out-20261116_084609.png"
     assert str(rescued_file) in str(exc_info.value)
     assert rescued_file.read_bytes() == b"rescued-image-bytes"
-
-
-def test_get_access_token_respects_active_cancellation_scope():
-    """CR-001：處於已取消之 CancellationScope 時，get_access_token 應立即中斷，不啟動瀏覽器 OAuth。"""
-    from pocket_agent.system.auth import get_access_token
-
-    scope = CancellationScope()
-    scope.cancel()
-    token = current_scope.set(scope)
-    try:
-        with (
-            patch("pocket_agent.system.auth._load_token", return_value=None),
-            patch("pocket_agent.system.auth._browser_oauth") as mock_browser,
-        ):
-            with pytest.raises(RuntimeError, match="登入已取消"):
-                get_access_token(provider="openai")
-            mock_browser.assert_not_called()
-    finally:
-        current_scope.reset(token)
 
 
 def test_image_output_path_blocks_sensitive_names_and_supports_i18n(tmp_path):

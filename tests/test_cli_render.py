@@ -1,3 +1,4 @@
+import json
 from io import StringIO
 
 import pytest
@@ -5,9 +6,30 @@ from prompt_toolkit.formatted_text import fragment_list_to_text
 from rich.cells import cell_len
 from rich.console import Console
 
-from pocket_agent.frontend.cli.render import CliRenderer, toolbar
+from pocket_agent.frontend.cli.render import (
+    CliRenderer,
+    format_display_path,
+    middle_truncate,
+    toolbar,
+)
 from pocket_agent.frontend.cli.state import CliState
 from pocket_agent.system.i18n import set_locale
+
+
+def _make_renderer(
+    width: int = 80,
+    *,
+    force_terminal: bool = False,
+    no_color: bool = True,
+    color_system: str | None = None,
+) -> tuple[StringIO, CliRenderer]:
+    stream = StringIO()
+    kwargs: dict[str, object] = {"file": stream, "force_terminal": force_terminal, "width": width}
+    if color_system is not None:
+        kwargs["color_system"] = color_system
+    else:
+        kwargs["no_color"] = no_color
+    return stream, CliRenderer(Console(**kwargs))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("width", [0, 1, 5, 40, 60, 80, 120])
@@ -20,8 +42,7 @@ def test_toolbar_width_and_literal_markup(width):
 
 
 def test_plain_output_preserves_literal_markup_and_markdown():
-    stream = StringIO()
-    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
+    stream, renderer = _make_renderer()
     renderer.message("<model>[red]")
     renderer.user("first\nsecond")
     renderer.reply("**answer**\n\n```python\nprint(1)\n```", 1.0, 10)
@@ -62,20 +83,25 @@ def test_banner_narrow_and_wide():
 
 
 def test_event_tool_classification():
-    stream = StringIO()
-    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
+    stream, renderer = _make_renderer()
     renderer.event("tool_start", {"name": "read_file", "is_safe_read": True})
     renderer.event("tool_done", {"name": "read_file", "ok": True})
     renderer.event("tool_start", {"name": "write_to_file", "is_safe_read": False})
     renderer.event("tool_done", {"name": "write_to_file", "ok": True})
     renderer.event("tool_start", {"name": "run_command", "is_safe_read": False})
     renderer.event("tool_done", {"name": "run_command", "ok": True})
+    renderer.event(
+        "tool_start",
+        {"name": "mcp__agensi__search_skills", "arguments": '{"query": "python"}', "is_safe_read": True},
+    )
+    renderer.event("tool_done", {"name": "mcp__agensi__search_skills", "ok": True})
     renderer.event("read", "path.txt")
 
     output = stream.getvalue()
     assert "● Read (read_file)" in output
     assert "● Write (write_to_file)" in output
     assert "● Action (run_command)" in output
+    assert "● Read [agensi] (search_skills)" in output
     assert "● Read (path.txt)" in output
 
 
@@ -115,11 +141,9 @@ def test_stream_round_start_resets_state():
 
 def test_stream_round_start_without_content_no_extra_newline():
     """round_start 在沒有串流內容時，不輸出多餘換行。"""
-    stream = StringIO()
-    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
-    # 沒有先輸出 text 就發 round_start
+    stream, renderer = _make_renderer()
     renderer.event("round_start", "")
-    # 狀態應保持重置
+    assert stream.getvalue() == ""
     assert renderer._stream_header_printed is False
     assert renderer._stream_has_content is False
 
@@ -127,23 +151,28 @@ def test_stream_round_start_without_content_no_extra_newline():
 # ── F2: tool_done 結果標記 ────────────────────────────
 
 
-def test_tool_done_ok_prints_nothing():
-    """tool_done ok=True 成功時不印出冗餘訊息。"""
-    stream = StringIO()
-    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
-    renderer.event("tool_done", {"name": "read_file", "ok": True})
+@pytest.mark.parametrize(
+    ("event_data", "expect_empty", "expected_parts"),
+    [
+        ({"name": "read_file", "ok": True}, True, ()),
+        ({"name": "write_to_file", "ok": False}, False, ("✗", "write_to_file")),
+        (
+            {"call_id": "c3", "name": "list_dir", "ok": False, "status": "error", "result": "[ERROR] boom"},
+            False,
+            ("✗", "boom"),
+        ),
+    ],
+)
+def test_tool_done_ok_and_error_output(event_data, expect_empty, expected_parts):
+    """tool_done 成功時無多餘輸出；失敗時印出 ✗ 與錯誤訊息。"""
+    stream, renderer = _make_renderer(width=100)
+    renderer.event("tool_done", event_data)
     output = stream.getvalue()
-    assert output == ""
-
-
-def test_tool_done_fail_prints_cross():
-    """tool_done ok=False 印 ✗ 工具名。"""
-    stream = StringIO()
-    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
-    renderer.event("tool_done", {"name": "write_to_file", "ok": False})
-    output = stream.getvalue()
-    assert "✗" in output
-    assert "write_to_file" in output
+    if expect_empty:
+        assert output == ""
+    else:
+        for part in expected_parts:
+            assert part in output
 
 
 # ── F3: thinking 縮排顯示 ─────────────────────────────
@@ -189,208 +218,124 @@ def test_thinking_empty_does_not_print():
 # ── reply() streamed 參數 ─────────────────────────────
 
 
-def test_reply_streamed_skips_content():
-    """reply(streamed=True) 不重複印 Markdown 內容，只印 footer。"""
-    stream = StringIO()
-    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
-    # 模擬已串流文字
-    renderer._stream_has_content = True
-    renderer._stream_header_printed = True
-    renderer.reply("**answer**", 1.0, 10, streamed=True)
+@pytest.mark.parametrize("streamed", [True, False])
+def test_reply_streamed_flag(streamed):
+    """reply(streamed=True) 不重複印標頭；streamed=False 完整印出標頭與 Markdown。"""
+    stream, renderer = _make_renderer()
+    if streamed:
+        renderer._stream_has_content = True
+        renderer._stream_header_printed = True
+    renderer.reply("**answer**", 1.0, 10, streamed=streamed)
     output = stream.getvalue()
-    # 不應有 Markdown 渲染（no_color 下 **answer** 渲染為 answer）
-    # 但重點是「● Pocket Agent」標頭不應重複
-    assert "● Pocket Agent" not in output
-    # footer 應存在
-    assert "本輪已返回" in output
-    # 串流旗標應重置
-    assert renderer._stream_header_printed is False
-    assert renderer._stream_has_content is False
-
-
-def test_reply_not_streamed_prints_content():
-    """reply(streamed=False) 仍完整印出標頭與 Markdown。"""
-    stream = StringIO()
-    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
-    renderer.reply("**answer**", 1.0, 10, streamed=False)
-    output = stream.getvalue()
-    assert "● Pocket Agent" in output
-    assert "answer" in output
+    if streamed:
+        assert "● Pocket Agent" not in output
+        assert renderer._stream_header_printed is False
+        assert renderer._stream_has_content is False
+    else:
+        assert "● Pocket Agent" in output
+        assert "answer" in output
     assert "本輪已返回" in output
 
 
-def test_tool_done_not_found_renders_soft_suffix_without_error_panel():
-    """status='not_found' 以淡灰附註單行／兩行柔和顯示，不印出紅色失敗面板。"""
-    # 1. zh_TW 寬度充足：單行顯示
-    set_locale("zh_TW")
-    stream_zh = StringIO()
-    renderer_zh = CliRenderer(Console(file=stream_zh, force_terminal=False, no_color=True, width=100))
-    renderer_zh.event(
+@pytest.mark.parametrize(
+    ("locale", "width", "tool_name", "is_safe_read", "arguments", "status", "result", "expected_parts", "expect_tree"),
+    [
+        (
+            "zh_TW",
+            100,
+            "list_dir",
+            True,
+            '{"path": ".generate-system-docs"}',
+            "not_found",
+            "[NOT_FOUND] 目錄不存在：.generate-system-docs",
+            ("● Read (list_dir)", ".generate-system-docs", "（不存在）"),
+            False,
+        ),
+        (
+            "en_US",
+            44,
+            "list_dir",
+            True,
+            '{"path": ".generate-system-docs"}',
+            "not_found",
+            "[NOT_FOUND] Directory not found: .generate-system-docs",
+            ("● Read (list_dir)", "(not found)"),
+            True,
+        ),
+        (
+            "zh_TW",
+            120,
+            "write_to_file",
+            False,
+            '{"path": "docs/architecture/architecture-generated.md", "content": "x"}',
+            "overwrite_required",
+            "[OVERWRITE_REQUIRED] 檔案 docs/architecture/architecture-generated.md 已存在。",
+            ("● Write (write_to_file)", "architecture-generated.md", "（已存在，需確認覆寫）"),
+            False,
+        ),
+        (
+            "en_US",
+            120,
+            "write_to_file",
+            False,
+            '{"path": "docs/architecture/architecture-generated.md", "content": "x"}',
+            "overwrite_required",
+            "[OVERWRITE_REQUIRED] File docs/architecture/architecture-generated.md already exists.",
+            ("● Write (write_to_file)", "(exists, overwrite required)"),
+            False,
+        ),
+        (
+            "zh_TW",
+            120,
+            "replace_file_content",
+            False,
+            '{"path": "docs/guide.md", "target": "x", "replacement": "y"}',
+            "target_not_found",
+            "[TARGET_NOT_FOUND] missing",
+            ("● Write (replace_file_content)", "（未找到相符內容）"),
+            False,
+        ),
+        (
+            "en_US",
+            120,
+            "replace_file_content",
+            False,
+            '{"path": "docs/guide.md", "target": "x", "replacement": "y"}',
+            "target_not_found",
+            "[TARGET_NOT_FOUND] missing",
+            ("● Write (replace_file_content)", "(target not found)"),
+            False,
+        ),
+    ],
+)
+def test_tool_done_soft_status_renders_without_error_panel(
+    locale,
+    width,
+    tool_name,
+    is_safe_read,
+    arguments,
+    status,
+    result,
+    expected_parts,
+    expect_tree,
+):
+    """軟狀態（not_found/overwrite_required/target_not_found）應顯示柔和後綴，不印出失敗面板或叉號。"""
+    set_locale(locale)
+    stream, renderer = _make_renderer(width=width)
+    renderer.event(
         "tool_start",
-        {
-            "call_id": "c1",
-            "name": "list_dir",
-            "arguments": '{"path": ".generate-system-docs"}',
-            "is_safe_read": True,
-        },
+        {"call_id": "c_soft", "name": tool_name, "arguments": arguments, "is_safe_read": is_safe_read},
     )
-    renderer_zh.event(
+    renderer.event(
         "tool_done",
-        {
-            "call_id": "c1",
-            "name": "list_dir",
-            "ok": True,
-            "status": "not_found",
-            "result": "[NOT_FOUND] 目錄不存在：.generate-system-docs",
-        },
+        {"call_id": "c_soft", "name": tool_name, "ok": True, "status": status, "result": result},
     )
-    out_zh = stream_zh.getvalue()
-    assert "● Read (list_dir)" in out_zh
-    assert ".generate-system-docs" in out_zh
-    assert "（不存在）" in out_zh
-    assert "✗" not in out_zh
-    assert "工具執行失敗" not in out_zh
-
-    # 2. en_US 寬度狹窄：單行 (51) 超過 43 觸發樹狀降級，第二行 (38 <= 44) 不斷詞折行
-    set_locale("en_US")
-    stream_en = StringIO()
-    renderer_en = CliRenderer(Console(file=stream_en, force_terminal=False, no_color=True, width=44))
-    renderer_en.event(
-        "tool_start",
-        {
-            "call_id": "c2",
-            "name": "list_dir",
-            "arguments": '{"path": ".generate-system-docs"}',
-            "is_safe_read": True,
-        },
-    )
-    renderer_en.event(
-        "tool_done",
-        {
-            "call_id": "c2",
-            "name": "list_dir",
-            "ok": True,
-            "status": "not_found",
-            "result": "[NOT_FOUND] Directory not found: .generate-system-docs",
-        },
-    )
-    out_en = stream_en.getvalue()
-    assert "● Read (list_dir)" in out_en
-    assert "└─" in out_en
-    assert "(not found)" in out_en
-    assert "✗" not in out_en
-
-    # 3. 真正錯誤 (status='error', ok=False) 仍顯示 ✗ 與失敗面板
-    stream_err = StringIO()
-    renderer_err = CliRenderer(Console(file=stream_err, force_terminal=False, no_color=True, width=100))
-    renderer_err.event(
-        "tool_done",
-        {
-            "call_id": "c3",
-            "name": "list_dir",
-            "ok": False,
-            "status": "error",
-            "result": "[ERROR] boom",
-        },
-    )
-    out_err = stream_err.getvalue()
-    assert "✗" in out_err
-    assert "boom" in out_err
-
-
-def test_tool_done_overwrite_required_renders_soft_suffix_without_error_panel():
-    """status='overwrite_required' 以柔和附註顯示，不印出紅色失敗面板。"""
-    set_locale("zh_TW")
-    stream_zh = StringIO()
-    renderer_zh = CliRenderer(Console(file=stream_zh, force_terminal=False, no_color=True, width=120))
-    renderer_zh.event(
-        "tool_start",
-        {
-            "call_id": "ow1",
-            "name": "write_to_file",
-            "arguments": '{"path": "docs/architecture/architecture-generated.md", "content": "x"}',
-            "is_safe_read": False,
-        },
-    )
-    renderer_zh.event(
-        "tool_done",
-        {
-            "call_id": "ow1",
-            "name": "write_to_file",
-            "ok": True,
-            "status": "overwrite_required",
-            "result": "[OVERWRITE_REQUIRED] 檔案 docs/architecture/architecture-generated.md 已存在。",
-        },
-    )
-    out_zh = stream_zh.getvalue()
-    assert "● Write (write_to_file)" in out_zh
-    assert "architecture-generated.md" in out_zh
-    assert "（已存在，需確認覆寫）" in out_zh
-    assert "✗" not in out_zh
-    assert "工具執行失敗" not in out_zh
-
-    set_locale("en_US")
-    stream_en = StringIO()
-    renderer_en = CliRenderer(Console(file=stream_en, force_terminal=False, no_color=True, width=120))
-    renderer_en.event(
-        "tool_start",
-        {
-            "call_id": "ow2",
-            "name": "write_to_file",
-            "arguments": '{"path": "docs/architecture/architecture-generated.md", "content": "x"}',
-            "is_safe_read": False,
-        },
-    )
-    renderer_en.event(
-        "tool_done",
-        {
-            "call_id": "ow2",
-            "name": "write_to_file",
-            "ok": True,
-            "status": "overwrite_required",
-            "result": "[OVERWRITE_REQUIRED] File docs/architecture/architecture-generated.md already exists.",
-        },
-    )
-    out_en = stream_en.getvalue()
-    assert "● Write (write_to_file)" in out_en
-    assert "(exists, overwrite required)" in out_en
-    assert "✗" not in out_en
-    assert "Tool execution failed" not in out_en
-
-
-def test_tool_done_target_not_found_renders_soft_suffix_without_error_panel():
-    """replace_file_content 回傳 target_not_found 狀態時應顯示柔和後綴，不印出失敗紅框或叉號。"""
-    for locale, suffix, err_word in (
-        ("zh_TW", "（未找到相符內容）", "工具執行失敗"),
-        ("en_US", "(target not found)", "Tool execution failed"),
-    ):
-        set_locale(locale)
-        stream = StringIO()
-        renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=120))
-        renderer.event(
-            "tool_start",
-            {
-                "call_id": "tnf1",
-                "name": "replace_file_content",
-                "arguments": '{"path": "docs/guide.md", "target": "x", "replacement": "y"}',
-                "is_safe_read": False,
-            },
-        )
-        renderer.event(
-            "tool_done",
-            {
-                "call_id": "tnf1",
-                "name": "replace_file_content",
-                "ok": True,
-                "status": "target_not_found",
-                "result": "[TARGET_NOT_FOUND] missing",
-            },
-        )
-        out = stream.getvalue()
-        assert "● Write (replace_file_content)" in out
-        assert suffix in out
-        assert "✗" not in out
-        assert err_word not in out
+    out = stream.getvalue()
+    for part in expected_parts:
+        assert part in out
+    assert ("└─" in out) is expect_tree
+    assert "✗" not in out
+    assert ("工具執行失敗" if locale == "zh_TW" else "Tool execution failed") not in out
 
 
 def test_post_tool_stream_text_renders_in_normal_style_without_dim_quote():
@@ -557,3 +502,111 @@ def test_exit_resume_hint_bilingual():
         out = stream.getvalue()
         assert expected in out
         assert "pocket -c 20261201-093000-abcdef" in out
+
+
+def test_format_display_path_relative_and_fallback(tmp_path):
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    child_file = cwd / "src" / "main.py"
+    child_file.parent.mkdir(parents=True)
+    child_file.write_text("code")
+
+    assert format_display_path(str(child_file), base_dir=cwd) == "src/main.py"
+    assert format_display_path("") == ""
+    assert format_display_path(None) == ""
+
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("data")
+    assert format_display_path(str(outside_file), base_dir=cwd) != ""
+
+
+def test_middle_truncate():
+    s_short = "src/utils.py"
+    assert middle_truncate(s_short, 20) == s_short
+
+    long_path = "very/deeply/nested/directory/structure/and/long/path/target_file.py"
+    truncated = middle_truncate(long_path, 30)
+    assert len(truncated) <= 30
+    assert "..." in truncated
+    assert truncated.endswith("target_file.py")
+
+    chinese_text = "專案說明文件_這是一份非常非常長的中文字串測試內容_結尾標記.md"
+    tr_ch = middle_truncate(chinese_text, 25)
+    assert "..." in tr_ch
+    assert tr_ch.endswith("結尾標記.md")
+
+    assert middle_truncate("abcdef", 0) == ""
+    assert len(middle_truncate("abcdef", 4)) <= 4
+    res_6 = middle_truncate("abcdefghij", 6)
+    assert len(res_6) <= 6
+    assert "..." in res_6
+
+
+def test_extract_tool_target(tmp_path):
+    _stream, renderer = _make_renderer(width=100, no_color=False)
+
+    target_f = tmp_path / "app.py"
+    target_f.write_text("print(1)")
+    args_read = json.dumps({"file_path": str(target_f), "start_line": 10, "end_line": 25})
+    assert "#L10-L25" in renderer._extract_tool_target("read_file", args_read)
+
+    args_cmd = json.dumps({"command": "echo hello\necho world"})
+    assert renderer._extract_tool_target("run_command", args_cmd) == "echo hello echo world"
+
+    sample_url = "https://example.com/api/v1/resources"
+    assert renderer._extract_tool_target("web_fetch", json.dumps({"url": sample_url})) == sample_url
+    assert renderer._summarise_args("run_command", args_cmd) == "echo hello echo world"
+
+
+@pytest.mark.parametrize(
+    ("width", "tool_name", "args_dict", "is_safe_read", "expected_action", "expected_target", "expect_tree"),
+    [
+        (120, "read_file", {"file_path": "agent_test.py"}, True, "Read", "agent_test.py", False),
+        (40, "read_file", {"file_path": "modules/scanner/agent_test.py"}, True, "Read", "agent_test.py", True),
+        (120, "run_command", {"command": "【安全警告】 rm -rf /"}, False, "Action", "【安全警告】", False),
+        (30, "run_command", {"command": "【安全警告】 rm -rf /"}, False, "Action", "【安全警告】", True),
+    ],
+)
+def test_cli_renderer_tool_done_dynamic_width(
+    width,
+    tool_name,
+    args_dict,
+    is_safe_read,
+    expected_action,
+    expected_target,
+    expect_tree,
+):
+    """終端機寬度充足時單行顯示；寬度不足時降級為 └─ 兩行樹狀結構。"""
+    stream, renderer = _make_renderer(width=width, no_color=False)
+    renderer.event(
+        "tool_start",
+        {
+            "name": tool_name,
+            "arguments": json.dumps(args_dict),
+            "call_id": "call_w",
+            "is_safe_read": is_safe_read,
+        },
+    )
+    renderer.event("tool_done", {"name": tool_name, "call_id": "call_w", "ok": True})
+
+    lines = [line.strip() for line in stream.getvalue().splitlines() if line.strip()]
+    assert any(expected_action in line and tool_name in line for line in lines)
+    if expect_tree:
+        assert any("└─" in line and expected_target in line for line in lines)
+    else:
+        assert any(expected_target in line for line in lines)
+        assert not any("└─" in line for line in lines)
+
+
+def test_renderer_unknown_event_noop_and_target_precedence():
+    stream, renderer = _make_renderer(width=100, no_color=False)
+    renderer.event("unknown_custom_event", {"anything": 1})
+    assert stream.getvalue() == ""
+
+    gh_file_args = json.dumps({"owner": "octocat", "repo": "hello", "path": "src/app.py", "ref": "main"})
+    assert renderer._extract_tool_target("mcp__github__github_get_file_content", gh_file_args) == (
+        "octocat/hello:src/app.py@main"
+    )
+    assert renderer._extract_tool_target("run_subagents_parallel", json.dumps({"tasks": [{"task": "audit"}]})) == (
+        "audit"
+    )

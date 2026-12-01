@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
+from pocket_agent.system import permissions
 from pocket_agent.system.permissions import add_command_to_allowlist, is_command_allowed
 
 
@@ -30,52 +31,33 @@ def test_builtin_allowlist(mock_allowlist_path):
     assert is_command_allowed("python script.py") is False
 
 
-def test_add_to_allowlist_and_check(mock_allowlist_path):
-    """測試使用者按下 A 後，完整指令寫入 allowlist.json 並能生效"""
-    # 初始狀態：不被允許
-    assert is_command_allowed("npm run dev") is False
-
-    # 加入白名單
-    added = add_command_to_allowlist("npm run dev")
-    assert added == "npm run dev"  # 完整指令
-
-    # 確認檔案已正確寫入
+@pytest.mark.parametrize(
+    ("cmd", "rejected_variants"),
+    [
+        ("npm run dev", ["npm run build", "npm install"]),
+        ("docker", ["docker ps", "docker-compose"]),
+    ],
+)
+def test_add_to_allowlist_and_check(mock_allowlist_path, cmd, rejected_variants):
+    """測試完整／單字指令寫入 allowlist.json 後嚴格整詞比對。"""
+    assert is_command_allowed(cmd) is False
+    assert add_command_to_allowlist(cmd) == cmd
     assert mock_allowlist_path.exists()
     data = json.loads(mock_allowlist_path.read_text(encoding="utf-8"))
-    assert "npm run dev" in data["allowed_commands"]
-
-    # 再次檢查：現在應該允許了
-    assert is_command_allowed("npm run dev") is True
-    assert is_command_allowed("npm run build") is False  # 嚴格比對，不同指令應攔截
-    assert is_command_allowed("npm install") is False  # 不同指令應攔截
-
-
-def test_add_single_word_command(mock_allowlist_path):
-    """測試單字指令加入白名單的行為"""
-    assert is_command_allowed("docker") is False
-
-    added = add_command_to_allowlist("docker")
-    assert added == "docker"
-
-    assert is_command_allowed("docker ps") is False  # 嚴格比對，所以為 False
-    assert is_command_allowed("docker") is True
-
-    # 新版白名單以整詞比對，所以 docker 不會再錯誤匹配到 docker-compose
-    assert is_command_allowed("docker-compose") is False
+    assert cmd in data["allowed_commands"]
+    assert is_command_allowed(cmd) is True
+    for bad in rejected_variants:
+        assert is_command_allowed(bad) is False
 
 
 def test_add_duplicate_prevention(mock_allowlist_path):
-    """測試重複加入相同的指令，不會在 json 中產生重複元素"""
+    """測試重複加入相同指令時，不會在 json 中產生重複元素。"""
     add_command_to_allowlist("poetry run")
-    add_command_to_allowlist("poetry run test")
+    add_command_to_allowlist("poetry run")
 
     data = json.loads(mock_allowlist_path.read_text(encoding="utf-8"))
     commands = data["allowed_commands"]
-
-    # 現已存入完整指令，故兩個指令皆會成功存入，總長度為 2
-    assert "poetry run" in commands
-    assert "poetry run test" in commands
-    assert len(commands) == 2
+    assert commands == ["poetry run"]
 
 
 def test_allowlist_preserves_argument_boundaries_and_fails_closed(mock_allowlist_path):
@@ -126,3 +108,27 @@ def test_legacy_allowed_prefixes_key_ignored(mock_allowlist_path):
     """驗證已移除向下相容：舊鍵名 allowed_prefixes 不會被載入放行。"""
     mock_allowlist_path.write_text(json.dumps({"allowed_prefixes": ["npm run dev"]}), encoding="utf-8")
     assert is_command_allowed("npm run dev") is False
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("git diff --no-index a b", False),
+        ("git diff --ext-diff", False),
+        ("git log --output=out.txt", False),
+        ("git log -o out.txt", False),
+        ("git diff -Oorder.txt", False),
+        ("git show --textconv HEAD:x", False),
+        ("git log --oneline", True),
+        ("git status -s", True),
+        ("git diff --stat HEAD~1", True),
+    ],
+)
+def test_builtin_git_flag_safety(mock_allowlist_path, command: str, expected: bool):
+    assert is_command_allowed(command) is expected
+
+
+def test_split_command_keeps_backslashes_on_windows(monkeypatch):
+    monkeypatch.setattr(permissions.sys, "platform", "win32")
+    assert permissions._split_command(r'type "C:\a b\c.txt"') == ["type", r"C:\a b\c.txt"]
+    assert permissions._split_command(r"dir C:\foo") == ["dir", r"C:\foo"]

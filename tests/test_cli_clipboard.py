@@ -2,6 +2,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from PIL import Image
 
 from pocket_agent.frontend.cli.clipboard import (
@@ -49,31 +50,26 @@ def test_get_clipboard_attachments_with_image(tmp_path):
         assert Path(paths[0]).name.startswith("screenshot_")
 
 
-def test_get_clipboard_attachments_with_text_path(tmp_path):
-    sample_file = tmp_path / "doc.txt"
-    sample_file.write_text("hello", encoding="utf-8")
+@pytest.mark.parametrize("has_valid_file", [True, False])
+def test_get_clipboard_attachments_with_text(tmp_path, has_valid_file):
+    if has_valid_file:
+        sample_file = tmp_path / "doc.txt"
+        sample_file.write_text("hello", encoding="utf-8")
+        clipboard_text = str(sample_file)
+        expected = [str(sample_file.resolve())]
+    else:
+        clipboard_text = "This is just a normal message without any valid path."
+        expected = []
 
     with (
         patch("platform.system", return_value="Darwin"),
         patch("pocket_agent.frontend.cli.clipboard.get_clipboard_image", return_value=None),
         patch("subprocess.run") as mock_run,
     ):
-        mock_run.return_value.stdout = str(sample_file)
+        mock_run.return_value.stdout = clipboard_text
         paths, is_screenshot = get_clipboard_attachments()
         assert is_screenshot is False
-        assert paths == [str(sample_file.resolve())]
-
-
-def test_get_clipboard_attachments_with_empty_or_non_file_text():
-    with (
-        patch("platform.system", return_value="Darwin"),
-        patch("pocket_agent.frontend.cli.clipboard.get_clipboard_image", return_value=None),
-        patch("subprocess.run") as mock_run,
-    ):
-        mock_run.return_value.stdout = "This is just a normal message without any valid path."
-        paths, is_screenshot = get_clipboard_attachments()
-        assert is_screenshot is False
-        assert paths == []
+        assert paths == expected
 
 
 def test_housekeeper_clean_scratch_clipboard(tmp_path):

@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import ExitStack, contextmanager
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -11,6 +12,42 @@ from pocket_agent.frontend.cli.commands import CommandResult
 from pocket_agent.frontend.cli.main import CliFrontend, conversation, send_turn
 from pocket_agent.frontend.cli.render import CliRenderer
 from pocket_agent.frontend.cli.state import CliState
+
+
+@contextmanager
+def _patch_run_cli_stack(
+    tmp_path,
+    *,
+    client,
+    mcp,
+    agent=None,
+    renderer=None,
+    reader=None,
+    conversation_patch=None,
+    extra_patches=(),
+):
+    with ExitStack() as stack:
+        stack.enter_context(patch("pocket_agent.system.paths.user_dir", return_value=tmp_path))
+        stack.enter_context(patch("pocket_agent.system.auth.get_provider_client", return_value=client))
+        stack.enter_context(patch("pocket_agent.system.auth.get_model", return_value="model"))
+        stack.enter_context(patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}))
+        stack.enter_context(patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]))
+        stack.enter_context(patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp))
+        if agent is not None:
+            stack.enter_context(patch("pocket_agent.core.agent.Agent", return_value=agent))
+        if renderer is not None:
+            stack.enter_context(patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer))
+        else:
+            stack.enter_context(patch("rich.console.Console", return_value=Console(file=StringIO())))
+        if reader is not None:
+            stack.enter_context(patch("pocket_agent.frontend.cli.input.CliInput", return_value=reader))
+        else:
+            stack.enter_context(patch("pocket_agent.frontend.cli.input.CliInput"))
+        if conversation_patch is not None:
+            stack.enter_context(conversation_patch)
+        for p in extra_patches:
+            stack.enter_context(p)
+        yield
 
 
 @pytest.mark.parametrize("action", ["chat", "image"])
@@ -92,17 +129,13 @@ def test_frontend_cleans_up_clients_and_mcp(startup_fails, tmp_path, monkeypatch
         mcp.start.side_effect = RuntimeError("startup")
     agent = SimpleNamespace(client=client, on_stream=None, history=[])
     reader = SimpleNamespace(read=AsyncMock(side_effect=EOFError))
-    with (
-        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
-        patch("pocket_agent.system.auth.get_model", return_value="model"),
-        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
-        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
-        patch("pocket_agent.core.agent.Agent", return_value=agent),
-        patch("pocket_agent.frontend.cli.input.CliInput", return_value=reader),
-        patch("rich.console.Console", return_value=Console(file=StringIO())),
-        patch("pocket_agent.core.sessions.save_session"),
-        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
+    with _patch_run_cli_stack(
+        tmp_path,
+        client=client,
+        mcp=mcp,
+        agent=agent,
+        reader=reader,
+        extra_patches=[patch("pocket_agent.core.sessions.save_session")],
     ):
         asyncio.run(CliFrontend()._run_cli("system"))
     client.close.assert_awaited_once()
@@ -143,17 +176,13 @@ def test_frontend_mcp_startup_messages(result, message, style, tmp_path, monkeyp
 
     mcp = SimpleNamespace(start=AsyncMock(side_effect=start), stop=AsyncMock(), list_tools=Mock(return_value=[]))
     agent = SimpleNamespace(client=client, on_stream=None, history=[])
-    with (
-        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
-        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
-        patch("pocket_agent.system.auth.get_model", return_value="model"),
-        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
-        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
-        patch("pocket_agent.core.agent.Agent", return_value=agent),
-        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
-        patch("pocket_agent.frontend.cli.input.CliInput"),
-        patch("pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock),
+    with _patch_run_cli_stack(
+        tmp_path,
+        client=client,
+        mcp=mcp,
+        agent=agent,
+        renderer=renderer,
+        conversation_patch=patch("pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock),
     ):
         asyncio.run(CliFrontend()._run_cli("system"))
     calls = [entry.args for entry in renderer.message.call_args_list]
@@ -317,18 +346,14 @@ def test_cli_confirm_with_custom_instruction(tmp_path, monkeypatch):
     agent = SimpleNamespace(client=client, on_stream=None, history=[], user_instructions=[])
     reader = SimpleNamespace(read=AsyncMock(side_effect=EOFError))
 
-    with (
-        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
-        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
-        patch("pocket_agent.system.auth.get_model", return_value="model"),
-        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
-        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
-        patch("pocket_agent.core.agent.Agent", return_value=agent),
-        patch("pocket_agent.frontend.cli.input.CliInput", return_value=reader),
-        patch("rich.console.Console", return_value=Console(file=StringIO())),
-        patch("pocket_agent.core.sessions.save_session"),
-        patch("pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock),
+    with _patch_run_cli_stack(
+        tmp_path,
+        client=client,
+        mcp=mcp,
+        agent=agent,
+        reader=reader,
+        conversation_patch=patch("pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock),
+        extra_patches=[patch("pocket_agent.core.sessions.save_session")],
     ):
         asyncio.run(CliFrontend()._run_cli("system"))
 
@@ -856,26 +881,6 @@ def test_mcp_claude_code_namespacing_and_dispatch(tmp_path):
     fake_session.call_tool.assert_awaited_with("search_skills", {"query": "asyncio"})
 
 
-def test_cli_renderer_mcp_tag_formatting():
-    """驗證 CliRenderer 針對 mcp__ 前綴工具自動拆分 [server] 標籤與工具名稱。"""
-    from pocket_agent.frontend.cli.render import CliRenderer
-
-    renderer = CliRenderer(Console(file=StringIO()))
-    info = {
-        "action": "Read",
-        "action_color": "bold yellow",
-        "name_color": "bold cyan",
-        "real_name": "search_skills",
-        "target": "python asyncio",
-        "server_tag": "agensi",
-    }
-    lines = renderer._format_tool_lines(("● ", "bold green"), info)
-    plain_text = lines[0].plain
-    assert "Read" in plain_text
-    assert "[agensi]" in plain_text
-    assert "(search_skills)" in plain_text
-
-
 def test_run_operation_drain_timeout_and_force_abort():
     """驗證 run_operation 在背景任務阻塞時能在收尾逾時或二次中斷下安全結束。"""
     from pocket_agent.frontend.cli.interrupts import OperationInterrupted, run_operation
@@ -1141,17 +1146,15 @@ def test_frontend_session_id_restores_and_replays_history(tmp_path, monkeypatch)
     agent = SimpleNamespace(client=client, on_stream=None, history=[])
     renderer = Mock()
 
-    with (
-        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
-        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
-        patch("pocket_agent.system.auth.get_model", return_value="model"),
-        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
-        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
-        patch("pocket_agent.core.agent.Agent", return_value=agent),
-        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
-        patch("pocket_agent.frontend.cli.input.CliInput"),
-        patch("pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock, return_value=False),
+    with _patch_run_cli_stack(
+        tmp_path,
+        client=client,
+        mcp=mcp,
+        agent=agent,
+        renderer=renderer,
+        conversation_patch=patch(
+            "pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock, return_value=False
+        ),
     ):
         exit_code = asyncio.run(CliFrontend()._run_cli("system", session_id=sid))
 
@@ -1184,14 +1187,11 @@ def test_frontend_session_id_fail_fast_before_mcp(bad_id, expected_snippet, tmp_
     )
     renderer = Mock()
 
-    with (
-        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
-        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
-        patch("pocket_agent.system.auth.get_model", return_value="model"),
-        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
-        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
-        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
+    with _patch_run_cli_stack(
+        tmp_path,
+        client=client,
+        mcp=mcp,
+        renderer=renderer,
     ):
         exit_code = asyncio.run(CliFrontend()._run_cli("system", session_id=bad_id))
 
@@ -1250,18 +1250,14 @@ def test_frontend_exit_resume_hint_conditions(scenario, expect_hint, tmp_path, m
         else patch("pocket_agent.core.sessions.save_session", wraps=sessions.save_session)
     )
 
-    with (
-        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
-        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
-        patch("pocket_agent.system.auth.get_model", return_value="model"),
-        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
-        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
-        patch("pocket_agent.core.agent.Agent", return_value=agent),
-        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
-        patch("pocket_agent.frontend.cli.input.CliInput"),
-        patch("pocket_agent.frontend.cli.main.conversation", side_effect=fake_conversation),
-        save_ctx,
+    with _patch_run_cli_stack(
+        tmp_path,
+        client=client,
+        mcp=mcp,
+        agent=agent,
+        renderer=renderer,
+        conversation_patch=patch("pocket_agent.frontend.cli.main.conversation", side_effect=fake_conversation),
+        extra_patches=[save_ctx],
     ):
         exit_code = asyncio.run(CliFrontend()._run_cli("system"))
 
@@ -1273,30 +1269,29 @@ def test_frontend_exit_resume_hint_conditions(scenario, expect_hint, tmp_path, m
         renderer.exit_resume_hint.assert_not_called()
 
 
-def test_resolve_resume_command_modes(monkeypatch):
+@pytest.mark.parametrize(
+    ("argv", "is_frozen", "is_portable", "which_pocket", "executable", "expected_prefix"),
+    [
+        (["pocket.cmd"], False, False, None, None, "pocket -c "),
+        (["-m"], True, False, None, "C:/Program Files/PocketAgent/PocketAgent-cli.exe", "PocketAgent-cli.exe -c "),
+        (["-m"], False, True, None, "python", "pocket.bat -c "),
+        (["-m"], False, False, None, "python", "python -m pocket_agent -c "),
+        (["-m"], False, False, "/usr/local/bin/pocket", "python", "pocket -c "),
+    ],
+)
+def test_resolve_resume_command_modes(
+    monkeypatch, argv, is_frozen, is_portable, which_pocket, executable, expected_prefix
+):
     """resolve_resume_command 應依執行模式回傳最精簡的恢復指令。"""
     import sys
 
     from pocket_agent.frontend.cli.main import resolve_resume_command
 
     sid = "20261201-112233-aabbcc"
-
-    monkeypatch.setattr(sys, "argv", ["pocket.cmd"])
-    assert resolve_resume_command(sid) == f"pocket -c {sid}"
-
-    monkeypatch.setattr(sys, "argv", ["-m"])
-    monkeypatch.setattr("pocket_agent.system.paths.is_frozen", lambda: True)
-    monkeypatch.setattr("pocket_agent.system.paths.is_portable", lambda: False)
-    monkeypatch.setattr("shutil.which", lambda _name: None)
-    monkeypatch.setattr(sys, "executable", "C:/Program Files/PocketAgent/PocketAgent-cli.exe")
-    assert resolve_resume_command(sid) == f"PocketAgent-cli.exe -c {sid}"
-
-    monkeypatch.setattr("pocket_agent.system.paths.is_frozen", lambda: False)
-    monkeypatch.setattr("pocket_agent.system.paths.is_portable", lambda: True)
-    assert resolve_resume_command(sid) == f"pocket.bat -c {sid}"
-
-    monkeypatch.setattr("pocket_agent.system.paths.is_portable", lambda: False)
-    assert resolve_resume_command(sid) == f"python -m pocket_agent -c {sid}"
-
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/pocket" if name == "pocket" else None)
-    assert resolve_resume_command(sid) == f"pocket -c {sid}"
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr("pocket_agent.system.paths.is_frozen", lambda: is_frozen)
+    monkeypatch.setattr("pocket_agent.system.paths.is_portable", lambda: is_portable)
+    monkeypatch.setattr("shutil.which", lambda name: which_pocket if name == "pocket" else None)
+    if executable is not None:
+        monkeypatch.setattr(sys, "executable", executable)
+    assert resolve_resume_command(sid) == f"{expected_prefix}{sid}"

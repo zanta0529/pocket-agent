@@ -32,7 +32,6 @@ from mcp_servers.netdiag.models import (
 )
 from mcp_servers.netdiag.redaction import NETDIAG_REDACTION
 from mcp_servers.netdiag.report import EscalationMarkdownFormatter
-from pocket_agent.extensions.mcp import MCPManager
 from pocket_agent.frontend.cli.confirmation import ConfirmationBridge
 
 
@@ -307,23 +306,6 @@ def test_ac_sec_7_config_example_and_confirmation_bridge(monkeypatch):
     assert len("mcp__netdiag__netdiag_diagnose") <= 64
     assert len("mcp__netdiag__netdiag_dns_compare") <= 64
 
-    # 測試 enabled: false 不啟動子行程
-    cfg_data = {
-        "servers": {
-            "netdiag": {
-                "enabled": False,
-                "transport": "stdio",
-                "command": "python",
-                "args": ["mcp_servers/netdiag_mcp.py"],
-            }
-        }
-    }
-    mgr = MCPManager()
-    with patch.object(mgr, "_load_config", return_value=cfg_data), patch.object(mgr, "_connect") as mock_conn:
-        res = asyncio.run(mgr.start())
-    assert res.disabled_servers == 1
-    assert mock_conn.await_count == 0
-
     # 測試 CLI ConfirmationBridge 結構化預覽與禁止自動放行／白名單寫入
     async def _run_confirm():
         state = SimpleNamespace(accept_edits=True, session_approved_commands=set())
@@ -548,8 +530,6 @@ def test_preflight_validation_errors_omit_raw_url_and_host_header():
 
 def test_stage_timeout_shared_deadline_for_tls_and_http():
     """TLS 與 HTTP 單階段共享單一逾時預算。"""
-    from mcp_servers.netdiag import tls_probe as nd_tls
-
     call_count = 0
 
     async def slow_handshake(*args, **kwargs):

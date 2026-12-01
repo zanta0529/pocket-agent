@@ -119,65 +119,10 @@ def test_sqlite_run_select_query_allows_explain_query_plan(tmp_path):
         "EXPLAIN DELETE FROM users",
     ],
 )
-def test_sqlite_blocks_non_readonly_queries_and_records_audit(tmp_path, blocked_sql):
+def test_sqlite_blocks_non_readonly_queries(tmp_path, blocked_sql):
     db_file = _create_sample_db(tmp_path / "sample.db")
     out = sqlite_mcp.sqlite_run_select_query(blocked_sql, db_path=str(db_file))
     assert out.startswith("[ERROR]")
-
-
-def test_sqlite_authorizer_blocks_dangerous_pragma_at_connection_level(tmp_path):
-    db_file = _create_sample_db(tmp_path / "sample.db")
-    conn = sqlite_adapter.SQLITE_ADAPTER.connect("test", "PRAGMA database_list", db_path=str(db_file))
-    try:
-        with pytest.raises(sqlite3.DatabaseError):
-            conn.execute("PRAGMA database_list;")
-    finally:
-        conn.close()
-
-
-def test_mcp_manager_strips_db_path_and_prompts_when_missing(tmp_path):
-    db_file = _create_sample_db(tmp_path / "sample.db")
-    manager = MCPManager()
-    manager._server_envs["sqlite"] = {"DB_PATH": ""}
-    fake_tools = [
-        SimpleNamespace(
-            name="sqlite_list_tables",
-            description="list sqlite tables",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "db_path": {"type": "string"},
-                },
-            },
-        ),
-    ]
-    fake_session = SimpleNamespace(
-        list_tools=AsyncMock(return_value=SimpleNamespace(tools=fake_tools)),
-        call_tool=AsyncMock(return_value=MagicMock(content=[MagicMock(text="users")])),
-    )
-    asyncio.run(
-        manager._register_tools(
-            "sqlite",
-            fake_session,
-            inject={},
-            safe_read_tools=["sqlite_list_tables"],
-        )
-    )
-    schemas = {s["name"]: s for s in manager.openai_tools()}
-    assert schemas["mcp__sqlite__sqlite_list_tables"]["parameters"]["properties"] == {}
-
-    prompt_calls = []
-
-    def fake_prompt(server_name, missing_keys):
-        prompt_calls.append((server_name, missing_keys))
-        return {"DB_PATH": str(db_file)}
-
-    manager.on_prompt_conn = fake_prompt
-    asyncio.run(manager.call("sqlite_list_tables", {}))
-
-    assert prompt_calls == [("sqlite", ["DB_PATH"])]
-    _, sent_args = fake_session.call_tool.call_args.args
-    assert sent_args == {"db_path": str(db_file)}
 
 
 def _create_other_db(db_file: Path) -> Path:
@@ -213,24 +158,27 @@ def test_sqlite_switch_database_runtime_path_overrides_env(tmp_path, monkeypatch
     assert sqlite_mcp.sqlite_list_tables().splitlines() == ["orders"]
 
 
-@pytest.mark.parametrize("bad_name", ["missing.db", "not_sqlite.db"])
-def test_sqlite_switch_database_failure_keeps_previous_db(tmp_path, bad_name):
-    first = _create_sample_db(tmp_path / "first.db")
+@pytest.mark.parametrize(
+    ("has_previous", "bad_name"),
+    [
+        (True, "missing.db"),
+        (True, "not_sqlite.db"),
+        (False, "not_sqlite.db"),
+    ],
+)
+def test_sqlite_switch_database_failure_preserves_cache_state(tmp_path, has_previous, bad_name):
+    first = _create_sample_db(tmp_path / "first.db") if has_previous else None
     (tmp_path / "not_sqlite.db").write_text("this is not a sqlite database " * 10, encoding="utf-8")
-    assert sqlite_mcp.sqlite_switch_database(str(first)).startswith("[SUCCESS]")
+    if first is not None:
+        assert sqlite_mcp.sqlite_switch_database(str(first)).startswith("[SUCCESS]")
 
     out = sqlite_mcp.sqlite_switch_database(str(tmp_path / bad_name))
     assert out.startswith("[ERROR]")
-    assert sqlite_adapter.SQLITE_ADAPTER.cache.get("DB_PATH") == str(first.resolve())
-    assert "users" in sqlite_mcp.sqlite_list_tables().splitlines()
-
-
-def test_sqlite_switch_database_invalid_file_without_previous_db_is_not_cached(tmp_path):
-    bad = tmp_path / "not_sqlite.db"
-    bad.write_text("this is not a sqlite database " * 10, encoding="utf-8")
-
-    assert sqlite_mcp.sqlite_switch_database(str(bad)).startswith("[ERROR]")
-    assert sqlite_adapter.SQLITE_ADAPTER.cache.get("DB_PATH") == ""
+    if first is not None:
+        assert sqlite_adapter.SQLITE_ADAPTER.cache.get("DB_PATH") == str(first.resolve())
+        assert "users" in sqlite_mcp.sqlite_list_tables().splitlines()
+    else:
+        assert sqlite_adapter.SQLITE_ADAPTER.cache.get("DB_PATH") == ""
 
 
 @pytest.mark.parametrize("unc_path", ["\\\\attacker\\share\\a.db", "//attacker/share/a.db", "'\\\\host\\s\\b.db'"])
@@ -245,15 +193,6 @@ def test_sqlite_switch_database_blocks_unc_without_touching_filesystem(monkeypat
     out = sqlite_mcp.sqlite_switch_database(unc_path)
     assert out.startswith("[ERROR]")
     assert "UNC" in out
-
-
-def test_sqlite_get_db_path_blocks_unc_custom_path(monkeypatch):
-    def _fail(*_args, **_kwargs):
-        raise AssertionError("UNC 路徑不應觸發 resolve()")
-
-    monkeypatch.setattr(sqlite_adapter, "Path", _fail)
-    with pytest.raises(ValueError, match="UNC"):
-        sqlite_adapter.SQLITE_ADAPTER.get_db_path("\\\\attacker\\share\\a.db")
 
 
 def _make_switch_manager(call_text: str) -> tuple[MCPManager, SimpleNamespace]:
@@ -412,6 +351,8 @@ def test_sqlite_inspect_health_size_guard_and_authorizer_isolation(tmp_path, mon
     try:
         with pytest.raises(sqlite3.DatabaseError):
             conn_normal.execute("PRAGMA quick_check;")
+        with pytest.raises(sqlite3.DatabaseError):
+            conn_normal.execute("PRAGMA database_list;")
     finally:
         conn_normal.close()
 
@@ -478,8 +419,9 @@ def test_sqlite_adapter_network_paths_cache_isolation_and_authorizer(tmp_path, m
         raise AssertionError("網路路徑不應觸發 Path.resolve()")
 
     monkeypatch.setattr(sqlite_adapter, "Path", _fail)
-    with pytest.raises(ValueError, match="UNC"):
-        sqlite_adapter.SQLITE_ADAPTER.get_db_path("/\\attacker\\share\\a.db")
+    for blocked_unc in ("\\\\attacker\\share\\a.db", "/\\attacker\\share\\a.db"):
+        with pytest.raises(ValueError, match="UNC"):
+            sqlite_adapter.SQLITE_ADAPTER.get_db_path(blocked_unc)
     monkeypatch.undo()
 
     first = _create_sample_db(tmp_path / "first.db")
@@ -604,7 +546,8 @@ def test_sqlite_p0_and_p1_tools_and_registry(tmp_path, monkeypatch):
     ddl_out = sqlite_mcp.sqlite_get_ddl("users", db_path=str(db_file))
     assert "CREATE TABLE users" in ddl_out
     assert "CREATE INDEX idx_users_username" in ddl_out
-    assert sqlite_mcp.sqlite_get_ddl("missing_tbl", db_path=str(db_file))
+    missing_ddl = sqlite_mcp.sqlite_get_ddl("missing_tbl", db_path=str(db_file))
+    assert missing_ddl and "CREATE " not in missing_ddl
     assert sqlite_mcp.sqlite_get_ddl("users", object_type="invalid", db_path=str(db_file)).startswith("[ERROR]")
 
     # P0: sqlite_explain_query

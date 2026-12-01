@@ -156,6 +156,13 @@ def test_github_allowed_repos_whitelist_and_audit_blocked(monkeypatch, tmp_path)
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
         "Conn: postgres://admin:SecretPass@10.0.0.5:5432/prod",
         "Leak active: current_active_pat_secret_123",
+        '{"password": "MySecretPassword123"}',
+        "{'api_key': 'MySecretKey12345'}",
+        '{"token": "my_opaque_secret_12345"}',
+        "token=my_opaque_secret_12345",
+        'token: "my_opaque_secret_12345"',
+        "  token: my_opaque_secret_12345",
+        "access_token=my_opaque_secret_12345",
     ],
 )
 def test_github_create_comment_blocks_outbound_secrets(monkeypatch, secret_body):
@@ -246,16 +253,42 @@ def test_mcp_manager_strips_github_token_and_clears_cache_on_conn_auth():
     assert "github" not in manager._runtime_conn_cache
 
 
-def test_cli_renderer_summarises_github_tool_args():
+@pytest.mark.parametrize(
+    ("tool_name", "raw_args", "expected"),
+    [
+        ("github_list_prs", '{"owner": "octocat", "repo": "hello"}', "octocat/hello"),
+        (
+            "github_create_comment",
+            '{"owner": "octocat", "repo": "hello", "issue_number": 42, "body": "hi"}',
+            "octocat/hello#42",
+        ),
+        ("github_get_pr_files", '{"owner": "octocat", "repo": "hello", "pull_number": 88}', "octocat/hello#88"),
+        ("github_get_pr_checks", '{"owner": "octocat", "repo": "hello", "ref": "main"}', "octocat/hello@main"),
+        (
+            "github_prepare_pr_context",
+            '{"owner": "octocat", "repo": "hello", "head": "enhance_cli_input", "base": "main"}',
+            "octocat/hello (enhance_cli_input -> main)",
+        ),
+        (
+            "github_get_check_annotations",
+            '{"owner": "octocat", "repo": "hello", "check_run_id": 55}',
+            "octocat/hello check#55",
+        ),
+        (
+            "github_get_workflow_run_jobs",
+            '{"owner": "octocat", "repo": "hello", "run_id": 77}',
+            "octocat/hello run#77",
+        ),
+        (
+            "github_get_file_content",
+            '{"owner": "octocat", "repo": "hello", "path": "src/main.py", "ref": "dev"}',
+            "octocat/hello:src/main.py@dev",
+        ),
+    ],
+)
+def test_cli_renderer_summarises_github_tool_args(tool_name, raw_args, expected):
     renderer = CliRenderer(Console())
-    raw_pr = '{"owner": "octocat", "repo": "hello"}'
-    assert renderer._summarise_args("github_list_prs", raw_pr) == "octocat/hello"
-    raw_comment = '{"owner": "octocat", "repo": "hello", "issue_number": 42, "body": "hi"}'
-    assert renderer._summarise_args("github_create_comment", raw_comment) == "octocat/hello#42"
-    raw_pr_files = '{"owner": "octocat", "repo": "hello", "pull_number": 88}'
-    assert renderer._summarise_args("github_get_pr_files", raw_pr_files) == "octocat/hello#88"
-    raw_checks = '{"owner": "octocat", "repo": "hello", "ref": "main"}'
-    assert renderer._summarise_args("github_get_pr_checks", raw_checks) == "octocat/hello@main"
+    assert renderer._summarise_args(tool_name, raw_args) == expected
 
 
 def test_tty_secret_prompt_fails_fast_when_not_tty(monkeypatch):
@@ -315,16 +348,6 @@ def test_audit_log_sanitizes_target_against_log_injection(tmp_path):
     audit_text = (tmp_path / "agent.log").read_text(encoding="utf-8")
     assert "status=OK detail='forged'" not in audit_text
     assert "target=octocat_status_OK_detail_forged_/hello" in audit_text
-
-
-def test_shared_http_client_reuses_instance_in_same_event_loop():
-    async def _run():
-        async with gh_client.create_http_client() as c1:
-            async with gh_client.create_http_client() as c2:
-                assert c1 is c2
-        await gh_client.close_shared_client()
-
-    asyncio.run(_run())
 
 
 def test_github_read_comments_and_get_pr_files(monkeypatch):
@@ -585,11 +608,6 @@ def test_confirmation_bridge_formats_pr_preview_and_requires_explicit_approval()
         state=SimpleNamespace(accept_edits=True, session_approved_commands={formatted.strip()}),
     )
     assert ConfirmationBridge._is_auto_allowed(dummy_bridge, formatted, True) is False
-
-    renderer = CliRenderer(Console())
-    raw_prep = '{"owner": "octocat", "repo": "hello", "head": "enhance_cli_input", "base": "main"}'
-    expected_target = "octocat/hello (enhance_cli_input -> main)"
-    assert renderer._summarise_args("github_prepare_pr_context", raw_prep) == expected_target
 
 
 @asynccontextmanager
@@ -871,26 +889,6 @@ def test_cr003_streaming_caps_oversized_error_body_and_preserves_http_status(mon
     assert "HTTP 422" in out_gz
     assert "gzip error detail" in out_gz
     assert s422_gz.closed is True
-
-
-@pytest.mark.parametrize(
-    "secret_body",
-    [
-        '{"password": "MySecretPassword123"}',
-        "{'api_key': 'MySecretKey12345'}",
-        '{"token": "my_opaque_secret_12345"}',
-        "token=my_opaque_secret_12345",
-        'token: "my_opaque_secret_12345"',
-        "  token: my_opaque_secret_12345",
-        "access_token=my_opaque_secret_12345",
-    ],
-)
-def test_cr004_outbound_blocks_quoted_keys_and_structured_token(monkeypatch, secret_body):
-    monkeypatch.setenv("GITHUB_TOKEN", "current_active_pat_secret_123")
-    with patch("mcp_servers.github.client.create_http_client") as mock_factory:
-        out = asyncio.run(github_mcp.github_create_comment("octocat", "hello", 12, secret_body))
-    assert out.startswith("[ERROR] 安全攔截")
-    mock_factory.assert_not_called()
 
 
 def test_cr004_outbound_allows_prose_and_placeholders_and_inbound_redacts_quoted_keys():
@@ -1523,23 +1521,3 @@ def test_confirmation_previews_and_renderer_summaries_for_new_github_tools():
         ("mcp__github__github_create_issue", {"owner": "octocat", "repo": "hello", "title": "Bug", "body": "Detail"}),
     )
     assert "動作：建立 GitHub Issue" in issue_fmt
-
-    renderer = CliRenderer(Console())
-    assert (
-        renderer._summarise_args(
-            "github_get_check_annotations",
-            '{"owner": "octocat", "repo": "hello", "check_run_id": 55}',
-        )
-        == "octocat/hello check#55"
-    )
-    assert (
-        renderer._summarise_args("github_get_workflow_run_jobs", '{"owner": "octocat", "repo": "hello", "run_id": 77}')
-        == "octocat/hello run#77"
-    )
-    assert (
-        renderer._summarise_args(
-            "github_get_file_content",
-            '{"owner": "octocat", "repo": "hello", "path": "src/main.py", "ref": "dev"}',
-        )
-        == "octocat/hello:src/main.py@dev"
-    )

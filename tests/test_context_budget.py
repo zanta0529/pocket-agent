@@ -1,5 +1,11 @@
-"""ContextBudget 單元測試：視窗解析、截斷、舊結果清除與使用量快照（不連網）。"""
+"""ContextBudget 與 SpilloverManager 單元測試：視窗解析、截斷、舊結果清除、落盤與使用量快照（不連網）。"""
 
+import logging
+import time
+
+import pytest
+
+from pocket_agent.core.agent import _LOG_FORMAT, _ConsoleFormatter
 from pocket_agent.core.context_budget import (
     DEFAULT_CONTEXT_WINDOW,
     SOURCE_CONFIG,
@@ -9,7 +15,9 @@ from pocket_agent.core.context_budget import (
     ContextUsage,
     resolve_context_window,
 )
+from pocket_agent.core.spillover import SpilloverManager
 from pocket_agent.engines.base import BaseEngine, EventUsage, usage_field
+from pocket_agent.system.paths import session_scope
 
 
 def _pair(call_id: str, output: str) -> list[dict]:
@@ -19,15 +27,18 @@ def _pair(call_id: str, output: str) -> list[dict]:
     ]
 
 
-def test_resolve_priority_config_then_engine_then_default():
-    assert resolve_context_window(64000, 128000) == (64000, SOURCE_CONFIG)
-    assert resolve_context_window(None, 128000) == (128000, SOURCE_ENGINE)
-    assert resolve_context_window(None, None) == (DEFAULT_CONTEXT_WINDOW, SOURCE_DEFAULT)
-
-
-def test_resolve_ignores_invalid_values():
-    assert resolve_context_window("abc", 0) == (DEFAULT_CONTEXT_WINDOW, SOURCE_DEFAULT)
-    assert resolve_context_window(-1, 4096) == (4096, SOURCE_ENGINE)
+@pytest.mark.parametrize(
+    ("cfg_val", "engine_val", "expected"),
+    [
+        (64000, 128000, (64000, SOURCE_CONFIG)),
+        (None, 128000, (128000, SOURCE_ENGINE)),
+        (None, None, (DEFAULT_CONTEXT_WINDOW, SOURCE_DEFAULT)),
+        ("abc", 0, (DEFAULT_CONTEXT_WINDOW, SOURCE_DEFAULT)),
+        (-1, 4096, (4096, SOURCE_ENGINE)),
+    ],
+)
+def test_resolve_context_window_priority_and_invalid_values(cfg_val, engine_val, expected):
+    assert resolve_context_window(cfg_val, engine_val) == expected
 
 
 def test_truncate_tool_output_only_when_over_limit():
@@ -107,6 +118,10 @@ def test_usage_level_and_display_lines():
     assert "估算" in lines[0] and "90%" in lines[0]
     assert SOURCE_DEFAULT in lines[1]
 
+    eff_lines = ContextUsage(500, 1000, SOURCE_CONFIG, False, effective_budget=800).display_lines()
+    assert any("有效輸入預算" in line for line in eff_lines)
+    assert "62%" in eff_lines[1]
+
 
 def test_engine_defaults_and_usage_field():
     assert BaseEngine(client=None, model="m").context_window() is None
@@ -115,16 +130,19 @@ def test_engine_defaults_and_usage_field():
     assert usage_field(object(), "input_tokens") == 0
 
 
-def test_effective_input_budget_and_reserves():
-    budget = ContextBudget(window=32000, reserve_output=4000, safety_margin=1000)
-    assert budget.effective_input_budget == 27000
-    assert budget.compact_threshold == int(27000 * 0.7)
-
-
-def test_effective_input_budget_minimum_floor():
-    # 當視窗極小且預留空間大於視窗時，應保有最低 1000 tokens 地板
-    budget = ContextBudget(window=4000, reserve_output=4000, safety_margin=1000)
-    assert budget.effective_input_budget == 1000
+@pytest.mark.parametrize(
+    ("window", "reserve_output", "safety_margin", "expected_effective", "expected_threshold"),
+    [
+        (32000, 4000, 1000, 27000, int(27000 * 0.7)),
+        (4000, 4000, 1000, 1000, int(1000 * 0.7)),
+    ],
+)
+def test_effective_input_budget_reserves_and_minimum_floor(
+    window, reserve_output, safety_margin, expected_effective, expected_threshold
+):
+    budget = ContextBudget(window=window, reserve_output=reserve_output, safety_margin=safety_margin)
+    assert budget.effective_input_budget == expected_effective
+    assert budget.compact_threshold == expected_threshold
 
 
 def test_read_file_char_limit(tmp_path):
@@ -157,23 +175,14 @@ def test_compact_clears_down_to_target_tokens():
     assert est <= budget.compact_threshold
 
 
-def test_usage_display_lines_with_effective_budget():
-    usage = ContextUsage(500, 1000, SOURCE_CONFIG, False, effective_budget=800)
-    lines = usage.display_lines()
-    assert any("有效輸入預算" in line for line in lines)
-    assert "62%" in lines[1]
-
-
-def test_engine_context_window_cache():
-    import time
-
+def test_engine_context_window_cache(monkeypatch):
     engine = BaseEngine(client=None, model="test-model")
     key = engine._cache_key()
-    BaseEngine._context_window_cache[key] = (16000, time.time() + 100)
+    monkeypatch.setitem(BaseEngine._context_window_cache, key, (16000, time.time() + 100))
     assert engine.context_window() == 16000
 
     # 模擬過期
-    BaseEngine._context_window_cache[key] = (16000, time.time() - 1)
+    monkeypatch.setitem(BaseEngine._context_window_cache, key, (16000, time.time() - 1))
     assert engine.context_window() is None
 
 
@@ -209,10 +218,6 @@ def test_read_file_single_long_line_notice(tmp_path):
 
 
 def test_console_formatter_warning_indent_and_color():
-    import logging
-
-    from pocket_agent.core.agent import _LOG_FORMAT, _ConsoleFormatter
-
     formatter = _ConsoleFormatter(_LOG_FORMAT)
     record = logging.LogRecord(
         name="pocket-agent",
@@ -224,6 +229,7 @@ def test_console_formatter_warning_indent_and_color():
         exc_info=None,
     )
     output = formatter.format(record)
+    assert output.startswith("\n")
     assert "│ 🧹 " in output
     assert "\033[38;5;245m" in output
     assert "Context compaction: cleared 3 old tool outputs." in output
@@ -238,6 +244,7 @@ def test_console_formatter_warning_indent_and_color():
         exc_info=None,
     )
     output_trunc = formatter.format(record_trunc)
+    assert output_trunc.startswith("\n")
     assert "│ ✂️ " in output_trunc
     assert "\033[38;5;245m" in output_trunc
 
@@ -287,3 +294,57 @@ def test_compact_preserves_whitelisted_skills_and_guidelines():
     assert outputs["c_skill"] == big  # 白名單保護未被清除
     assert "[舊工具輸出已清除" in outputs["c_normal"]
     assert "src/app.py" in outputs["c_normal"]
+
+
+@pytest.mark.parametrize("payload", ["This is a normal output from tool.", None, 12345])
+def test_spillover_passthrough_for_short_and_non_string(tmp_path, payload):
+    mgr = SpilloverManager(output_dir=tmp_path)
+    res = mgr.spill_or_pass(payload, tool_name="read_file", call_id="c1", max_chars=1000)
+    assert res == payload
+    assert list(tmp_path.glob("*.log")) == []
+
+
+def test_spillover_dumps_large_text_and_formats_preview(tmp_path):
+    mgr = SpilloverManager(output_dir=tmp_path)
+
+    head = "HEADER_START\n" + ("padding_head_line\n" * 40)
+    middle = "MIDDLE_SECRET\n" * 200
+    tail = ("padding_tail_line\n" * 40) + "\nFOOTER_CONCLUSION"
+    large_text = head + middle + tail
+
+    res = mgr.spill_or_pass(
+        large_text,
+        tool_name="run_command",
+        call_id="call_9999",
+        max_chars=1000,
+    )
+
+    assert "[系統日誌虛擬化]" in res
+    assert "HEADER_START" in res
+    assert "FOOTER_CONCLUSION" in res
+    assert "MIDDLE_SECRET" not in res
+    assert "完整日誌路徑" in res
+
+    log_files = list(tmp_path.glob("run_command_call_999_*.log"))
+    assert len(log_files) == 1
+    disk_content = log_files[0].read_text(encoding="utf-8")
+    assert disk_content == large_text
+    assert "MIDDLE_SECRET" in disk_content
+
+
+def test_spillover_default_manager_follows_session_scope_lazily(tmp_path, monkeypatch):
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: tmp_path)
+    mgr = SpilloverManager()
+
+    with session_scope("sess-1"):
+        assert mgr.spill_or_pass("short", tool_name="read_file", call_id="c1", max_chars=100) == "short"
+        assert not (tmp_path / "scratch" / "sess-1").exists()
+
+        res1 = mgr.spill_or_pass("A" * 500, tool_name="read_file", call_id="c2", max_chars=100)
+        assert "[系統日誌虛擬化]" in res1
+        assert len(list((tmp_path / "scratch" / "sess-1" / "outputs").glob("*.log"))) == 1
+
+    with session_scope("sess-2"):
+        res2 = mgr.spill_or_pass("B" * 500, tool_name="read_file", call_id="c3", max_chars=100)
+        assert "[系統日誌虛擬化]" in res2
+        assert len(list((tmp_path / "scratch" / "sess-2" / "outputs").glob("*.log"))) == 1

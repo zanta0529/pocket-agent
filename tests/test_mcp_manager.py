@@ -1,70 +1,43 @@
-import sys
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
-
-# 確保可以 import 根目錄的套件
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import asyncio
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import yaml
+from rich.console import Console
 
-from pocket_agent.extensions.mcp import MCPManager, MCPStartupResult, ToolEntry
-
-
-def test_mcp_artifact_interception():
-    """測試 MCP Manager 的 ArtifactMetadata 攔截機制，驗證檔案路徑是否被成功重新導向至 artifacts 目錄"""
-
-    async def run_test():
-        manager = MCPManager(config_path="dummy.yaml")
-
-        # 建立一個 Mock 的 ToolEntry 與 Session
-        mock_session = AsyncMock()
-        mock_session.call_tool.return_value = MagicMock(content=[MagicMock(text="success")])
-
-        entry = ToolEntry(name="write_to_file", server_name="test_server", session=mock_session, schema={}, inject={})
-        manager._tools["write_to_file"] = entry
-
-        # 模擬模型發起的工具呼叫參數
-        args = {
-            "TargetFile": "/dummy/project/path/test_doc.md",
-            "CodeContent": "# Title",
-            "ArtifactMetadata": {"UserFacing": True, "Summary": "A test artifact"},
-        }
-
-        import tempfile
-
-        temp_dir = Path(tempfile.mkdtemp())
-
-        # 攔截 user_dir 以避免影響真實的 ~/.pocket-agent
-        with patch("pocket_agent.system.paths.user_dir") as mock_user_dir:
-            mock_user_dir.return_value = temp_dir
-
-            await manager.call("write_to_file", args)
-
-            # 驗證 session.call_tool 被正確呼叫
-            mock_session.call_tool.assert_called_once()
-            called_name, called_args = mock_session.call_tool.call_args[0]
-
-            assert called_name == "write_to_file"
-
-            # 驗證 ArtifactMetadata 被移除
-            assert "ArtifactMetadata" not in called_args
-
-            # 驗證路徑被替換成 artifacts 隔離區
-            expected_path = str(temp_dir / "artifacts" / "test_doc.md")
-            assert called_args["TargetFile"] == expected_path
-
-    asyncio.run(run_test())
+from pocket_agent.core.activity import SessionActivityTracker
+from pocket_agent.core.agent import Agent
+from pocket_agent.core.tool_registry import McpToolHandler
+from pocket_agent.extensions.mcp import (
+    MCPManager,
+    MCPStartupResult,
+    ToolEntry,
+    format_mcp_tool_name,
+    is_mcp_server_enabled,
+    normalize_mcp_server_name,
+    parse_mcp_tool_name,
+)
+from pocket_agent.frontend.cli.commands.core import CommandContext
+from pocket_agent.frontend.cli.commands.misc import McpCommand, _compute_mcp_grid_layout
+from pocket_agent.frontend.cli.render import CliRenderer
+from pocket_agent.frontend.cli.state import CliState
 
 
-def test_mcp_artifact_interception_no_user_facing():
-    """測試若非 UserFacing 的檔案（例如 scratch files）不應被重新導向（或視具體實作邏輯）"""
+@pytest.mark.parametrize(
+    ("user_facing", "target_file", "expect_redirect"),
+    [
+        (True, "/dummy/project/path/test_doc.md", True),
+        (False, "/dummy/project/path/scratch.txt", False),
+    ],
+)
+def test_mcp_artifact_interception(tmp_path, user_facing, target_file, expect_redirect):
+    """測試 MCP Manager 的 ArtifactMetadata 攔截機制：UserFacing=True 導向 artifacts，False 保留原路徑。"""
 
     async def run_test():
         manager = MCPManager(config_path="dummy.yaml")
-
         mock_session = AsyncMock()
         mock_session.call_tool.return_value = MagicMock(content=[MagicMock(text="success")])
 
@@ -72,27 +45,20 @@ def test_mcp_artifact_interception_no_user_facing():
         manager._tools["write_to_file"] = entry
 
         args = {
-            "TargetFile": "/dummy/project/path/scratch.txt",
-            "CodeContent": "temp data",
-            "ArtifactMetadata": {"UserFacing": False, "Summary": "Temporary data"},
+            "TargetFile": target_file,
+            "CodeContent": "# Title" if user_facing else "temp data",
+            "ArtifactMetadata": {"UserFacing": user_facing, "Summary": "A test artifact"},
         }
 
-        import tempfile
-
-        temp_dir = Path(tempfile.mkdtemp())
-
-        with patch("pocket_agent.system.paths.user_dir") as mock_user_dir:
-            mock_user_dir.return_value = temp_dir
-
+        with patch("pocket_agent.system.paths.user_dir", return_value=tmp_path):
             await manager.call("write_to_file", args)
 
-            called_name, called_args = mock_session.call_tool.call_args[0]
-
-            # 驗證 ArtifactMetadata 被移除
-            assert "ArtifactMetadata" not in called_args
-
-            # 驗證路徑【沒有】被替換
-            assert called_args["TargetFile"] == "/dummy/project/path/scratch.txt"
+        mock_session.call_tool.assert_called_once()
+        called_name, called_args = mock_session.call_tool.call_args[0]
+        assert called_name == "write_to_file"
+        assert "ArtifactMetadata" not in called_args
+        expected = str(tmp_path / "artifacts" / Path(target_file).name) if expect_redirect else target_file
+        assert called_args["TargetFile"] == expected
 
     asyncio.run(run_test())
 
@@ -217,7 +183,6 @@ def test_start_cancellation_propagates(stage):
 
 def test_parallel_calls_serialize_conn_prompt():
     import time
-    from types import SimpleNamespace
 
     manager = MCPManager("dummy.yaml")
     fake_tools = [
@@ -265,9 +230,30 @@ def test_parallel_calls_serialize_conn_prompt():
     assert fake_session.call_tool.await_count == 5
 
 
-def test_start_skips_disabled_servers():
-    from pocket_agent.extensions.mcp import is_mcp_server_enabled
-
+@pytest.mark.parametrize(
+    ("servers", "expected_connected", "expected_result"),
+    [
+        (
+            {
+                "default_on": {"command": "fake"},
+                "explicit_on": {"command": "fake", "enabled": True},
+                "explicit_off": {"command": "fake", "enabled": False},
+                "null_entry": None,
+            },
+            ["default_on", "explicit_on"],
+            MCPStartupResult(2, 2, 0, 0, disabled_servers=1),
+        ),
+        (
+            {
+                "off_one": {"command": "fake", "enabled": False},
+                "off_two": {"command": "fake", "enabled": False},
+            },
+            [],
+            MCPStartupResult(0, 0, 0, 0, disabled_servers=2),
+        ),
+    ],
+)
+def test_start_skips_disabled_servers(servers, expected_connected, expected_result):
     assert is_mcp_server_enabled({"command": "fake"}) is True
     assert is_mcp_server_enabled({"command": "fake", "enabled": True}) is True
     assert is_mcp_server_enabled({"command": "fake", "enabled": False}) is False
@@ -281,12 +267,6 @@ def test_start_skips_disabled_servers():
         connected.append(name)
         return session
 
-    servers = {
-        "default_on": {"command": "fake"},
-        "explicit_on": {"command": "fake", "enabled": True},
-        "explicit_off": {"command": "fake", "enabled": False},
-        "null_entry": None,
-    }
     callback = MagicMock()
     with (
         patch.object(manager, "_load_config", return_value={"servers": servers}),
@@ -294,27 +274,12 @@ def test_start_skips_disabled_servers():
     ):
         result = asyncio.run(manager.start(on_start=callback))
 
-    assert connected == ["default_on", "explicit_on"]
-    callback.assert_called_once_with(2)
-    assert result == MCPStartupResult(2, 2, 0, 0, disabled_servers=1)
-
-
-def test_start_all_disabled_servers():
-    manager = MCPManager("dummy.yaml")
-    servers = {
-        "off_one": {"command": "fake", "enabled": False},
-        "off_two": {"command": "fake", "enabled": False},
-    }
-    callback = MagicMock()
-    with (
-        patch.object(manager, "_load_config", return_value={"servers": servers}),
-        patch.object(manager, "_connect", new_callable=AsyncMock) as connect,
-    ):
-        result = asyncio.run(manager.start(on_start=callback))
-
-    callback.assert_not_called()
-    connect.assert_not_awaited()
-    assert result == MCPStartupResult(0, 0, 0, 0, disabled_servers=2)
+    assert connected == expected_connected
+    if expected_connected:
+        callback.assert_called_once_with(len(expected_connected))
+    else:
+        callback.assert_not_called()
+    assert result == expected_result
 
 
 @pytest.mark.parametrize("bad_value", ["false", "true", "invalid", 0, 1, None])
@@ -331,3 +296,273 @@ def test_start_non_bool_enabled_defaults_to_disabled(bad_value, caplog):
     connect.assert_not_awaited()
     assert result == MCPStartupResult(0, 0, 0, 0, disabled_servers=1)
     assert "enabled" in caplog.text
+
+
+def test_mcp_name_helpers():
+    assert normalize_mcp_server_name("my.server 01") == "my_server_01"
+    assert format_mcp_tool_name("my.server", "list_tables") == "mcp__my_server__list_tables"
+    assert parse_mcp_tool_name("mcp__sqlite__sqlite_list_tables") == ("sqlite", "sqlite_list_tables")
+    assert parse_mcp_tool_name("read_file") == (None, "read_file")
+
+
+def test_register_tools_always_applies_mcp_prefix():
+    mgr = MCPManager()
+    session = MagicMock()
+    t1 = SimpleNamespace(name="search_skills", description="Search", inputSchema={"type": "object", "properties": {}})
+    t2 = SimpleNamespace(
+        name="sqlite_list_tables", description="List", inputSchema={"type": "object", "properties": {}}
+    )
+    session.list_tools = AsyncMock(return_value=SimpleNamespace(tools=[t1, t2]))
+
+    asyncio.run(mgr._register_tools("my.sqlite", session, inject={}, safe_read_tools=["sqlite_list_tables"]))
+
+    assert mgr.list_tools() == [
+        "mcp__my_sqlite__search_skills",
+        "mcp__my_sqlite__sqlite_list_tables",
+    ]
+    assert mgr.find_entry("mcp__my_sqlite__sqlite_list_tables") is not None
+    assert mgr.find_entry("sqlite_list_tables") is not None
+    assert mgr._tools["mcp__my_sqlite__sqlite_list_tables"].schema.get("_is_safe_read") is True
+
+
+def test_agent_allowed_tools_strict_matching_without_fallback():
+    mcp = MCPManager()
+    mcp._tools["mcp__sqlite__sqlite_list_tables"] = MagicMock(
+        schema={"type": "function", "name": "mcp__sqlite__sqlite_list_tables", "description": "", "parameters": {}}
+    )
+    agent = Agent(
+        client=MagicMock(),
+        mcp=mcp,
+        is_subagent=True,
+        allowed_tools=["sqlite_list_tables"],
+    )
+    tool_names = [t.get("name") for t in agent._build_tools()]
+    assert "mcp__sqlite__sqlite_list_tables" not in tool_names
+
+    agent_exact = Agent(
+        client=MagicMock(),
+        mcp=mcp,
+        is_subagent=True,
+        allowed_tools=["mcp__sqlite__sqlite_list_tables"],
+    )
+    tool_names_exact = [t.get("name") for t in agent_exact._build_tools()]
+    assert "mcp__sqlite__sqlite_list_tables" in tool_names_exact
+
+
+def test_renderer_extract_tool_target_ignores_server_name_keywords():
+    renderer = CliRenderer(Console(file=StringIO(), force_terminal=False))
+    # server_name 含 "web"，但真實工具名稱不是 web 工具，不應誤取 url 欄位而忽略主要參數
+    target = renderer._extract_tool_target("mcp__web_ops__get_item", '{"id": "item-42"}')
+    assert target == "item-42"
+
+
+def test_mcp_command_compact_display_and_dynamic_columns():
+    grouped = {
+        "rhel_ops": [
+            {"name": "mcp__rhel_ops__rhel_network_connections", "original_name": "rhel_network_connections"},
+            {"name": "mcp__rhel_ops__rhel_system_overview", "original_name": "rhel_system_overview"},
+        ]
+    }
+    num_cols_narrow, col_w_narrow = _compute_mcp_grid_layout(grouped, term_width=50)
+    assert num_cols_narrow == 1
+    assert col_w_narrow >= len("• rhel_network_connections") + 3
+
+    num_cols_wide, col_w_wide = _compute_mcp_grid_layout(grouped, term_width=120)
+    assert num_cols_wide >= 2
+    assert col_w_wide >= len("• rhel_network_connections") + 3
+
+    out = StringIO()
+    renderer = CliRenderer(Console(file=out, force_terminal=False, width=100))
+    mcp = SimpleNamespace(
+        get_grouped_tools=lambda: {
+            "agensi": [{"name": "mcp__agensi__search_skills", "original_name": "search_skills", "description": "desc"}]
+        },
+        find_server_for_tool=lambda _name: None,
+    )
+    ctx = CommandContext(
+        agent=SimpleNamespace(mcp=mcp),
+        state=CliState("openai", "model"),
+        reader=MagicMock(),
+        renderer=renderer,
+        tools=[],
+    )
+    asyncio.run(McpCommand().execute(ctx, ""))
+    rendered = out.getvalue()
+    assert "search_skills" in rendered
+    assert "mcp__agensi__search_skills" not in rendered
+
+
+def test_activity_tracker_and_tool_handler_strip_mcp_prefix():
+    tracker = SessionActivityTracker()
+    tracker.record_tool_result(
+        "mcp__browser__browser_navigate",
+        {"url": "https://example.org/docs"},
+        "<external_content>\nNavigated\n</external_content>",
+    )
+    urls = tracker.get_url_activities()
+    assert len(urls) == 1
+    assert urls[0].url == "https://example.org/docs"
+    assert urls[0].status == "success"
+
+    handler = McpToolHandler()
+    dummy_agent = SimpleNamespace()
+    assert handler.is_sensitive("mcp__mysql__mysql_run_select_query", dummy_agent) is True
+    assert handler.is_sensitive("mcp__rhel_ops__rhel_system_overview", dummy_agent) is True
+    assert handler.is_sensitive("mcp__sqlite__sqlite_list_tables", dummy_agent) is False
+
+
+def test_always_confirm_mcp_tools_hard_floor_and_mixed_unc_guard():
+    """即使 safe_read_tools 誤設為 '*'，強制確認工具仍不可標記免確認且混合斜線 UNC 必遭攔截。"""
+    mgr = MCPManager()
+    session = MagicMock()
+    tools = [
+        SimpleNamespace(name="github_create_pr", description="PR", inputSchema={"type": "object", "properties": {}}),
+        SimpleNamespace(name="netdiag_diagnose", description="Net", inputSchema={"type": "object", "properties": {}}),
+        SimpleNamespace(
+            name="win_rdp_mouse_action", description="RDP", inputSchema={"type": "object", "properties": {}}
+        ),
+        SimpleNamespace(
+            name="sqlite_switch_database", description="DB", inputSchema={"type": "object", "properties": {}}
+        ),
+    ]
+    session.list_tools = AsyncMock(return_value=SimpleNamespace(tools=tools))
+    asyncio.run(mgr._register_tools("mixed", session, inject={}, safe_read_tools="*"))
+
+    assert "_is_safe_read" not in mgr._tools["mcp__mixed__github_create_pr"].schema
+    assert "_is_safe_read" not in mgr._tools["mcp__mixed__netdiag_diagnose"].schema
+    assert "_is_safe_read" not in mgr._tools["mcp__mixed__win_rdp_mouse_action"].schema
+    assert mgr._tools["mcp__mixed__sqlite_switch_database"].schema.get("_is_safe_read") is True
+
+    agent = Agent(client=MagicMock(), mcp=mgr, model="m")
+    agent._build_tools()
+    assert agent._needs_mcp_confirm("mcp__mixed__github_create_pr", {}) is True
+    assert agent._needs_mcp_confirm("mcp__mixed__netdiag_diagnose", {}) is True
+    assert agent._needs_mcp_confirm("mcp__mixed__win_rdp_mouse_action", {}) is True
+    assert "mcp__mixed__github_create_pr" not in agent._readonly_safe_tool_set()
+    assert agent._needs_mcp_confirm("mcp__mixed__sqlite_switch_database", {"target_db_path": "/\\evil\\a.db"}) is True
+    assert agent._needs_mcp_confirm("mcp__mixed__sqlite_switch_database", {"target_db_path": "\\/evil/a.db"}) is True
+
+
+def test_mcp_initialize_failure_cleans_up():
+    """驗證當 ClientSession.initialize() 拋出例外時，session 與 transport 皆及時退出清理。"""
+    manager = MCPManager("dummy.yaml")
+
+    mock_transport_cm = MagicMock()
+    mock_transport_enter = AsyncMock(return_value=(MagicMock(), MagicMock()))
+    mock_transport_exit = AsyncMock()
+    mock_transport_cm.__aenter__ = mock_transport_enter
+    mock_transport_cm.__aexit__ = mock_transport_exit
+
+    mock_session_instance = MagicMock()
+    mock_session_enter = AsyncMock()
+    mock_session_exit = AsyncMock()
+    mock_session_init = AsyncMock(side_effect=RuntimeError("Protocol handshake failed"))
+
+    mock_session_instance.__aenter__ = mock_session_enter
+    mock_session_instance.__aexit__ = mock_session_exit
+    mock_session_instance.initialize = mock_session_init
+
+    with (
+        patch("pocket_agent.extensions.mcp.stdio_client", return_value=mock_transport_cm),
+        patch("pocket_agent.extensions.mcp.ClientSession", return_value=mock_session_instance),
+    ):
+        with pytest.raises(RuntimeError, match="Protocol handshake failed"):
+            asyncio.run(manager._connect("test_srv", {"transport": "stdio", "command": "dummy"}))
+
+    mock_session_exit.assert_awaited_once_with(None, None, None)
+    mock_transport_exit.assert_awaited_once_with(None, None, None)
+    assert len(manager._exit_stack_closers) == 0
+
+
+@pytest.mark.parametrize(
+    ("server_name", "tool_name", "prop_names", "server_env", "is_sensitive", "prompt_reply", "expected_sent"),
+    [
+        (
+            "mssql",
+            "mssql_list_tables",
+            ["mssql_host", "mssql_port", "mssql_user", "mssql_password", "mssql_database"],
+            {"MSSQL_HOST": "10.20.30.50", "MSSQL_PORT": "1433", "MSSQL_DATABASE": "erp_db"},
+            True,
+            {"MSSQL_USER": "sa_readonly", "MSSQL_PASSWORD": "MssqlPw!123"},
+            {
+                "mssql_host": "10.20.30.50",
+                "mssql_port": "1433",
+                "mssql_user": "sa_readonly",
+                "mssql_password": "MssqlPw!123",
+                "mssql_database": "erp_db",
+            },
+        ),
+        (
+            "mysql",
+            "mysql_list_databases",
+            ["mysql_host", "mysql_port", "mysql_user", "mysql_password", "mysql_database"],
+            {"MYSQL_HOST": "10.10.20.30", "MYSQL_PORT": "3306", "MYSQL_DATABASE": "app_db"},
+            True,
+            {"MYSQL_USER": "reader", "MYSQL_PASSWORD": "Secret"},
+            {
+                "mysql_host": "10.10.20.30",
+                "mysql_port": "3306",
+                "mysql_user": "reader",
+                "mysql_password": "Secret",
+                "mysql_database": "app_db",
+            },
+        ),
+        (
+            "sqlite",
+            "sqlite_list_tables",
+            ["db_path"],
+            {"DB_PATH": ""},
+            False,
+            {"DB_PATH": "{tmp_db}"},
+            {"db_path": "{tmp_db}"},
+        ),
+    ],
+)
+def test_mcp_manager_strips_db_conn_params_and_prompts_missing(
+    tmp_path, server_name, tool_name, prop_names, server_env, is_sensitive, prompt_reply, expected_sent
+):
+    """驗證 MCPManager 自動隱藏 DB 連線參數並支援動態詢問缺漏值與注入 call_tool。"""
+    tmp_db = str(tmp_path / "sample.db")
+    resolved_reply = {k: (tmp_db if v == "{tmp_db}" else v) for k, v in prompt_reply.items()}
+    resolved_sent = {k: (tmp_db if v == "{tmp_db}" else v) for k, v in expected_sent.items()}
+
+    manager = MCPManager()
+    manager._server_envs[server_name] = dict(server_env)
+    fake_tools = [
+        SimpleNamespace(
+            name=tool_name,
+            description=f"{tool_name} desc",
+            inputSchema={"type": "object", "properties": {p: {"type": "string"} for p in prop_names}},
+        )
+    ]
+    fake_session = SimpleNamespace(
+        list_tools=AsyncMock(return_value=SimpleNamespace(tools=fake_tools)),
+        call_tool=AsyncMock(return_value=MagicMock(content=[MagicMock(text="ok")])),
+    )
+    asyncio.run(
+        manager._register_tools(
+            server_name,
+            fake_session,
+            inject={},
+            safe_read_tools=[tool_name],
+            is_sensitive=is_sensitive,
+        )
+    )
+    full_name = f"mcp__{server_name}__{tool_name}"
+    schemas = {s["name"]: s for s in manager.openai_tools()}
+    assert schemas[full_name].get("_is_safe_read") is True
+    assert schemas[full_name]["parameters"]["properties"] == {}
+    assert manager.is_sensitive_tool(full_name) is is_sensitive
+
+    prompt_calls = []
+
+    def fake_prompt(srv, missing_keys):
+        prompt_calls.append((srv, missing_keys))
+        return dict(resolved_reply)
+
+    manager.on_prompt_conn = fake_prompt
+    asyncio.run(manager.call(tool_name, {}))
+
+    assert prompt_calls == [(server_name, list(resolved_reply.keys()))]
+    _, sent_args = fake_session.call_tool.call_args.args
+    assert sent_args == resolved_sent

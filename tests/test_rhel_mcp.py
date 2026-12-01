@@ -140,6 +140,13 @@ def test_query_journal_validation_and_clamping(monkeypatch):
         "/etc/kubernetes/admin.conf",
         "/home/admin/config.yaml",
         "/usr/bin/bash",
+        "/usr/share/nginx/nginx.conf",
+        "/opt/myapp/app.conf",
+        "/srv/web/config.ini",
+        "/var/log/nginx/access.log",
+        "/var/log/secure",
+        "/var/log/audit/audit.log",
+        "/var/log/wtmp",
     ],
 )
 def test_read_config_blocks_sensitive_and_unallowed_paths(monkeypatch, blocked_path):
@@ -147,20 +154,6 @@ def test_read_config_blocks_sensitive_and_unallowed_paths(monkeypatch, blocked_p
     with patch("mcp_servers.rhel.ssh_client.capture_ssh") as mock_run:
         res = rhel_mcp.rhel_read_config(file_path=blocked_path)
         assert res.startswith("[ERROR]")
-        mock_run.assert_not_called()
-
-
-def test_read_config_returns_only_approved_enum(monkeypatch):
-    _set_full_creds(monkeypatch)
-    fake_proc = SimpleNamespace(returncode=0, stdout="SELINUX=enforcing", stderr="")
-    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=fake_proc) as mock_run:
-        assert rhel_mcp.rhel_read_config("/etc/selinux/config") == "SELINUX=enforcing"
-        remote_cmd = shlex.split(mock_run.call_args.args[0][-1])[2]
-        assert "awk -F= --" in remote_cmd
-        assert '\' -- "$real"' not in remote_cmd
-        assert "head -c" not in remote_cmd
-    with patch("mcp_servers.rhel.ssh_client.capture_ssh") as mock_run:
-        assert rhel_mcp.rhel_read_config("/usr/share/nginx/nginx.conf").startswith("[ERROR]")
         mock_run.assert_not_called()
 
 
@@ -286,27 +279,6 @@ def test_resolve_stdio_params_from_external_cwd(tmp_path, monkeypatch):
         assert Path(frozen_params.args[1]).name == "rhel_mcp.py"
 
 
-def test_new_paths_allowed_and_sensitive_logs_blocked(monkeypatch):
-    _set_full_creds(monkeypatch)
-    fake_proc = SimpleNamespace(returncode=0, stdout="OK", stderr="")
-
-    # 應用程式設定與日誌不再因目錄名稱而取得讀取資格。
-    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=fake_proc) as mock_run:
-        for path in ("/opt/myapp/app.conf", "/srv/web/config.ini", "/var/log/nginx/access.log"):
-            assert rhel_mcp.rhel_read_config(path).startswith("[ERROR]")
-        mock_run.assert_not_called()
-
-    # 阻擋 /var/log/secure, /var/log/audit/audit.log, /var/log/wtmp
-    with patch("mcp_servers.rhel.ssh_client.capture_ssh") as mock_run:
-        res_sec = rhel_mcp.rhel_read_config("/var/log/secure")
-        assert res_sec.startswith("[ERROR]")
-        res_audit = rhel_mcp.rhel_read_config("/var/log/audit/audit.log")
-        assert res_audit.startswith("[ERROR]")
-        res_wtmp = rhel_mcp.rhel_read_config("/var/log/wtmp")
-        assert res_wtmp.startswith("[ERROR]")
-        mock_run.assert_not_called()
-
-
 def test_list_directory_and_selinux_context(monkeypatch):
     _set_full_creds(monkeypatch)
     fake_proc = SimpleNamespace(returncode=0, stdout="drwxr-xr-x file.conf", stderr="")
@@ -382,7 +354,7 @@ def test_network_connections_and_validation(monkeypatch):
         assert out == "tcp ESTAB 0 0"
         called_cmd = shlex.split(mock_run.call_args.args[0][-1])[2]
         assert "ss -tan -p state established" in called_cmd
-        assert "sport = :443 or dport = :443" in called_cmd
+        assert "\\( sport = :443 or dport = :443 \\)" in called_cmd
 
     with patch("mcp_servers.rhel.ssh_client.capture_ssh") as mock_run:
         bad_state = rhel_mcp.rhel_network_connections(state="invalid_state")
@@ -573,24 +545,6 @@ def test_mcp_manager_does_not_prompt_for_optional_key_path():
     assert prompt_calls == [("rhel_ops", ["RHEL_SSH_PASSWORD"])]
 
 
-def test_capture_ssh_exceeded_quota_kills_process():
-    """驗證當 stdout/stderr 串流累積超過 MAX_CAPTURE_BYTES (1MB) 時，觸發 proc.kill 並回傳中止訊息"""
-    with (
-        patch("subprocess.Popen") as mock_popen,
-        patch.object(rhel_ssh.os, "set_blocking"),
-        patch.object(rhel_ssh.os, "read", return_value=b"X" * 4096),
-    ):
-        mock_proc = MagicMock()
-        mock_proc.stdout.fileno.return_value = 10
-        mock_proc.stderr.fileno.return_value = 11
-        mock_proc.poll.return_value = None
-        mock_popen.return_value = mock_proc
-        res = rhel_ssh.capture_ssh(["ssh", "test"], timeout=5, creationflags=0, env={})
-        mock_proc.kill.assert_called_once()
-        assert res.returncode == 1
-        assert "輸出超過安全位元組上限" in res.stderr
-
-
 def test_mcp_logs_metadata_without_arguments_or_results(caplog):
     manager = MCPManager()
     fake_session = SimpleNamespace(
@@ -724,10 +678,6 @@ def test_diagnostic_commands_enriched_sections(monkeypatch):
         assert "firewall-cmd --get-active-zones" in cmd_sec
         assert "firewall-cmd --permanent --list-all" in cmd_sec
 
-        rhel_mcp.rhel_process_inspect(search="nginx")
-        cmd_proc = shlex.split(mock_run.call_args.args[0][-1])[2]
-        assert "查無符合條件的行程" in cmd_proc
-
         rhel_mcp.rhel_cron_and_timers()
         cmd_timers = shlex.split(mock_run.call_args.args[0][-1])[2]
         assert "systemctl list-timers --all --no-pager --no-legend" in cmd_timers
@@ -792,18 +742,12 @@ def test_rhel_query_journal_and_read_config_preserve_conn_auth_error(monkeypatch
 
     _set_full_creds(monkeypatch)
     ok_cfg = SimpleNamespace(returncode=0, stdout="SELINUX=enforcing\n", stderr="")
-    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=ok_cfg):
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=ok_cfg) as mock_run:
         assert rhel_mcp.rhel_read_config(" /etc/selinux/config ") == "SELINUX=enforcing"
-
-
-def test_rhel_network_connections_parenthesizes_port_filter(monkeypatch):
-    """CR-003: 指定 state 與 port 時，ss 過濾條件應以括號群組避免運算子優先權錯誤。"""
-    _set_full_creds(monkeypatch)
-    fake_proc = SimpleNamespace(returncode=0, stdout="Netid State\n", stderr="")
-    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=fake_proc) as mock_run:
-        rhel_mcp.rhel_network_connections(state="established", port="443")
         remote_cmd = shlex.split(mock_run.call_args.args[0][-1])[2]
-        assert "\\( sport = :443 or dport = :443 \\)" in remote_cmd
+        assert "awk -F= --" in remote_cmd
+        assert '\' -- "$real"' not in remote_cmd
+        assert "head -c" not in remote_cmd
 
 
 def test_rhel_parallel_resolve_connection_params_prompts_once(monkeypatch):

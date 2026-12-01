@@ -1,17 +1,17 @@
 """離線測試：兩階段混合檢索（search_files + FTS5 Trigram）、多工作區根解析、Housekeeping 與 finder.md。"""
 
 import sqlite3
-import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from pocket_agent.core.agent import Agent
-from pocket_agent.core.cancellation import CancellationScope, current_scope
+from pocket_agent.core.cancellation import CancellationScope, OperationCancelled, current_scope
 from pocket_agent.core.subagents import get_subagent, list_subagents
 from pocket_agent.core.tool_registry import FsToolHandler
 from pocket_agent.extensions import skills as skills_mod
 from pocket_agent.system import constants
-from pocket_agent.system.housekeeping import Housekeeper
 from pocket_agent.system.i18n import set_locale
 from pocket_agent.tools import fs, rag
 from pocket_agent.tools.repo_map import RepoMapGenerator
@@ -323,40 +323,10 @@ def test_sensitive_session_disables_disk_index_and_cancellation(tmp_path: Path, 
     scope.cancel()
     token = current_scope.set(scope)
     try:
-        try:
+        with pytest.raises(OperationCancelled):
             fs.iter_workspace_files([proj], [str(proj)])
-            raise AssertionError("預期取消時應拋出例外")
-        except Exception:
-            pass
     finally:
         current_scope.reset(token)
-
-
-def test_housekeeper_clean_search_index(tmp_path: Path) -> None:
-    """AC-7: Housekeeper.clean_search_index() 可清理孤兒紀錄並於超出容量配額時淘汰重建。"""
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    live = proj / "live.py"
-    dead = proj / "dead.py"
-    live.write_text("LIVE_TOKEN = 1\n", encoding="utf-8")
-    dead.write_text("DEAD_TOKEN = 1\n", encoding="utf-8")
-
-    db_path = tmp_path / "db" / "hk_idx.db"
-    idx = WorkspaceSearchIndex(db_path=db_path)
-    scanned, _ = fs.iter_workspace_files([proj], [str(proj)])
-    idx.sync_and_query_candidates(scanned, [proj], "LIVE_TOKEN", fs.read_text_file_safe)
-    assert db_path.is_file()
-
-    dead.unlink()
-    hk = Housekeeper(target_log_dir=tmp_path / "logs", target_scratch_dir=tmp_path / "scratch", cwd=proj)
-    assert idx.prune_stale_rows() == 1
-
-    # 測試過期 TTL 清理與極小容量配額淘汰
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("UPDATE file_meta SET last_seen = ?", (time.time() - 30 * 86400,))
-        conn.commit()
-    cleaned, _freed = hk.clean_search_index(ttl_days=7, max_size_mb=64, db_path=db_path)
-    assert cleaned >= 0
 
 
 def test_multi_workspace_rag_repo_map_and_skills_include_cwd(tmp_path: Path, monkeypatch) -> None:

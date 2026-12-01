@@ -1,11 +1,34 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pocket_agent.engines.base import EventToolCallDelta, EventToolCallDone, EventToolCallStart
+from pocket_agent.engines.azure_engine import AzureEngine
+from pocket_agent.engines.base import (
+    EventText,
+    EventThinking,
+    EventToolCallDelta,
+    EventToolCallDone,
+    EventToolCallStart,
+    EventUsage,
+)
+from pocket_agent.engines.cerebras_engine import CerebrasEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
+from pocket_agent.engines.factory import EngineFactory
+from pocket_agent.engines.groq_engine import GroqEngine
+from pocket_agent.engines.mistral_engine import MistralEngine
+from pocket_agent.engines.ollama_engine import OllamaChatEngine
+from pocket_agent.engines.sambanova_engine import SambaNovaEngine
+from pocket_agent.system.config import EnvConfigProvider
+from pocket_agent.system.constants import (
+    PROVIDER_AZURE,
+    PROVIDER_CEREBRAS,
+    PROVIDER_GROQ,
+    PROVIDER_MISTRAL,
+    PROVIDER_OLLAMACLOUD,
+    PROVIDER_SAMBANOVA,
+)
 
 
 def _make_chunk(tool_calls=None, finish_reason=None, content=None):
@@ -148,7 +171,6 @@ def test_format_chat_messages_merges_intermediate_assistant_text_with_tool_calls
 
 def test_chat_engine_streams_reasoning_and_reasoning_content_deltas():
     """驗證 StandardChatCompletionsEngine 可提取 delta.reasoning 與 delta.reasoning_content 為 EventThinking。"""
-    from pocket_agent.engines.base import EventText, EventThinking
 
     async def _run():
         c1 = SimpleNamespace(
@@ -184,6 +206,197 @@ def test_chat_engine_streams_reasoning_and_reasoning_content_deltas():
         texts = [ev.delta for ev in events if isinstance(ev, EventText)]
         assert thinking == ["step 1 ", "step 2"]
         assert texts == ["final answer"]
+        assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+def test_env_map_includes_all_api_key_providers():
+    assert EnvConfigProvider.ENV_MAP["providers.gemini.api_key"] == "GEMINI_API_KEY"
+    assert EnvConfigProvider.ENV_MAP["providers.groq.api_key"] == "GROQ_API_KEY"
+    assert EnvConfigProvider.ENV_MAP["providers.mistral.api_key"] == "MISTRAL_API_KEY"
+    assert EnvConfigProvider.ENV_MAP["providers.sambanova.api_key"] == "SAMBANOVA_API_KEY"
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expected_cls", "expected_stream_usage"),
+    [
+        (PROVIDER_GROQ, "llama-3.3-70b-versatile", GroqEngine, True),
+        (PROVIDER_AZURE, "o4-mini", AzureEngine, True),
+        (PROVIDER_MISTRAL, "mistral-large-latest", MistralEngine, False),
+        (PROVIDER_SAMBANOVA, "Meta-Llama-3.3-70B-Instruct", SambaNovaEngine, True),
+        (PROVIDER_CEREBRAS, "gpt-oss-120b", CerebrasEngine, False),
+        (PROVIDER_OLLAMACLOUD, "llama3", OllamaChatEngine, False),
+    ],
+)
+def test_engine_factory_creates_chat_engines_with_provider_name(
+    provider: str, model: str, expected_cls, expected_stream_usage: bool
+):
+    engine = EngineFactory.create(provider, MagicMock(), model)
+    assert isinstance(engine, expected_cls)
+    assert engine.provider_name == provider
+    assert engine.supports_stream_usage is expected_stream_usage
+
+
+@pytest.mark.parametrize(
+    ("status_code", "headers", "expected_substrings"),
+    [
+        (429, {"Retry-After": "45"}, ("45",)),
+        (429, {"Retry-After-Ms": "2500"}, ("2",)),
+        (429, {"X-RateLimit-Reset-Requests": "7.66s"}, ("7",)),
+        (429, {"X-RateLimit-Reset-Tokens": "2m59s"}, ("2", "59")),
+        (429, {"X-RateLimit-Reset-Tokens-Minute": "1m30s"}, ("1", "30")),
+        (429, {"X-RateLimit-Reset": "1800000000"}, ()),
+        (429, {"X-RateLimit-Reset": "1800000000000"}, ()),
+        (400, {"Retry-After": "45"}, None),
+    ],
+)
+def test_shared_parse_rate_limit_headers(status_code: int, headers: dict, expected_substrings: tuple[str, ...] | None):
+    engine = StandardChatCompletionsEngine(client=MagicMock(), model="test-model")
+    exc = SimpleNamespace(status_code=status_code, response=SimpleNamespace(headers=headers))
+    hint = engine.parse_api_error(exc)
+    if expected_substrings is None:
+        assert hint is None
+    else:
+        assert hint is not None
+        for sub in expected_substrings:
+            assert sub in hint
+
+
+@pytest.mark.parametrize(
+    ("engine_cls", "model", "base_url", "api_key", "expected_url", "expected_headers", "payload", "expected_ctx"),
+    [
+        (
+            CerebrasEngine,
+            "gpt-oss-120b",
+            "https://api.cerebras.ai/v1",
+            "csk-test",
+            "https://api.cerebras.ai/public/v1/models",
+            None,
+            {
+                "data": [
+                    {"id": "qwen-3.8-27b", "limits": {"max_context_length": 65536}},
+                    {"id": "gpt-oss-120b", "limits": {"max_context_length": 131072}},
+                ]
+            },
+            131072,
+        ),
+        (
+            GroqEngine,
+            "openai/gpt-oss-120b",
+            "https://api.groq.com/openai/v1",
+            "gsk-test",
+            "https://api.groq.com/openai/v1/models",
+            {"Authorization": "Bearer gsk-test"},
+            {"data": [{"id": "openai/gpt-oss-120b", "context_window": 131072}]},
+            131072,
+        ),
+        (
+            MistralEngine,
+            "mistral-large-latest",
+            "https://api.mistral.ai/v1",
+            "msk-test",
+            "https://api.mistral.ai/v1/models",
+            {"Authorization": "Bearer msk-test"},
+            {"data": [{"id": "mistral-large-latest", "max_context_length": 262144}]},
+            262144,
+        ),
+    ],
+)
+def test_cloud_engines_fetch_context_window_and_cache(
+    engine_cls, model, base_url, api_key, expected_url, expected_headers, payload, expected_ctx
+):
+    async def _run():
+        mock_client = MagicMock()
+        mock_client.api_key = api_key
+        mock_client.base_url = base_url
+        engine = engine_cls(client=mock_client, model=model)
+        cache_key = engine._cache_key()
+        engine_cls._context_window_cache.pop(cache_key, None)
+        try:
+            ok_resp = SimpleNamespace(status_code=200, json=lambda: payload)
+            with patch.object(engine, "_http_get", new=AsyncMock(return_value=ok_resp)) as mock_get:
+                ctx = await engine.fetch_context_window()
+            assert ctx == expected_ctx
+            assert engine.context_window() == expected_ctx
+            if expected_headers is None:
+                mock_get.assert_awaited_once_with(expected_url, timeout=10.0)
+            else:
+                mock_get.assert_awaited_once_with(expected_url, headers=expected_headers, timeout=10.0)
+
+            engine_cls._context_window_cache.pop(cache_key, None)
+            missing_resp = SimpleNamespace(status_code=200, json=lambda: {"data": []})
+            with patch.object(engine, "_http_get", new=AsyncMock(return_value=missing_resp)):
+                assert await engine.fetch_context_window() is None
+
+            with patch.object(engine, "_http_get", new=AsyncMock(side_effect=RuntimeError("timeout"))):
+                assert await engine.fetch_context_window() is None
+        finally:
+            engine_cls._context_window_cache.pop(cache_key, None)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("engine_cls", "model", "none_extra", "level", "expected_extra"),
+    [
+        (
+            CerebrasEngine,
+            "gpt-oss-120b",
+            {"reasoning_effort": "none"},
+            "high",
+            {"reasoning_effort": "high", "reasoning_format": "parsed"},
+        ),
+        (
+            GroqEngine,
+            "openai/gpt-oss-120b",
+            {"reasoning_effort": "none"},
+            "high",
+            {"reasoning_effort": "high", "reasoning_format": "parsed"},
+        ),
+        (AzureEngine, "o4-mini", None, "medium", {"reasoning_effort": "medium"}),
+        (SambaNovaEngine, "GLM-5.3", None, "high", {"reasoning_effort": "high"}),
+    ],
+)
+def test_cloud_engines_reasoning_params_and_stream_options(engine_cls, model, none_extra, level, expected_extra):
+    async def _run():
+        usage_chunk = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(tool_calls=None, content="ok"),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(total_tokens=150, prompt_tokens=120),
+        )
+        fake_stream = _AsyncChunkStream([usage_chunk])
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(return_value=fake_stream)
+
+        engine = engine_cls(client=mock_client, model=model)
+        assert engine.format_reasoning_param("auto") is None
+        assert engine._build_extra_body(None) is None
+        assert engine._build_extra_body(engine.format_reasoning_param("none")) == none_extra
+        param = engine.format_reasoning_param(level)
+        assert param == level
+        assert engine._build_extra_body(param) == expected_extra
+
+        events = [
+            ev
+            async for ev in engine.stream_chat(
+                input_items=[{"role": "user", "content": "hi"}],
+                instructions="sys",
+                tools=[],
+                reasoning_param=param,
+            )
+        ]
+        call_kwargs = mock_client.chat.completions.create.call_args.kwargs
+        assert call_kwargs["extra_body"] == expected_extra
+        if engine.supports_stream_usage:
+            assert call_kwargs["stream_options"] == {"include_usage": True}
+        else:
+            assert "stream_options" not in call_kwargs
+        assert any(isinstance(e, EventUsage) and e.total_tokens == 150 and e.input_tokens == 120 for e in events)
         assert fake_stream.closed is True
 
     asyncio.run(_run())

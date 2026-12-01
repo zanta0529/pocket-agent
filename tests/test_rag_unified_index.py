@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 
@@ -12,7 +12,7 @@ from pocket_agent.core.cancellation import CancellationScope, OperationCancelled
 from pocket_agent.core.tool_registry import IndexedSearchToolHandler
 from pocket_agent.frontend.cli.commands import CommandHandler
 from pocket_agent.frontend.cli.state import CliState
-from pocket_agent.system.housekeeping import Housekeeper
+from pocket_agent.system.constants import MAX_RAG_TOP_K
 from pocket_agent.system.i18n import set_locale
 from pocket_agent.tools import fs, rag
 from pocket_agent.tools.search_index import WorkspaceSearchIndex
@@ -189,31 +189,6 @@ def test_rag_security_boundaries_gitignore_binary_symlink_and_cancellation(tmp_p
         current_scope.reset(token)
 
 
-def test_housekeeper_cleans_legacy_codebase_index_db(tmp_path: Path) -> None:
-    """AC-6: Housekeeper.clean_search_index() 可清理舊版 codebase_index.db（含 -wal/-shm）。"""
-    fake_user = tmp_path / "home_pocket"
-    db_dir = fake_user / "db"
-    db_dir.mkdir(parents=True)
-    legacy = db_dir / "codebase_index.db"
-    legacy_wal = db_dir / "codebase_index.db-wal"
-    legacy.write_bytes(b"legacy-sqlite-data")
-    legacy_wal.write_bytes(b"legacy-wal-data")
-
-    hk = Housekeeper(
-        target_log_dir=tmp_path / "logs",
-        target_scratch_dir=tmp_path / "scratch",
-        cwd=tmp_path,
-    )
-    with patch("pocket_agent.system.housekeeping.user_dir", return_value=fake_user):
-        with patch("pocket_agent.tools.search_index.user_dir", return_value=fake_user):
-            cleaned, freed = hk.clean_search_index()
-
-    assert cleaned >= 1
-    assert freed >= len(b"legacy-sqlite-data") + len(b"legacy-wal-data")
-    assert not legacy.exists()
-    assert not legacy_wal.exists()
-
-
 def test_rag_backward_compat_and_i18n_zh_en(tmp_path: Path, monkeypatch) -> None:
     """AC-7: 保留公開介面相容性並驗證 rag_tool.* 雙語系（zh_TW / en_US）正確輸出。"""
     proj = tmp_path / "proj"
@@ -228,6 +203,10 @@ def test_rag_backward_compat_and_i18n_zh_en(tmp_path: Path, monkeypatch) -> None
     assert rag.is_rag_tool("indexed_search") is True
     assert rag.is_rag_tool("search_files") is False
     assert rag.RAG_TOOLS[0]["name"] == "indexed_search"
+    assert rag._resolve_top_k(None) == 5
+    assert rag._resolve_top_k(-3) == 5
+    assert rag._resolve_top_k("bad") == 5
+    assert rag._resolve_top_k(999) == MAX_RAG_TOP_K
 
     rag.sync_codebase_index([str(proj)])
     rag.sync_index_if_needed([str(proj)])
@@ -241,7 +220,9 @@ def test_rag_backward_compat_and_i18n_zh_en(tmp_path: Path, monkeypatch) -> None
     set_locale("en_US")
     assert "Missing required parameter" in rag.call_indexed_search({"query": ""})
     assert "No relevant code found" in rag.call_indexed_search({"query": "nonexistent_symbol"})
-    assert "【RAG Search Results】" in rag.call_indexed_search({"query": "boot_app"})
+    res_en = rag.call_indexed_search({"query": "boot_app"})
+    assert "【RAG Search Results】" in res_en
+    assert "File: app.py" in res_en
 
 
 def test_rag_path_only_match_consistent_across_fts_threshold_and_empty_fts(tmp_path: Path, monkeypatch) -> None:

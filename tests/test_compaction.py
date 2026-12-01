@@ -1,8 +1,14 @@
 """HistoryCompactor 單元測試：安全切點檢查、原子性替換與無效益降級。"""
 
 import asyncio
+from unittest.mock import MagicMock, PropertyMock, patch
 
+import pytest
+
+from pocket_agent.core.agent import Agent
 from pocket_agent.core.compaction import HistoryCompactor
+from pocket_agent.core.context_budget import ContextBudget
+from pocket_agent.core.context_pipeline import ContextPipeline
 from pocket_agent.engines.base import BaseEngine, EventText
 
 
@@ -20,10 +26,14 @@ class MockSummaryEngine(BaseEngine):
         yield EventText(self.summary_output)
 
 
-def _pair(call_id: str, output: str) -> list[dict]:
+def _sample_long_history(keep_idx: int = 1) -> list[dict]:
     return [
-        {"type": "function_call", "call_id": call_id, "name": "read_file", "arguments": "{}"},
-        {"type": "function_call_output", "call_id": call_id, "output": output},
+        {"role": "user", "content": "長篇大論 " * 200},
+        {"role": "assistant", "content": "詳細解答 " * 200},
+        {"role": "user", "content": "更多資訊 " * 200},
+        {"role": "assistant", "content": "更多解答 " * 200},
+        {"role": "user", "content": f"保留問題 {keep_idx}"},
+        {"role": "assistant", "content": f"保留回答 {keep_idx}"},
     ]
 
 
@@ -57,15 +67,7 @@ def test_compact_history_success():
     async def _test():
         engine = MockSummaryEngine(summary_output="客觀摘要：使用者要求修復 Bug，已完成。")
         compactor = HistoryCompactor(engine, keep_recent_messages=2)
-
-        history = [
-            {"role": "user", "content": "長篇大論 " * 200},
-            {"role": "assistant", "content": "詳細解答 " * 200},
-            {"role": "user", "content": "更多資訊 " * 200},
-            {"role": "assistant", "content": "更多解答 " * 200},
-            {"role": "user", "content": "保留問題 1"},
-            {"role": "assistant", "content": "保留回答 1"},
-        ]
+        history = _sample_long_history()
 
         new_hist, success = await compactor.compact_history(history)
         assert success is True
@@ -80,71 +82,37 @@ def test_compact_history_success():
     asyncio.run(_test())
 
 
-def test_compact_history_fails_gracefully():
+@pytest.mark.parametrize(
+    ("summary_output", "fail"),
+    [
+        ("這是摘要內容", True),
+        ("長篇摘要 " * 760, False),
+        ("", False),
+    ],
+)
+def test_compact_history_fallback_preserves_history(summary_output: str, fail: bool):
+    """串流失敗、壓縮效益不足或空摘要時，應保持原始歷史不變並回傳 False。"""
+
     async def _test():
-        engine = MockSummaryEngine(fail=True)
+        engine = MockSummaryEngine(summary_output=summary_output, fail=fail)
         compactor = HistoryCompactor(engine, keep_recent_messages=2)
-
-        history = [
-            {"role": "user", "content": "長篇大論 " * 200},
-            {"role": "assistant", "content": "詳細解答 " * 200},
-            {"role": "user", "content": "更多資訊 " * 200},
-            {"role": "assistant", "content": "更多解答 " * 200},
-            {"role": "user", "content": "保留問題 1"},
-            {"role": "assistant", "content": "保留回答 1"},
-        ]
-
-        new_hist, success = await compactor.compact_history(history)
-        assert success is False
-        assert new_hist == history  # 保證原子性，原樣保留
-
-    asyncio.run(_test())
-
-
-def test_compact_history_no_benefit_fallback():
-    async def _test():
-        # 摘要長度與原內容相近（760 vs 800 單位），壓縮效益未達 20%
-        engine = MockSummaryEngine(summary_output="長篇摘要 " * 760)
-        compactor = HistoryCompactor(engine, keep_recent_messages=2)
-
-        history = [
-            {"role": "user", "content": "長篇大論 " * 200},
-            {"role": "assistant", "content": "詳細解答 " * 200},
-            {"role": "user", "content": "更多資訊 " * 200},
-            {"role": "assistant", "content": "更多解答 " * 200},
-            {"role": "user", "content": "保留問題 1"},
-            {"role": "assistant", "content": "保留回答 1"},
-        ]
+        history = _sample_long_history()
+        orig_snapshot = [dict(m) for m in history]
 
         new_hist, success = await compactor.compact_history(history)
         assert engine.stream_called is True
         assert success is False
-        assert new_hist == history
+        assert new_hist == orig_snapshot
 
     asyncio.run(_test())
 
 
-def test_compact_history_empty_or_cancelled():
+def test_compact_history_mid_stream_cancel_aborts_cleanly():
+    """串流途中收到部分文字後若取消，不得提交半截摘要且必須關閉串流。"""
+
     async def _test():
-        history = [
-            {"role": "user", "content": "長篇大論 " * 200},
-            {"role": "assistant", "content": "詳細解答 " * 200},
-            {"role": "user", "content": "更多資訊 " * 200},
-            {"role": "assistant", "content": "更多解答 " * 200},
-            {"role": "user", "content": "保留問題 1"},
-            {"role": "assistant", "content": "保留回答 1"},
-        ]
+        history = _sample_long_history()
         orig_snapshot = [dict(m) for m in history]
-
-        # 1. 摘要內容為空（確實進入串流）
-        engine_empty = MockSummaryEngine(summary_output="")
-        compactor_empty = HistoryCompactor(engine_empty, keep_recent_messages=2)
-        new_hist, success = await compactor_empty.compact_history(history)
-        assert engine_empty.stream_called is True
-        assert success is False
-        assert new_hist == orig_snapshot
-
-        # 2. 串流途中收到部分文字後因 cancel_check 提前結束迭代
         cancelled = False
         stream_entered = False
         stream_closed = False
@@ -158,7 +126,6 @@ def test_compact_history_empty_or_cancelled():
                 stream_entered = True
                 try:
                     yield EventText("這是尚未完成的部分摘要內容")
-                    # 模擬收到第一個 chunk 後按下取消，引擎偵測 cancel_check 並結束
                     cancelled = True
                     if cancel_check and cancel_check():
                         return
@@ -168,12 +135,12 @@ def test_compact_history_empty_or_cancelled():
 
         engine_mid_cancel = MidStreamCancelEngine()
         compactor_cancel = HistoryCompactor(engine_mid_cancel, keep_recent_messages=2)
-        new_hist2, success2 = await compactor_cancel.compact_history(history, cancel_check=lambda: cancelled)
+        new_hist, success = await compactor_cancel.compact_history(history, cancel_check=lambda: cancelled)
         assert stream_entered is True
         assert stream_closed is True
-        assert success2 is False
-        assert new_hist2 is history
-        assert new_hist2 == orig_snapshot
+        assert success is False
+        assert new_hist is history
+        assert new_hist == orig_snapshot
 
     asyncio.run(_test())
 
@@ -231,9 +198,6 @@ def test_ensure_paired_tool_calls():
 
 def test_agent_compact_history_and_cli_command():
     async def _test():
-        from unittest.mock import MagicMock, PropertyMock, patch
-
-        from pocket_agent.core.agent import Agent
         from pocket_agent.frontend.cli.commands.core import CommandContext
         from pocket_agent.frontend.cli.commands.session import CompactCommand
 
@@ -241,14 +205,7 @@ def test_agent_compact_history_and_cli_command():
         mock_engine = MockSummaryEngine(summary_output="高密度重點摘要：已完成規劃。")
 
         with patch.object(Agent, "engine", new_callable=PropertyMock(return_value=mock_engine)):
-            agent.history = [
-                {"role": "user", "content": "長篇大論 " * 200},
-                {"role": "assistant", "content": "詳細解答 " * 200},
-                {"role": "user", "content": "更多資訊 " * 200},
-                {"role": "assistant", "content": "更多解答 " * 200},
-                {"role": "user", "content": "保留問題 1"},
-                {"role": "assistant", "content": "保留回答 1"},
-            ]
+            agent.history = _sample_long_history(1)
 
             # 1. 測試 Agent.compact_history 直接更新 agent.history
             success, orig, comp = await agent.compact_history(keep_recent=2)
@@ -258,14 +215,7 @@ def test_agent_compact_history_and_cli_command():
             assert "高密度" in agent.history[0]["content"]
 
             # 2. 測試 CLI CompactCommand 呼叫
-            agent.history = [
-                {"role": "user", "content": "長篇大論 " * 200},
-                {"role": "assistant", "content": "詳細解答 " * 200},
-                {"role": "user", "content": "更多資訊 " * 200},
-                {"role": "assistant", "content": "更多解答 " * 200},
-                {"role": "user", "content": "保留問題 2"},
-                {"role": "assistant", "content": "保留回答 2"},
-            ]
+            agent.history = _sample_long_history(2)
             renderer = MagicMock()
             ctx = CommandContext(
                 agent=agent,
@@ -296,57 +246,29 @@ def test_agent_compact_history_and_cli_command():
 
 def test_agent_run_loop_persists_tool_compact_to_history():
     async def _test():
-        from unittest.mock import MagicMock, PropertyMock, patch
-
-        from pocket_agent.core.agent import Agent
-
         agent = Agent(client=MagicMock(), mcp=MagicMock(), model="mock-model")
         mock_engine = MockSummaryEngine(summary_output="摘要")
+        big_output = "很長的工具輸出 " * 500
+        agent.history = [
+            {"role": "user", "content": "查詢檔案"},
+            {"type": "function_call", "call_id": "call_old", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_old", "output": big_output},
+            {"type": "function_call", "call_id": "call_rec1", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_rec1", "output": "最近結果 1"},
+            {"type": "function_call", "call_id": "call_rec2", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_rec2", "output": "最近結果 2"},
+        ]
 
-        with patch.object(Agent, "engine", new_callable=PropertyMock(return_value=mock_engine)):
-            big_output = "很長的工具輸出 " * 500
-            # 設置 agent.history，包含會被修剪的舊工具輸出
-            agent.history = [
-                {"role": "user", "content": "查詢檔案"},
-                {"type": "function_call", "call_id": "call_old", "name": "read_file", "arguments": "{}"},
-                {"type": "function_call_output", "call_id": "call_old", "output": big_output},
-                {"type": "function_call", "call_id": "call_rec1", "name": "read_file", "arguments": "{}"},
-                {"type": "function_call_output", "call_id": "call_rec1", "output": "最近結果 1"},
-                {"type": "function_call", "call_id": "call_rec2", "name": "read_file", "arguments": "{}"},
-                {"type": "function_call_output", "call_id": "call_rec2", "output": "最近結果 2"},
-            ]
-
-            # 視窗設為 1000 觸發 compact
-            from pocket_agent.core.context_budget import ContextBudget
-
-            test_budget = ContextBudget(window=1000)
-            agent._resolve_budget = MagicMock(return_value=test_budget)
-
-            # 執行單輪迴圈前檢查
-            items = list(agent.history)
-            cleared = test_budget.compact(items)
-            assert cleared == 1
-            assert "[舊工具輸出已清除" in items[2]["output"]
-
-            # 同步回寫邏輯驗證
-            compacted_by_call_id = {
-                m["call_id"]: m["output"]
-                for m in items
-                if isinstance(m, dict)
-                and m.get("type") == "function_call_output"
-                and isinstance(m.get("output"), str)
-                and m["output"].startswith("[舊工具輸出已清除")
-            }
-            for hist_item in agent.history:
-                if (
-                    isinstance(hist_item, dict)
-                    and hist_item.get("type") == "function_call_output"
-                    and hist_item.get("call_id") in compacted_by_call_id
-                ):
-                    hist_item["output"] = compacted_by_call_id[hist_item["call_id"]]
-
-            # 驗證 agent.history 確實已被同步更新
-            assert "[舊工具輸出已清除" in agent.history[2]["output"]
+        pipeline = ContextPipeline(ContextBudget(window=1000), mock_engine)
+        prep = await pipeline.prepare(
+            list(agent.history),
+            agent.history,
+            instructions="",
+            tools=[],
+            cancel_check=lambda: False,
+        )
+        assert prep.overflow_error is None
+        assert "[舊工具輸出已清除" in agent.history[2]["output"]
 
     asyncio.run(_test())
 
