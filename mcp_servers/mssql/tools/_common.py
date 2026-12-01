@@ -5,12 +5,14 @@ from collections.abc import Callable
 from typing import Any
 
 from mcp_servers._shared import (
-    CONSTANTS,
     DEFAULT_REDACTION_POLICY,
     ConnAuthError,
     clean_param,
     t,
     validate_identifier,
+)
+from mcp_servers._shared import (
+    truncate_text as truncate_text,
 )
 from mcp_servers.mssql.adapter import MSSQL_ADAPTER
 
@@ -85,18 +87,6 @@ def format_mssql_error(
     if safe_err.startswith("[ERROR]"):
         return safe_err
     return f"[ERROR] {safe_err}"
-
-
-def truncate_text(
-    text: str,
-    *,
-    max_chars: int = CONSTANTS.max_output_chars,
-    hint: str = "",
-) -> str:
-    """先執行機密遮罩再安全裁切輸出，防止超長結構清單或物件定義擠爆上下文。"""
-    redacted = DEFAULT_REDACTION_POLICY.redact(text)
-    clipped, _ = DEFAULT_REDACTION_POLICY.truncate_output(redacted, max_chars=max_chars, hint=hint)
-    return clipped
 
 
 def run_readonly_tool(

@@ -212,7 +212,7 @@ flowchart TD
 
 - [ ] 變更日誌審閱 (Breaking Changes)
 - [ ] 相依性安全掃描 (`pip-audit`, `bandit`)
-- [ ] 設定檔相容性檢查 (`config-schema.json`)
+- [ ] 設定檔相容性檢查（參照 [設定規格](configuration-specification.md)）
 - [ ] 整合測試全數通過 (`pytest tests/`)
 - [ ] 格式與靜態分析通過 (`ruff format --check .`, `ruff check .`)
 - [ ] 匯入完整性檢查 (`scripts/check_imports.py src scripts`)

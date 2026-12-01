@@ -1,13 +1,43 @@
 """全域 pytest 測試隔離設定：防止測試期間寫入真實使用者家目錄 (~/.pocket-agent)。"""
 
+import atexit
+import os
+import tempfile
 from pathlib import Path
 
 import pytest
 
+_SESSION_USER_TMP: tempfile.TemporaryDirectory[str] | None = tempfile.TemporaryDirectory(prefix="pocket_agent_pytest_")
+_COLLECT_USER_DIR = Path(_SESSION_USER_TMP.name) / ".pocket-agent"
+_COLLECT_USER_DIR.mkdir(parents=True, exist_ok=True)
+_SET_COLLECTION_USER_DIR_ENV = "POCKET_AGENT_USER_DIR" not in os.environ
+if _SET_COLLECTION_USER_DIR_ENV:
+    os.environ["POCKET_AGENT_USER_DIR"] = str(_COLLECT_USER_DIR)
+
+
+def _cleanup_collection_isolation() -> None:
+    """清理測試收集期建立之暫存目錄並還原環境變數。"""
+    global _SESSION_USER_TMP, _SET_COLLECTION_USER_DIR_ENV
+    if _SET_COLLECTION_USER_DIR_ENV:
+        os.environ.pop("POCKET_AGENT_USER_DIR", None)
+        _SET_COLLECTION_USER_DIR_ENV = False
+    if _SESSION_USER_TMP is not None:
+        _SESSION_USER_TMP.cleanup()
+        _SESSION_USER_TMP = None
+
+
+atexit.register(_cleanup_collection_isolation)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """測試工作階段結束後清理 session 暫存目錄與環境變數。"""
+    _ = config
+    _cleanup_collection_isolation()
+
 
 @pytest.fixture(autouse=True)
 def _isolate_pocket_user_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """將測試期間的 user_dir() 導向獨立暫存目錄，不更動 Path.home() 或測試本身的 tmp_path。"""
+    """將測試期間的 user_dir() 與 config 單例導向獨立暫存目錄，不更動 Path.home() 或測試本身的 tmp_path。"""
     fake_user_dir = tmp_path_factory.mktemp("pocket_agent_user") / ".pocket-agent"
     fake_user_dir.mkdir(parents=True, exist_ok=True)
 
@@ -15,10 +45,30 @@ def _isolate_pocket_user_dir(tmp_path_factory: pytest.TempPathFactory, monkeypat
         fake_user_dir.mkdir(parents=True, exist_ok=True)
         return fake_user_dir
 
+    from pocket_agent.system import config as config_mod
     from pocket_agent.system import paths
 
     monkeypatch.setattr("pocket_agent.system.paths.user_dir", _fake_user_dir)
     monkeypatch.setattr("pocket_agent.system.housekeeping.user_dir", _fake_user_dir)
+
+    fake_cfg_path = fake_user_dir / "config.json"
+    fake_secrets_path = fake_user_dir / "secrets.json"
+    iso_json = config_mod.JsonConfigProvider(fake_cfg_path, eager_load=False)
+    iso_enc = config_mod.EncryptedConfigProvider(fake_secrets_path)
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", fake_cfg_path)
+    monkeypatch.setattr(config_mod.config, "json_provider", iso_json)
+    monkeypatch.setattr(config_mod.config, "encrypted_provider", iso_enc)
+    monkeypatch.setattr(
+        config_mod.config,
+        "providers",
+        [
+            config_mod.EnvConfigProvider(),
+            config_mod.config.keyring_provider,
+            iso_enc,
+            iso_json,
+        ],
+    )
+
     monkeypatch.setattr("pocket_agent.core.sessions.SESSIONS_DIR", None)
     monkeypatch.setattr("pocket_agent.core.sessions.SESSION_SALT_PATH", None)
     monkeypatch.setattr("pocket_agent.core.sessions._CACHED_V2_HMAC_KEY", None)

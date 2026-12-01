@@ -25,6 +25,7 @@ from mcp_servers._shared import (
     is_empty_or_null,
     stream_query_results,
     truncate_health_report,
+    truncate_text,
     validate_host,
     validate_identifier,
     validate_port,
@@ -98,6 +99,23 @@ def test_redaction_policy_masks_secrets_and_preserves_marker_boundary():
     truncated, was_truncated = policy.truncate_output("a" * 50, max_chars=20, hint="narrow")
     assert was_truncated is True
     assert "20" in truncated
+
+
+def test_shared_truncate_text_redacts_before_truncating_and_reexported_by_db_commons():
+    from mcp_servers.mssql.tools import _common as mssql_common
+    from mcp_servers.mysql.tools import _common as mysql_common
+    from mcp_servers.sqlite.tools import _common as sqlite_common
+
+    assert mysql_common.truncate_text is truncate_text
+    assert mssql_common.truncate_text is truncate_text
+    assert sqlite_common.truncate_text is truncate_text
+
+    raw = "prefix password=SuperSecretValue " + ("x" * 60)
+    out = truncate_text(raw, max_chars=22, hint="use limit")
+    assert "SuperSecretValue" not in out
+    assert "[REDACTED]" in out
+    assert "22" in out
+    assert "use limit" in out
 
 
 def test_audit_logger_writes_sanitized_single_line_record(monkeypatch, tmp_path):

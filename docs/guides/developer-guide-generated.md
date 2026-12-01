@@ -179,7 +179,7 @@ pocket-agent/
 ├── .prettierrc                 # Prettier 設定
 ├── AGENTS.md                   # 專案指引入口
 ├── build.bat                   # 統一建置腳本
-├── config-schema.json          # 設定 JSON Schema
+├── config-schema.json          # 外部工具設定 Schema（非 PocketAgent 設定契約，見 docs/guides/configuration-specification.md）
 ├── LICENSE
 ├── mcp_config.example.yaml     # MCP 設定範本
 ├── mcp_config.yaml             # MCP 設定 (gitignore)

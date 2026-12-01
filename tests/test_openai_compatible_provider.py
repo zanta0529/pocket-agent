@@ -10,10 +10,10 @@ from pocket_agent.engines.factory import EngineFactory
 from pocket_agent.system.config import AuthException, EnvConfigProvider, MissingKeyException
 from pocket_agent.system.constants import PROVIDER_OPENAI_COMPATIBLE, SENSITIVE_ENV_EXACT_KEYS
 from pocket_agent.system.providers import PROVIDER_STRATEGIES, SUPPORTED_PROVIDERS, get_provider_strategy
+from pocket_agent.system.providers.base import BaseProvider
 from pocket_agent.system.providers.openai_compatible_provider import (
     OpenAICompatibleCustomProvider,
     _is_loopback_url,
-    _is_valid_http_url,
 )
 
 
@@ -60,7 +60,7 @@ def test_is_loopback_url(url: str, expected: bool):
     ],
 )
 def test_is_valid_http_url(url: str, expected: bool):
-    assert _is_valid_http_url(url) is expected
+    assert BaseProvider.is_valid_http_url(url) is expected
 
 
 def test_get_client_missing_base_url_raises():

@@ -2,7 +2,6 @@
 
 import logging
 import re
-from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
@@ -46,61 +45,25 @@ def _extract_query_terms(query: str) -> list[str]:
     return terms
 
 
-class _RagCandidateStrategy(ABC):
-    """RAG 候選檔案篩選策略介面（Strategy）。"""
-
-    @abstractmethod
-    def select_candidates(
-        self,
-        scanned_files: list[ScannedFile],
-        roots: list[Path],
-        terms: list[str],
-    ) -> list[ScannedFile]:
-        """依策略回傳待進入內容計分之候選檔案清單。"""
-
-
-class _DirectScanCandidateStrategy(_RagCandidateStrategy):
-    """純記憶體直接掃描策略（適用敏感會話、小型工作區或短詞查詢）。"""
-
-    def select_candidates(
-        self,
-        scanned_files: list[ScannedFile],
-        roots: list[Path],
-        terms: list[str],
-    ) -> list[ScannedFile]:
-        _ = (roots, terms)
-        return scanned_files
-
-
-class _FtsTrigramCandidateStrategy(_RagCandidateStrategy):
-    """委派至統一 FTS5 Trigram 索引引擎進行 Stage 1 候選預篩；異常或降級時回退全量。"""
-
-    def __init__(self, index: SearchCandidateIndex) -> None:
-        self._index = index
-
-    def select_candidates(
-        self,
-        scanned_files: list[ScannedFile],
-        roots: list[Path],
-        terms: list[str],
-    ) -> list[ScannedFile]:
-        candidates = self._index.sync_and_query_terms(scanned_files, roots, terms, read_text_file_safe)
-        if candidates is None:
-            return scanned_files
-        return candidates
-
-
-def _build_rag_candidate_strategy(
+def _select_rag_candidates(
+    scanned_files: list[ScannedFile],
+    roots: list[Path],
+    terms: list[str],
+    lower_terms: list[str],
     *,
     allow_disk_index: bool,
-    file_count: int,
-    terms: list[str],
     index: SearchCandidateIndex,
-) -> _RagCandidateStrategy:
-    """依安全旗標、檔案數量門檻與詞彙長度建立對應檢索策略（Factory）。"""
-    if not allow_disk_index or file_count <= SEARCH_FTS_THRESHOLD_FILES or any(len(term) < 3 for term in terms):
-        return _DirectScanCandidateStrategy()
-    return _FtsTrigramCandidateStrategy(index)
+) -> list[ScannedFile]:
+    """依門檻選擇直接掃描或 FTS5 預篩；啟用索引時一併保留僅路徑命中的檔案。"""
+    if not allow_disk_index or len(scanned_files) <= SEARCH_FTS_THRESHOLD_FILES or any(len(term) < 3 for term in terms):
+        return scanned_files
+    fts_candidates = index.sync_and_query_terms(scanned_files, roots, terms, read_text_file_safe)
+    if fts_candidates is None:
+        return scanned_files
+    fts_paths = {sf.path for sf in fts_candidates}
+    return [
+        sf for sf in scanned_files if sf.path in fts_paths or any(lt in sf.display_path.lower() for lt in lower_terms)
+    ]
 
 
 def _format_snippet_line(line_no: int, raw_line: str, highlight_re: re.Pattern[str]) -> str:
@@ -225,16 +188,17 @@ def call_indexed_search(
     if not scanned_files:
         return t("rag_tool.no_results", query=query)
 
+    lower_terms = [term.lower() for term in terms]
     active_index = search_index if search_index is not None else default_search_index
-    strategy = _build_rag_candidate_strategy(
+    candidates = _select_rag_candidates(
+        scanned_files,
+        roots,
+        terms,
+        lower_terms,
         allow_disk_index=allow_disk_index,
-        file_count=len(scanned_files),
-        terms=terms,
         index=active_index,
     )
-    candidates = strategy.select_candidates(scanned_files, roots, terms)
 
-    lower_terms = [term.lower() for term in terms]
     highlight_pattern = "|".join(re.escape(term) for term in sorted(terms, key=len, reverse=True))
     highlight_re = re.compile(highlight_pattern, re.IGNORECASE)
 

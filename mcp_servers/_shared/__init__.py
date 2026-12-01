@@ -30,6 +30,7 @@ from mcp_servers._shared.redaction import (
     SENSITIVE_COL_RE,
     DefaultRedactionPolicy,
     RedactionPolicy,
+    truncate_text,
 )
 from mcp_servers._shared.registry import (
     FunctionRegistrar,
@@ -86,6 +87,7 @@ __all__ = [
     "stream_query_results",
     "t",
     "truncate_health_report",
+    "truncate_text",
     "tty_prompt",
     "tty_prompt_secret",
     "tty_prompt_text",

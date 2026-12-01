@@ -74,9 +74,13 @@ def test_pyproject_registers_short_and_full_cli_aliases():
 
 
 def test_release_workflow_generates_and_uploads_sha256sums():
-    wf_text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    assert "SHA256SUMS.txt" in wf_text
-    assert "PocketAgent-portable.zip" in wf_text
+    for wf_name in ("release.yml", "standard-ci.yml"):
+        wf_text = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+        assert "SHA256SUMS.txt" in wf_text
+        assert "PocketAgent-portable.zip" in wf_text
+    ci_text = (REPO_ROOT / ".github" / "workflows" / "standard-ci.yml").read_text(encoding="utf-8")
+    assert "gh release create" in ci_text
+    assert "$sums" in ci_text
 
 
 def test_legacy_launchers_require_python_314():

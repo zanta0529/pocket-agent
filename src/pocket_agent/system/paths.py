@@ -12,6 +12,7 @@ skills/commands/agents）一律走 user_dir()。
 """
 
 import logging
+import os
 import re
 import shutil
 import sys
@@ -104,7 +105,8 @@ def build_info_path() -> Path:
 
 def user_dir() -> Path:
     """使用者資料根目錄，不存在時建立。"""
-    d = Path.home() / USER_DATA_DIR_NAME
+    override = os.environ.get("POCKET_AGENT_USER_DIR", "").strip()
+    d = Path(override) if override else Path.home() / USER_DATA_DIR_NAME
     d.mkdir(parents=True, exist_ok=True)
     return d
 
