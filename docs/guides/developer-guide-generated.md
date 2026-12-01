@@ -129,6 +129,7 @@ pocket-agent/
 │   │   ├── main.py             # CliFrontend 進入點
 │   │   ├── input.py            # CliInput (prompt-toolkit)
 │   │   ├── render.py           # CliRenderer (Rich)
+│   │   ├── history_replay.py   # 歷史對話回放 (Strategy 分派)
 │   │   ├── state.py            # CliState
 │   │   ├── confirmation.py     # ConfirmationBridge
 │   │   ├── interrupts.py       # 中斷處理

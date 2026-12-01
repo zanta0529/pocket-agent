@@ -19,6 +19,10 @@
 
 ## 會話管理與歷史切換 (Session Management)
 
+- **會話恢復與歷史回放 (`-c` / `--resume` / `/session`)**：
+  - **指定與最近恢復**：可使用 `pocket -c <session_id>`（或 `--conversation <session_id>`）載入指定會話，或使用 `pocket --resume` 自動載入最近一次會話。兩者不可同時使用；`-c` 會在認證解鎖後、啟動 MCP 伺服器前預先檢查 Session ID 格式與 HMAC 簽章，無效或查無紀錄時直接報錯並以 exit code `1` 結束（fail-fast）。
+  - **離開快速恢復提示**：透過 `/exit`、`/quit`、`Ctrl+D` 或雙擊 `Ctrl+C` 正常結束並實際存檔成功時，終端機最底端會依當前執行模式印出可直接複製的 `<cmd> -c <session_id>` 恢復指令。若為空對話、敏感會話（不落盤）、存檔失敗、`/logout` 登出或 `/update` 觸發自動重啟，則自動略過此提示。
+  - **歷史對話回放格式**：`-c <session_id>`、`--resume`、`/session load <id>` 與 `/session` 互動載入皆共用同一套回放格式——保留完整問答脈絡，將附件／圖片（`[附件：...]`、`[圖片 × N]`）、壓縮摘要與 `/code-search` 上下文折疊為精簡標籤，工具呼叫則濃縮為單行狀態軌跡，不展開原始工具輸出。
 - **全新會話 (`/new`)**：
   - 比照 Antigravity CLI (agy)，`/new` 會結束當前會話並開啟全新對話。
   - **自動保存防護**：若當前對話已有歷史紀錄，系統會在背後自動調用原子性存檔將前次會話寫入 `~/.pocket-agent/sessions/`，防止使用者工作成果遺失。
