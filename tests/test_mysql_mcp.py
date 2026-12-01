@@ -1,6 +1,5 @@
-import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -8,7 +7,6 @@ from mcp_servers import mysql_mcp
 from mcp_servers.mysql import adapter as mysql_adapter
 from mcp_servers.mysql import sql_guard as mysql_sql_guard
 from mcp_servers.mysql.tools import query as mysql_query_tools
-from pocket_agent.extensions.mcp import MCPManager
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +50,7 @@ def _make_fake_conn(rows=None, description=None):
     return conn, cursor
 
 
-def test_validate_select_query_supports_hash_comments_and_explain():
+def test_validate_select_query_supports_comments_explain_and_string_literals():
     q1 = "# MySQL comment\n-- Standard comment\n/* Block */ SELECT id, name FROM users;"
     assert mysql_sql_guard.MYSQL_SQL_GUARD.validate_select(q1) == "SELECT id, name FROM users"
 
@@ -61,6 +59,17 @@ def test_validate_select_query_supports_hash_comments_and_explain():
 
     q3 = "EXPLAIN FORMAT=JSON SELECT * FROM orders"
     assert mysql_sql_guard.MYSQL_SQL_GUARD.validate_select(q3) == q3
+
+    q4 = "SELECT '/* keep */ -- also keep # hash', `col_name` /* strip me */ FROM users WHERE a = '''';"
+    cleaned4 = mysql_sql_guard.MYSQL_SQL_GUARD.validate_select(q4)
+    assert "'/* keep */ -- also keep # hash'" in cleaned4
+    assert "a = ''''" in cleaned4
+    assert "strip me" not in cleaned4
+
+    q5 = "SELECT GROUP_CONCAT(name SEPARATOR ';') AS names FROM audit_logs WHERE action = 'UPDATE' AND msg = 'DROP';"
+    cleaned5 = mysql_sql_guard.MYSQL_SQL_GUARD.validate_select(q5)
+    assert "SEPARATOR ';'" in cleaned5
+    assert "action = 'UPDATE'" in cleaned5
 
 
 @pytest.mark.parametrize(
@@ -81,56 +90,25 @@ def test_validate_select_query_blocks_dangerous_queries(bad_query):
         mysql_sql_guard.MYSQL_SQL_GUARD.validate_select(bad_query)
 
 
-def test_resolve_connection_params_ipv6_env_host_and_invalid_env_port(monkeypatch):
-    monkeypatch.setenv("MYSQL_HOST", "[2001:db8::1]")
-    monkeypatch.setenv("MYSQL_PORT", "invalid")
-    monkeypatch.setenv("MYSQL_USER", "db_reader")
-    monkeypatch.setenv("MYSQL_PASSWORD", "Ipv6MySqlPw!")
-
-    with (
-        patch("mcp_servers.mysql.adapter.tty_prompt_text") as mock_text,
-        patch("mcp_servers.mysql.adapter.tty_prompt_secret") as mock_secret,
-    ):
-        host, port, user, pw, _ = mysql_adapter.MYSQL_ADAPTER.resolve_connection_params(
-            mysql_host="2001:0db8::1",
-            mysql_port="3306",
-        )
-        assert host == "2001:db8::1"
-        assert port == "3306"
-        assert user == "db_reader"
-        assert pw == "Ipv6MySqlPw!"
-        mock_text.assert_not_called()
-        mock_secret.assert_not_called()
-
-
-def test_readonly_connection_enforces_read_only_transaction_and_rollback(monkeypatch):
+def test_readonly_connection_enforces_read_only_transaction_and_views(monkeypatch):
     _set_full_mysql_env(monkeypatch)
-    conn, cursor = _make_fake_conn(rows=[("users", "BASE TABLE")])
-    fake_pymysql = SimpleNamespace(connect=MagicMock(return_value=conn))
-
-    with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=("pymysql", fake_pymysql)):
-        out = mysql_mcp.mysql_list_tables()
-
-    assert out == "users"
-    executed = [c.args[0] for c in cursor.execute.call_args_list]
-    assert "SET SESSION TRANSACTION READ ONLY;" in executed
-    assert "START TRANSACTION READ ONLY;" in executed
-    conn.rollback.assert_called_once()
-    conn.close.assert_called_once()
-
-
-def test_mysql_list_tables_includes_views(monkeypatch):
-    _set_full_mysql_env(monkeypatch)
-    conn, _ = _make_fake_conn(
+    conn, cursor = _make_fake_conn(
         rows=[
             ("orders", "BASE TABLE"),
             ("v_order_summary", "VIEW"),
         ]
     )
-    with patch.object(mysql_adapter.MYSQL_ADAPTER, "connect", return_value=conn):
+    fake_pymysql = SimpleNamespace(connect=MagicMock(return_value=conn))
+
+    with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=("pymysql", fake_pymysql)):
         out = mysql_mcp.mysql_list_tables()
 
     assert out.splitlines() == ["orders", "v_order_summary (VIEW)"]
+    executed = [c.args[0] for c in cursor.execute.call_args_list]
+    assert "SET SESSION TRANSACTION READ ONLY;" in executed
+    assert "START TRANSACTION READ ONLY;" in executed
+    conn.rollback.assert_called_once()
+    conn.close.assert_called_once()
 
 
 def test_mysql_describe_schema_includes_default_indexes_and_fks(monkeypatch):
@@ -191,49 +169,8 @@ def test_mysql_run_select_query_redacts_sensitive_cols_urls_and_formats_null(mon
     assert lines[1] == "1, alice, [REDACTED], NULL, mysql://[REDACTED]@10.0.0.1:3306/db\\nline2"
 
 
-def test_mcp_manager_strips_mysql_params():
-    manager = MCPManager()
-    manager._server_envs["mysql"] = {
-        "MYSQL_HOST": "10.10.20.30",
-        "MYSQL_PORT": "3306",
-        "MYSQL_USER": "reader",
-        "MYSQL_PASSWORD": "Secret",
-    }
-    fake_tools = [
-        SimpleNamespace(
-            name="mysql_list_databases",
-            description="list dbs",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "mysql_host": {"type": "string"},
-                    "mysql_port": {"type": "string"},
-                    "mysql_user": {"type": "string"},
-                    "mysql_password": {"type": "string"},
-                    "mysql_database": {"type": "string"},
-                },
-            },
-        ),
-    ]
-    fake_session = SimpleNamespace(
-        list_tools=AsyncMock(return_value=SimpleNamespace(tools=fake_tools)),
-        call_tool=AsyncMock(return_value=MagicMock(content=[MagicMock(text="app_db")])),
-    )
-    asyncio.run(
-        manager._register_tools(
-            "mysql",
-            fake_session,
-            inject={},
-            safe_read_tools=["mysql_list_databases"],
-            is_sensitive=True,
-        )
-    )
-    schemas = {s["name"]: s for s in manager.openai_tools()}
-    assert schemas["mcp__mysql__mysql_list_databases"]["parameters"]["properties"] == {}
-
-
 @pytest.mark.parametrize(
-    "comment_bypass_query",
+    "blocked_query",
     [
         "SELECT * FROM users INTO/**/OUTFILE '/tmp/pwn.txt'",
         "SELECT * FROM users INTO/* comment */DUMPFILE '/tmp/pwn.bin'",
@@ -245,22 +182,20 @@ def test_mcp_manager_strips_mysql_params():
         "SELECT /* unclosed comment FROM users",
         r"SELECT * FROM users WHERE name = 'bad\'escape'",
         "SELECT 1; /* comment */ SELECT 2",
+        "SELECT LOAD_FILE('/etc/passwd')",
+        "SELECT * FROM orders FOR SHARE",
+        "SELECT WAIT_FOR_EXECUTED_GTID_SET('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1')",
+        "SELECT SOURCE_POS_WAIT('binlog.000001', 123)",
+        "SELECT MASTER_POS_WAIT('binlog.000001', 123)",
+        "SELECT IS_FREE_LOCK('my_lock')",
     ],
 )
-def test_mysql_blocks_comment_split_outfile_and_executable_comments_before_connect(monkeypatch, comment_bypass_query):
+def test_mysql_blocks_dangerous_queries_and_bypass_attempts_before_connect(monkeypatch, blocked_query):
     _set_full_mysql_env(monkeypatch)
     with patch.object(mysql_adapter.MYSQL_ADAPTER, "connect") as mock_conn:
-        out = mysql_mcp.mysql_run_select_query(comment_bypass_query)
+        out = mysql_mcp.mysql_run_select_query(blocked_query)
         assert out.startswith("[ERROR]")
         mock_conn.assert_not_called()
-
-
-def test_validate_select_query_preserves_comment_markers_inside_string_literals():
-    q = "SELECT '/* keep */ -- also keep # hash', `col_name` /* strip me */ FROM users WHERE a = '''';"
-    cleaned = mysql_sql_guard.MYSQL_SQL_GUARD.validate_select(q)
-    assert "'/* keep */ -- also keep # hash'" in cleaned
-    assert "a = ''''" in cleaned
-    assert "strip me" not in cleaned
 
 
 def test_mysql_run_select_query_uses_streaming_cursor_and_aborts_on_truncation(monkeypatch):
@@ -306,66 +241,21 @@ def test_mysql_run_select_query_mysql_connector_uses_unbuffered_cursor_and_norma
 # ── Fail Closed: _open_streaming_cursor 測試 ──────────────────────────────
 
 
-def test_open_streaming_cursor_pymysql_returns_sscursor(monkeypatch):
-    """PyMySQL 環境下應回傳 SSCursor 實例。"""
-    import pymysql.cursors
-
+@pytest.mark.parametrize(
+    ("driver_type", "fake_driver", "match_msg"),
+    [
+        ("pymysql", SimpleNamespace(cursors=SimpleNamespace()), "缺少 SSCursor"),
+        ("unknown_driver", SimpleNamespace(), "不支援的 MySQL 驅動類型"),
+    ],
+)
+def test_open_streaming_cursor_errors_raise(driver_type, fake_driver, match_msg):
+    """PyMySQL 缺少 SSCursor 或不支援的驅動類型應拋出 RuntimeError，不降級。"""
     conn = MagicMock()
-    cursor = MagicMock()
-    conn.cursor.return_value = cursor
-
-    fake_pymysql = SimpleNamespace(
-        cursors=SimpleNamespace(SSCursor=pymysql.cursors.SSCursor),
-        connect=MagicMock(return_value=conn),
-    )
-
-    with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=("pymysql", fake_pymysql)):
-        result = mysql_adapter.MYSQL_ADAPTER.open_streaming_cursor(conn)
-
-    conn.cursor.assert_called_once_with(pymysql.cursors.SSCursor)
-    assert result is cursor
-
-
-def test_open_streaming_cursor_mysql_connector_returns_unbuffered(monkeypatch):
-    """mysql-connector-python 環境下應回傳 buffered=False 的游標。"""
-    conn = MagicMock()
-    cursor = MagicMock()
-    conn.cursor.return_value = cursor
-
-    fake_driver = SimpleNamespace()
-    with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=("mysql_connector", fake_driver)):
-        result = mysql_adapter.MYSQL_ADAPTER.open_streaming_cursor(conn)
-
-    conn.cursor.assert_called_once_with(buffered=False)
-    assert result is cursor
-
-
-def test_open_streaming_cursor_pymysql_missing_sscursor_raises(monkeypatch):
-    """PyMySQL 缺少 SSCursor 時應拋出 RuntimeError，不降級。"""
-    conn = MagicMock()
-
-    # PyMySQL 模組但無 cursors.SSCursor
-    fake_pymysql = SimpleNamespace(
-        cursors=SimpleNamespace(),
-        connect=MagicMock(return_value=conn),
-    )
-
-    with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=("pymysql", fake_pymysql)):
-        with pytest.raises(RuntimeError, match="缺少 SSCursor"):
+    with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=(driver_type, fake_driver)):
+        with pytest.raises(RuntimeError, match=match_msg):
             mysql_adapter.MYSQL_ADAPTER.open_streaming_cursor(conn)
 
-    # 確保未呼叫 conn.cursor() 降級
     conn.cursor.assert_not_called()
-
-
-def test_open_streaming_cursor_unsupported_driver_raises(monkeypatch):
-    """不支援的驅動類型應拋出 RuntimeError。"""
-    conn = MagicMock()
-    fake_driver = SimpleNamespace()
-
-    with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=("unknown_driver", fake_driver)):
-        with pytest.raises(RuntimeError, match="不支援的 MySQL 驅動類型"):
-            mysql_adapter.MYSQL_ADAPTER.open_streaming_cursor(conn)
 
 
 def test_mysql_run_select_query_fail_closed_on_missing_sscursor(monkeypatch):
@@ -492,32 +382,6 @@ def test_mysql_check_table_quick_and_size_or_mode_guards(monkeypatch):
 
 
 # ── 安全加固回歸測試 (CR-001 ~ CR-003) ──────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "bad_query",
-    [
-        "SELECT LOAD_FILE('/etc/passwd')",
-        "SELECT * FROM orders FOR SHARE",
-        "SELECT WAIT_FOR_EXECUTED_GTID_SET('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1')",
-        "SELECT SOURCE_POS_WAIT('binlog.000001', 123)",
-        "SELECT MASTER_POS_WAIT('binlog.000001', 123)",
-        "SELECT IS_FREE_LOCK('my_lock')",
-    ],
-)
-def test_mysql_blocks_load_file_for_share_and_wait_functions(monkeypatch, bad_query):
-    _set_full_mysql_env(monkeypatch)
-    with patch.object(mysql_adapter.MYSQL_ADAPTER, "connect") as mock_conn:
-        out = mysql_mcp.mysql_run_select_query(bad_query)
-        assert out.startswith("[ERROR]")
-        mock_conn.assert_not_called()
-
-
-def test_mysql_sql_guard_allows_semicolon_and_keywords_inside_string_literals():
-    q = "SELECT GROUP_CONCAT(name SEPARATOR ';') AS names FROM audit_logs WHERE action = 'UPDATE' AND msg = 'DROP';"
-    cleaned = mysql_sql_guard.MYSQL_SQL_GUARD.validate_select(q)
-    assert "SEPARATOR ';'" in cleaned
-    assert "action = 'UPDATE'" in cleaned
 
 
 def test_mysql_connect_sets_max_execution_time_and_ssl_options(monkeypatch, tmp_path):

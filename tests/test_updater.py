@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -118,6 +117,15 @@ def test_dev_mode_disables_all_update_paths(monkeypatch: pytest.MonkeyPatch) -> 
     assert "git pull" in cli_res.output
 
 
+def _mock_updater_http(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        updater.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(transport=httpx.MockTransport(handler)),
+    )
+
+
 def test_up_to_date_commit_skips_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _setup_fake_portable(tmp_path, monkeypatch, commit=_NEW_SHA)
     requested_urls: list[str] = []
@@ -129,31 +137,33 @@ def test_up_to_date_commit_skips_download(tmp_path: Path, monkeypatch: pytest.Mo
             return httpx.Response(200, json={"sha": _NEW_SHA, "commit": {"message": "same commit"}})
         raise AssertionError(f"Unexpected download URL: {url}")
 
-    real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        updater.httpx,
-        "AsyncClient",
-        lambda **kwargs: real_async_client(transport=httpx.MockTransport(handler)),
-    )
-
+    _mock_updater_http(monkeypatch, handler)
     mgr = UpdateManager()
     assert asyncio.run(mgr.download_and_stage()) is None
     assert len(requested_urls) == 1
 
 
-def test_commit_update_stages_app_items_and_skips_pip_when_deps_unchanged(
+@pytest.mark.parametrize(
+    ("new_deps", "expected_install_deps"),
+    [
+        (b"httpx==0.28.1\n", False),
+        (b"httpx==0.28.1\nrich==14.0.0\n", True),
+    ],
+)
+def test_commit_update_stages_app_items_and_checks_deps_diff(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    new_deps: bytes,
+    expected_install_deps: bool,
 ) -> None:
-    same_deps = b"httpx==0.28.1\n"
-    _setup_fake_portable(tmp_path, monkeypatch, commit=_OLD_SHA, deps_content=same_deps)
+    _setup_fake_portable(tmp_path, monkeypatch, commit=_OLD_SHA, deps_content=b"httpx==0.28.1\n")
 
     prefix = f"pocket-agent-{_NEW_SHA}"
     repo_zip = _make_zip_bytes(
         {
             f"{prefix}/src/pocket_agent/__init__.py": b"__version__ = '0.2.0'\n",
             f"{prefix}/mcp_servers/demo.py": b"# mcp\n",
-            f"{prefix}/requirements.txt": same_deps,
+            f"{prefix}/requirements.txt": new_deps,
             f"{prefix}/pyproject.toml": b'[project]\nname = "pocket-agent"\nversion = "0.2.0"\n',
             f"{prefix}/tests/test_dummy.py": b"# dev-only test\n",
             f"{prefix}/.github/workflows/ci.yml": b"name: CI\n",
@@ -168,12 +178,7 @@ def test_commit_update_stages_app_items_and_skips_pip_when_deps_unchanged(
             return httpx.Response(200, content=repo_zip)
         raise AssertionError(f"Unexpected URL: {url}")
 
-    real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        updater.httpx,
-        "AsyncClient",
-        lambda **kwargs: real_async_client(transport=httpx.MockTransport(handler)),
-    )
+    _mock_updater_http(monkeypatch, handler)
 
     mgr = UpdateManager()
     staged = asyncio.run(mgr.download_and_stage())
@@ -181,7 +186,7 @@ def test_commit_update_stages_app_items_and_skips_pip_when_deps_unchanged(
     assert staged.commit == _NEW_SHA
     assert staged.short_sha == "a1b2c3d"
     assert staged.message == "feat: auto update"
-    assert staged.install_deps is False
+    assert staged.install_deps is expected_install_deps
 
     staged_app = staged.payload_dir / "app"
     assert (staged_app / "PORTABLE").read_text(encoding="utf-8") == "portable-marker"
@@ -195,39 +200,50 @@ def test_commit_update_stages_app_items_and_skips_pip_when_deps_unchanged(
     assert (staged.payload_dir / "pocket.bat").read_bytes().isascii()
 
 
-def test_commit_update_marks_install_deps_when_requirements_change(
+def test_assemble_payload_copy_failure_aborts_without_version_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _setup_fake_portable(tmp_path, monkeypatch, commit=_OLD_SHA, deps_content=b"httpx==0.28.1\n")
-
+    """驗證檔案複製拋出 PermissionError 時，_assemble_payload_sync 中止更新且不寫入 VERSION_FILE。"""
+    _setup_fake_portable(tmp_path, monkeypatch, commit=_OLD_SHA)
     prefix = f"pocket-agent-{_NEW_SHA}"
-    repo_zip = _make_zip_bytes(
-        {
-            f"{prefix}/src/pocket_agent/__init__.py": b"",
-            f"{prefix}/requirements.txt": b"httpx==0.28.1\nrich==14.0.0\n",
-        }
+    zip_path = tmp_path / "update.zip"
+    zip_path.write_bytes(
+        _make_zip_bytes(
+            {
+                f"{prefix}/src/pocket_agent/good.py": b"ok = True\n",
+                f"{prefix}/src/pocket_agent/locked.py": b"locked = True\n",
+            }
+        )
     )
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        if url.endswith("/commits/main"):
-            return httpx.Response(200, json={"sha": _NEW_SHA, "commit": {"message": "chore: bump rich"}})
-        if url == f"https://codeload.github.com/example/pocket-agent/zip/{_NEW_SHA}":
-            return httpx.Response(200, content=repo_zip)
-        raise AssertionError(f"Unexpected URL: {url}")
+    real_copy2 = updater.shutil.copy2
 
-    real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        updater.httpx,
-        "AsyncClient",
-        lambda **kwargs: real_async_client(transport=httpx.MockTransport(handler)),
+    def fake_copy2(src, dst):
+        if Path(src).name == "locked.py":
+            raise PermissionError("Access is denied (File in use)")
+        return real_copy2(src, dst)
+
+    monkeypatch.setattr(updater.shutil, "copy2", fake_copy2)
+
+    staging_dir = tmp_path / "staging"
+    remote = updater.CommitUpdateInfo(
+        sha=_NEW_SHA,
+        short_sha="a1b2c3d",
+        message="feat: test",
+        zip_url=f"https://codeload.github.com/example/pocket-agent/zip/{_NEW_SHA}",
     )
+    with pytest.raises(RuntimeError, match="檔案更新未完整套用，為避免版本混合損壞已中止更新"):
+        UpdateManager()._assemble_payload_sync(
+            zip_path,
+            staging_dir,
+            updater.get_current_build_info(),
+            remote,
+            "example/pocket-agent",
+            "main",
+        )
 
-    mgr = UpdateManager()
-    staged = asyncio.run(mgr.download_and_stage())
-    assert staged is not None
-    assert staged.install_deps is True
+    assert not (staging_dir / "payload" / "app" / updater.VERSION_FILE).exists()
 
 
 def test_zip_slip_traversal_rejected(tmp_path: Path) -> None:
@@ -301,17 +317,6 @@ def test_manual_update_command_and_apply_script_unicode_env(
     assert passed_env["PA_INSTALL_DEPS"] == "1"
     assert passed_env["PA_VERSION"] == "a1b2c3d"
     assert passed_env["PA_RESTART"] == "1"
-
-
-def test_portable_launcher_template_in_sync_and_ascii() -> None:
-    script_path = Path(__file__).resolve().parent.parent / "build_scripts" / "build_portable.py"
-    spec = importlib.util.spec_from_file_location("build_portable_under_test", script_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    assert updater.PORTABLE_LAUNCHER_BAT.isascii()
-    assert mod.POCKET_BAT == updater.PORTABLE_LAUNCHER_BAT
 
 
 def test_in_place_update_handoff_stays_in_current_console(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,6 +4,8 @@ import sqlite3
 import warnings
 from pathlib import Path
 
+import pytest
+
 from pocket_agent.tools.fs import iter_workspace_files
 from pocket_agent.tools.repo_map import RepoMapGenerator, extract_file_skeleton
 
@@ -63,8 +65,9 @@ def test_repo_map_generator_caching_and_budget(tmp_path):
     assert len(tight_res) < len(res1)
 
 
-def test_repo_map_prune_stale_entries(tmp_path):
-    db_file = tmp_path / "test_prune.db"
+@pytest.mark.parametrize("explicit_prune", [True, False])
+def test_repo_map_prunes_stale_entries(tmp_path, explicit_prune: bool):
+    db_file = tmp_path / f"test_prune_{explicit_prune}.db"
     generator = RepoMapGenerator(db_path=db_file)
 
     live_file = tmp_path / "live.py"
@@ -75,29 +78,11 @@ def test_repo_map_prune_stale_entries(tmp_path):
     generator.build_repo_map([tmp_path], budget_tokens=500)
     dead_file.unlink()
 
-    removed = generator.prune_stale_entries(vacuum=True)
-    assert removed == 1
+    if explicit_prune:
+        assert generator.prune_stale_entries(vacuum=True) == 1
+    else:
+        generator.build_repo_map([tmp_path], budget_tokens=500)
 
-    with sqlite3.connect(db_file) as conn:
-        paths = [r[0] for r in conn.execute("SELECT path FROM file_ast_cache").fetchall()]
-    assert str(live_file.resolve()) in paths
-    assert str(dead_file.resolve()) not in paths
-
-
-def test_repo_map_build_auto_prunes_stale_entries(tmp_path):
-    db_file = tmp_path / "test_auto_prune.db"
-    generator = RepoMapGenerator(db_path=db_file)
-
-    live_file = tmp_path / "live.py"
-    live_file.write_text("def keep_me(): pass\n", encoding="utf-8")
-    dead_file = tmp_path / "dead.py"
-    dead_file.write_text("def remove_me(): pass\n", encoding="utf-8")
-
-    generator.build_repo_map([tmp_path], budget_tokens=500)
-    dead_file.unlink()
-
-    # 重新建置時應自動清除已不存在路徑的快取
-    generator.build_repo_map([tmp_path], budget_tokens=500)
     with sqlite3.connect(db_file) as conn:
         paths = [r[0] for r in conn.execute("SELECT path FROM file_ast_cache").fetchall()]
     assert str(live_file.resolve()) in paths
@@ -127,47 +112,6 @@ def test_repo_map_lazy_db_init_and_external_root_relative_path(tmp_path, monkeyp
     assert (fake_user / "db" / "repo_map_cache.db").is_file()
     assert "subpkg" in res and "worker.py" in res
     assert "def run_worker() -> None: ..." in res
-
-
-def test_rag_indexed_search_skips_sensitive_clamps_top_k_and_i18n(tmp_path, monkeypatch):
-    """驗證 indexed_search 過濾敏感 .env* 檔案、夾限 top_k、支援多語系並包裹 <external_content>。"""
-    from pocket_agent.system.constants import MAX_RAG_TOP_K
-    from pocket_agent.system.i18n import set_locale
-    from pocket_agent.tools import rag
-    from pocket_agent.tools.search_index import WorkspaceSearchIndex
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(rag, "default_search_index", WorkspaceSearchIndex(db_path=tmp_path / "db" / "rag_test.db"))
-
-    (tmp_path / "auth_service.py").write_text(
-        "def verify_jwt_token(token: str) -> bool:\n    return True\n",
-        encoding="utf-8",
-    )
-    (tmp_path / ".env.json").write_text(
-        '{"verify_jwt_token": "super_secret_leaked_key"}\n',
-        encoding="utf-8",
-    )
-
-    assert rag._resolve_top_k(None) == 5
-    assert rag._resolve_top_k(-3) == 5
-    assert rag._resolve_top_k("bad") == 5
-    assert rag._resolve_top_k(999) == MAX_RAG_TOP_K
-
-    set_locale("zh_TW")
-    res_zh = rag.call_indexed_search({"query": "verify_jwt_token", "top_k": 50}, workspace_dirs=[str(tmp_path)])
-    assert res_zh.startswith("<external_content>")
-    assert "【RAG 檢索結果】" in res_zh
-    assert "auth_service.py" in res_zh
-    assert "super_secret_leaked_key" not in res_zh
-    assert ".env.json" not in res_zh
-
-    set_locale("en_US")
-    res_en = rag.call_indexed_search({"query": "verify_jwt_token"}, workspace_dirs=[str(tmp_path)])
-    assert "【RAG Search Results】" in res_en
-    assert "File: auth_service.py" in res_en
-
-    res_none_en = rag.call_indexed_search({"query": "nonexistent_symbol_xyz"}, workspace_dirs=[str(tmp_path)])
-    assert "No relevant code found" in res_none_en
 
 
 def test_extract_file_skeleton_and_repo_map_suppress_syntax_warning(tmp_path: Path) -> None:

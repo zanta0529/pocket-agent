@@ -1,10 +1,14 @@
 import asyncio
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from rich.console import Console
 
+from pocket_agent.core.agent import Agent
 from pocket_agent.frontend.cli.commands import CommandHandler, switch_model
+from pocket_agent.frontend.cli.render import CliRenderer
 from pocket_agent.frontend.cli.state import CliState
 
 
@@ -457,3 +461,79 @@ def test_logout_command_marks_logged_out_state():
     mock_logout.assert_called_once()
     assert res.action == "quit"
     assert state.logged_out is True
+
+
+def test_model_command_provider_only_opens_model_picker(monkeypatch) -> None:
+    """/model <provider> 應開啟第二段模型光棒選單而非誤將 provider 當成模型名稱。"""
+
+    async def _scenario() -> None:
+        mock_mcp = Mock()
+        mock_mcp.openai_tools.return_value = []
+
+        agent = Agent(client=Mock(), mcp=mock_mcp, model="m", provider="openai")
+        state = CliState("openai", "m")
+        output = StringIO()
+        renderer = CliRenderer(Console(file=output, force_terminal=False, no_color=True, width=120))
+        reader = Mock()
+        reader.choose = AsyncMock(return_value="openai/gpt-5")
+        handler = CommandHandler(agent, state, reader, renderer, [])
+
+        fetched: list[str] = []
+
+        def _fake_fetch(prov: str) -> list[str]:
+            fetched.append(prov)
+            return ["openai/gpt-5", "anthropic/claude-sonnet-4"]
+
+        switched: list[tuple[str, str]] = []
+
+        async def _fake_switch(_agent, _state, prov: str, model: str, _renderer) -> None:
+            switched.append((prov, model))
+
+        monkeypatch.setattr("pocket_agent.system.auth.fetch_available_models", _fake_fetch)
+        monkeypatch.setattr("pocket_agent.frontend.cli.commands.system.switch_model", _fake_switch)
+
+        await handler.dispatch("/model openrouter")
+        assert fetched == ["openrouter"]
+        assert reader.choose.call_args[0][1] == ["openai/gpt-5", "anthropic/claude-sonnet-4"]
+        assert switched == [("openrouter", "openai/gpt-5")]
+
+    asyncio.run(_scenario())
+
+
+def test_attachment_batch_and_snapshot(tmp_path):
+    first, second = tmp_path / "中文 a.txt", tmp_path / "b.txt"
+    first.write_text("a")
+    second.write_text("b")
+    state = CliState("openai", "model")
+    state.add_files([str(first), str(first)])
+    assert state.pending_files == [str(first.resolve())]
+    snapshot = state.snapshot()
+    state.add_files([str(second)])
+    state.consume(snapshot)
+    assert state.pending_files == [str(second.resolve())]
+
+
+def test_invalid_batch_is_atomic(tmp_path):
+    path = tmp_path / "a.txt"
+    path.write_text("a")
+    state = CliState("openai", "model")
+    with pytest.raises(OSError):
+        state.add_files([str(path), str(tmp_path / "missing")])
+    assert state.pending_files == []
+    added = state.add_files([str(tmp_path)])
+    assert added == [str(tmp_path.resolve())]
+
+
+def test_deleted_attachment_and_invalid_number_are_retained(tmp_path):
+    path = tmp_path / "a.txt"
+    path.write_text("a")
+    state = CliState("openai", "model")
+    state.add_files([str(path)])
+    path.unlink()
+    with pytest.raises(OSError):
+        state.snapshot()
+    with pytest.raises(ValueError):
+        state.remove(0)
+    assert len(state.pending_files) == 1
+    state.remove(1)
+    assert not state.pending_files

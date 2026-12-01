@@ -45,6 +45,7 @@ def test_portable_launcher_matches_updater_and_respects_no_pause():
     import build_scripts.build_portable as bp
     from pocket_agent.system import updater
 
+    assert updater.PORTABLE_LAUNCHER_BAT.isascii()
     assert bp.POCKET_BAT == updater.PORTABLE_LAUNCHER_BAT
     assert "PA_NO_PAUSE" in bp.POCKET_BAT
 

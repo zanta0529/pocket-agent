@@ -15,6 +15,7 @@ from prompt_toolkit.key_binding.key_processor import KeyPressEvent
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.output import DummyOutput
 
+from pocket_agent.core.agent import Agent
 from pocket_agent.frontend.cli.input import SlashCommandCompleter, file_argument, key_bindings, references
 from pocket_agent.frontend.cli.state import CliState
 
@@ -49,21 +50,20 @@ def isolated_slash_completer() -> Iterator[SlashCommandCompleter]:
         yield SlashCommandCompleter(CliState("ollama", "model"))
 
 
-def test_slash_command_completion_returns_all_candidates(isolated_slash_completer: SlashCommandCompleter) -> None:
-    from pocket_agent.frontend.cli.input import BUILTINS
-
-    completions = list(isolated_slash_completer.get_completions(Document("/"), CompleteEvent()))
-    assert len(completions) > 20
-    assert [completion.text for completion in completions] == list(BUILTINS)
-    assert all(completion.style != "class:completion-menu.more" for completion in completions)
-
-
-@pytest.mark.parametrize("prefix", ["/code-", "/cs"])
-def test_code_search_completion(isolated_slash_completer: SlashCommandCompleter, prefix: str) -> None:
+@pytest.mark.parametrize(
+    ("prefix", "expected_pairs"),
+    [
+        ("/code-", [("code-search", "code-search (cs)")]),
+        ("/cs", [("code-search", "code-search (cs)")]),
+        ("/mcp", [("mcp", "mcp (tools)")]),
+        ("/tools", [("mcp", "mcp (tools)")]),
+    ],
+)
+def test_slash_command_alias_completions(
+    isolated_slash_completer: SlashCommandCompleter, prefix: str, expected_pairs: list[tuple[str, str]]
+) -> None:
     completions = list(isolated_slash_completer.get_completions(Document(prefix), CompleteEvent()))
-    assert [(completion.text, completion.display_text) for completion in completions] == [
-        ("code-search", "code-search (cs)")
-    ]
+    assert [(c.text, c.display_text) for c in completions] == expected_pairs
 
 
 @pytest.mark.parametrize("prefix", ["/", "/model", "/no-such-command", "/m"])
@@ -72,8 +72,10 @@ def test_slash_command_completion_refilters_without_pages(
 ) -> None:
     from pocket_agent.frontend.cli.input import BUILTINS
 
-    # 先建立完整候選，再切換篩選條件，不應遺留分頁狀態。
-    list(isolated_slash_completer.get_completions(Document("/"), CompleteEvent()))
+    all_completions = list(isolated_slash_completer.get_completions(Document("/"), CompleteEvent()))
+    assert len(all_completions) > 20
+    assert all(c.style != "class:completion-menu.more" for c in all_completions)
+
     completions = list(isolated_slash_completer.get_completions(Document(prefix), CompleteEvent()))
     assert [completion.text for completion in completions] == [name for name in BUILTINS if name.startswith(prefix[1:])]
 
@@ -198,37 +200,6 @@ def test_keyboard_input(keys, expected):
     assert asyncio.run(scenario()) == expected
 
 
-# @pytest.mark.xfail(
-#     strict=False,
-#     reason=(
-#         "在 CI 無 TTY 環境下，prompt_toolkit 可能在 key binding 攔截前就將 \\x03 "
-#         "轉為 KeyboardInterrupt，導致 asyncio.run() 中斷整個進程。"
-#         "本機有 TTY 時行為正確（Ctrl+C 清空 buffer 而非退出），為平台差異非程式碼錯誤。"
-#     ),
-# )
-# def test_ctrl_c_clears_buffer_and_continues():
-#     """Ctrl+C 在 buffer 有文字時應清空 buffer，使用者可繼續輸入並送出。"""
-
-#     async def scenario():
-#         with create_pipe_input() as pipe:
-#             session = PromptSession(
-#                 input=pipe,
-#                 output=DummyOutput(),
-#                 multiline=True,
-#                 key_bindings=key_bindings(lambda: False),
-#             )
-#             pipe.send_text("discard\x03kept\r")
-#             return await asyncio.wait_for(session.prompt_async(), timeout=3)
-
-#     try:
-#         result = asyncio.run(scenario())
-#     except KeyboardInterrupt:
-#         # CI 無 TTY 環境：prompt_toolkit Application 在 binding 前攔截 \x03
-#         # 並以 KeyboardInterrupt 傳出；此為平台差異，直接 skip 而非 fail
-#         pytest.skip("prompt_toolkit 在無 TTY 環境將 \\x03 轉為 KeyboardInterrupt（平台差異）")
-#     assert result == "kept"
-
-
 @pytest.mark.parametrize(("keys", "exception"), [("\x03", KeyboardInterrupt), ("\x04", EOFError)])
 def test_empty_input_interrupts(keys, exception):
     async def scenario():
@@ -266,22 +237,6 @@ def test_selection_restores_chat_prompt_options():
     asyncio.run(scenario())
 
 
-def test_slash_command_alias_display_names():
-    completer = SlashCommandCompleter(CliState("openai", "model"))
-    with (
-        patch("pocket_agent.system.commands.list_commands", return_value=[]),
-        patch("pocket_agent.extensions.skills.list_skills", return_value=[]),
-        patch("pocket_agent.core.subagents.list_subagents", return_value=[]),
-    ):
-        completions = {c.text: c.display_text for c in completer.get_completions(Document("/mcp"), CompleteEvent())}
-        assert completions.get("mcp") == "mcp (tools)"
-
-        tools_completions = {
-            c.text: c.display_text for c in completer.get_completions(Document("/tools"), CompleteEvent())
-        }
-        assert tools_completions.get("mcp") == "mcp (tools)"
-
-
 def test_shift_tab_toggles_accept_edits():
     state = CliState("openai", "model")
     sub = SimpleNamespace(accept_edits=False)
@@ -303,3 +258,105 @@ def test_shift_tab_toggles_accept_edits():
     assert state.accept_edits is False
     assert agent.accept_edits is False
     assert sub.accept_edits is False
+
+
+def test_slash_command_arg_completions_jobs_and_other_commands(monkeypatch) -> None:
+    """/jobs 兩階段空白補全、其他斜線指令參數補全，以及 Enter 未高亮直接送出行為。"""
+    from unittest.mock import MagicMock
+
+    async def _scenario() -> None:
+        mock_mcp = MagicMock()
+        mock_mcp.openai_tools.return_value = []
+        mock_mcp.get_grouped_tools.return_value = {"sqlite": [{"name": "query"}], "github": [{"name": "get_issue"}]}
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _chat_mock(self_sub, task: str) -> tuple[str, str, str]:
+            if task.startswith("slow"):
+                started.set()
+                await release.wait()
+            return "", f"done: {task}", "0s"
+
+        ro_def = {"name": "researcher", "description": "ro", "allowed_tools": ["read_file"], "system_prompt": "SP"}
+        rw_def = {"name": "coder", "description": "rw", "allowed_tools": ["write_to_file"], "system_prompt": "SP"}
+        monkeypatch.setattr(
+            "pocket_agent.core.subagents.get_subagent",
+            lambda n: {"researcher": ro_def, "coder": rw_def}.get(n),
+        )
+        monkeypatch.setattr("pocket_agent.core.subagents.list_subagents", lambda: [ro_def, rw_def])
+        monkeypatch.setattr(Agent, "chat", _chat_mock)
+
+        agent = Agent(client=MagicMock(), mcp=mock_mcp, model="m", provider="openai")
+        state = CliState("openai", "m")
+        state.pending_files = ["/tmp/report.pdf", "/tmp/notes.md"]
+        completer = SlashCommandCompleter(state, agent=agent)
+        ev = CompleteEvent()
+
+        def _complete(text: str):
+            return list(completer.get_completions(Document(text, len(text)), ev))
+
+        stage1 = [c.text for c in _complete("/jobs ")]
+        assert stage1 == ["show", "collect", "all", "clear", "cancel", "list"]
+        assert [c.text for c in _complete("/jobs sh")] == ["show"]
+        assert _complete("/jobs xyz") == []
+
+        j1 = agent.start_background_subagent("researcher", "研究文字生圖")
+        j2 = agent.start_background_subagent("researcher", "研究零知識證明")
+        await agent.wait_background_job(j1.job_id, timeout=1.0)
+        await agent.wait_background_job(j2.job_id, timeout=1.0)
+        j3 = agent.start_background_subagent("researcher", "slow monitor")
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+
+        show_items = _complete("/jobs show ")
+        assert [c.text for c in show_items] == [j1.job_id, j2.job_id, j3.job_id]
+        assert "研究文字生圖" in str(show_items[0].display_meta)
+        assert [c.text for c in _complete("/jobs collect ")] == [j1.job_id, j2.job_id, "all"]
+        assert [c.text for c in _complete("/jobs cancel ")] == [j3.job_id]
+
+        assert [c.text for c in _complete("/reasoning ")] == ["auto", "high", "medium", "low", "none"]
+        assert [c.text for c in _complete("/effort h")] == ["high"]
+        assert [c.text for c in _complete("/session ")] == ["list", "load", "save", "delete", "prune"]
+        assert [c.text for c in _complete("/bg ")] == ["researcher"]
+        assert [c.text for c in _complete("/subagent ")] == ["researcher", "coder"]
+        assert [c.text for c in _complete("/attachments ")] == ["clear", "remove"]
+        assert [c.text for c in _complete("/attachments remove ")] == ["1", "2"]
+        assert [c.text for c in _complete("/rm-file ")] == ["1", "2"]
+        assert [c.text for c in _complete("/mcp ")] == ["sqlite", "github"]
+        assert [c.text for c in _complete("/tools ")] == ["sqlite", "github"]
+        assert _complete("/model ") == []
+
+        from pocket_agent.frontend.cli.arg_completers import _DEFAULT_REGISTRY, ArgCompleterStrategy
+
+        assert isinstance(_DEFAULT_REGISTRY.get("jobs"), ArgCompleterStrategy)
+        assert _DEFAULT_REGISTRY.get("reasoning") is _DEFAULT_REGISTRY.get("effort")
+        assert _DEFAULT_REGISTRY.get("mcp") is _DEFAULT_REGISTRY.get("tools")
+
+        kb = key_bindings(lambda: False, state=state, agent=agent, completer=completer)
+        enter_handler = next(b.handler for b in kb.get_bindings_for_keys(("c-m",)))
+
+        first_comp = _complete("/jobs ")[0]
+        buf_unselected = SimpleNamespace(
+            document=Document("/jobs ", 6),
+            complete_state=SimpleNamespace(current_completion=None, completions=[first_comp]),
+            apply_completion=MagicMock(),
+            validate_and_handle=MagicMock(),
+        )
+        enter_handler(SimpleNamespace(current_buffer=buf_unselected))
+        buf_unselected.apply_completion.assert_not_called()
+        buf_unselected.validate_and_handle.assert_called_once()
+
+        buf_selected = SimpleNamespace(
+            document=Document("/jobs ", 6),
+            complete_state=SimpleNamespace(current_completion=first_comp, completions=[first_comp]),
+            apply_completion=MagicMock(),
+            validate_and_handle=MagicMock(),
+        )
+        enter_handler(SimpleNamespace(current_buffer=buf_selected))
+        buf_selected.apply_completion.assert_called_once_with(first_comp)
+        buf_selected.validate_and_handle.assert_not_called()
+
+        release.set()
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_scenario())

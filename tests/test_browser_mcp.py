@@ -350,11 +350,21 @@ def test_redaction_and_audit_log_on_get_text_and_fill(monkeypatch, tmp_path):
     assert "sk-1234567890" not in fill_out
     assert "********" in fill_out
 
+    class _AttrFailLocator(_FakeLocator):
+        async def get_attribute(self, name: str) -> str | None:
+            raise RuntimeError("DOM detached")
+
+    page.locators['[data-mcp-ref="3"]'] = _AttrFailLocator(page, '[data-mcp-ref="3"]')
+    fail_closed_out = asyncio.run(browser_mcp.browser_fill(3, "SecretFailClosedValue99"))
+    assert "SecretFailClosedValue99" not in fail_closed_out
+    assert "********" in fail_closed_out
+
     log_file = tmp_path / "agent.log"
     assert log_file.is_file()
     log_text = log_file.read_text(encoding="utf-8")
     assert "[AUDIT] [MCP:browser]" in log_text
     assert "sk-1234567890" not in log_text
+    assert "SecretFailClosedValue99" not in log_text
 
 
 # ==========================================
@@ -411,17 +421,12 @@ def test_lifecycle_tab_reuse_close_resilience_and_concurrent_lock(monkeypatch):
     assert browser_mcp.browser_session._browser is None
     assert browser_mcp.browser_session._pw is None
 
-
-def test_server_lifespan_closes_active_session(monkeypatch):
-    fake_pw = _FakePlaywright()
-    monkeypatch.setattr(browser_session_mod, "load_async_playwright", lambda: lambda: fake_pw)
-
     async def _exercise():
         async with browser_session_mod.server_lifespan(browser_mcp.mcp):
             await browser_mcp.browser_session.ensure_page()
 
     asyncio.run(_exercise())
-    assert fake_pw.stop_calls == 1
+    assert fake_pw.stop_calls == 2
     assert browser_mcp.browser_session._browser is None
 
 

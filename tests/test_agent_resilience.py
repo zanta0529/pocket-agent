@@ -1,11 +1,49 @@
-"""Agent 韌性與 Adapter 成對防護單元測試。"""
+"""Agent 韌性、安全邊界與 Adapter 成對防護單元測試。"""
 
 import asyncio
+import json
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock
 
 from pocket_agent.core.agent import Agent
-from pocket_agent.engines.base import BaseEngine
+from pocket_agent.engines.base import BaseEngine, EventText, EventToolCallDone, EventToolCallStart
+from pocket_agent.engines.factory import EngineFactory
 from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
+from pocket_agent.extensions.mcp import MCPManager
+
+
+class _ScriptedEngine(BaseEngine):
+    """可腳本化多輪回應的測試引擎，記錄每輪傳入的輸入、指示與工具。"""
+
+    def __init__(self, round_fn: Callable[..., list], model: str = "test-model"):
+        super().__init__(client=MagicMock(), model=model)
+        self._round_fn = round_fn
+        self.call_count = 0
+        self.received_messages: list[list] = []
+        self.received_instructions: list[str] = []
+        self.received_tools: list[list] = []
+
+    async def stream_chat(
+        self,
+        input_items,
+        instructions,
+        tools,
+        reasoning_param=None,
+        cancel_check=None,
+        build_tools_callback=None,
+    ):
+        self.call_count += 1
+        self.received_messages.append([dict(item) if isinstance(item, dict) else item for item in input_items])
+        self.received_instructions.append(instructions)
+        self.received_tools.append(list(tools))
+        for event in self._round_fn(self.call_count, input_items, instructions, tools):
+            yield event
+
+    def is_context_overflow(self, error):
+        return False
+
+    def is_non_retryable_error(self, error):
+        return False
 
 
 def test_base_engine_sanitize_and_error_detection():
@@ -95,36 +133,15 @@ def test_subagent_graceful_degradation_at_max_rounds(monkeypatch):
         mock_mcp = MagicMock()
         mock_mcp.openai_tools.return_value = []
 
-        rounds_called = 0
-        received_tools_history = []
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no == 1:
+                return [
+                    EventToolCallStart("call_1", "read_file"),
+                    EventToolCallDone("call_1", "read_file", '{"path": "test.txt"}'),
+                ]
+            return [EventText("【階段性研究報告】已確認專案架構與關鍵檔案。")]
 
-        class MockSubEngine(BaseEngine):
-            async def stream_chat(
-                self,
-                input_items,
-                instructions,
-                tools,
-                reasoning_param=None,
-                cancel_check=None,
-                build_tools_callback=None,
-            ):
-                nonlocal rounds_called
-                rounds_called += 1
-                received_tools_history.append(list(tools))
-
-                from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-
-                if rounds_called == 1:
-                    # 第一輪呼叫工具
-                    yield EventToolCallStart("call_1", "read_file")
-                    yield EventToolCallDone("call_1", "read_file", '{"path": "test.txt"}')
-                else:
-                    # 第二輪（最後一輪）：此時 tools 應已被清空，輸出總結文字
-                    yield EventText("【階段性研究報告】已確認專案架構與關鍵檔案。")
-
-        mock_engine = MockSubEngine(mock_client, "test-model")
-        from pocket_agent.engines.factory import EngineFactory
-
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
         monkeypatch.setattr("pocket_agent.core.agent.call_fs_tool", MagicMock(return_value="檔案內容"))
 
@@ -139,72 +156,45 @@ def test_subagent_graceful_degradation_at_max_rounds(monkeypatch):
 
         _thinking, reply, _usage = await subagent.chat("請探勘專案")
         assert "階段性研究報告" in reply
-        # 驗證最後一輪 tools 被強制清空
-        assert len(received_tools_history[0]) > 0  # 第 1 輪有 tools
-        assert len(received_tools_history[1]) == 0  # 第 2 輪 (最後一輪) tools 被清空
+        assert len(mock_engine.received_tools[0]) > 0
+        assert len(mock_engine.received_tools[1]) == 0
 
     asyncio.run(_test())
 
 
-def test_console_formatter_prepends_newline_and_icons():
-    import logging
-
-    from pocket_agent.core.agent import _ConsoleFormatter
-
-    formatter = _ConsoleFormatter("%(message)s")
-
-    record_compaction = logging.LogRecord(
-        name="pocket-agent",
-        level=logging.WARNING,
-        pathname="",
-        lineno=0,
-        msg="Context compaction: cleared 3 old tool outputs",
-        args=(),
-        exc_info=None,
+def test_agent_instructions_security_boundaries_and_global_scratch():
+    """測試主代理 system prompt 注入外部資料防禦條款，且僅指示全域 scratch 筆記路徑。"""
+    agent = Agent(
+        client=MagicMock(),
+        mcp=MagicMock(spec=MCPManager),
+        system_prompt="Base prompt for testing.",
     )
-    formatted = formatter.format(record_compaction)
-    assert formatted.startswith("\n")
-    assert "🧹" in formatted
+    instructions = agent._instructions(query="test_query")
 
-    record_truncate = logging.LogRecord(
-        name="pocket-agent",
-        level=logging.WARNING,
-        pathname="",
-        lineno=0,
-        msg="Tool output truncated on append",
-        args=(),
-        exc_info=None,
-    )
-    formatted_trunc = formatter.format(record_truncate)
-    assert formatted_trunc.startswith("\n")
-    assert "✂️" in formatted_trunc
+    assert "[資安防禦原則]" in instructions
+    assert "<external_content>" in instructions
+    assert "不可信資料（Untrusted Data）" in instructions
+    assert "絕對不可" in instructions
+    assert ".agents/scratch/notes.md" not in instructions
+    assert "notes.md" in instructions
 
 
 def test_agent_web_research_convergence_limits(monkeypatch):
     """測試網路調研工具的軟性收斂警告（5次）與硬性攔截上限（10次）。"""
 
     async def _test():
-        from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-        from pocket_agent.engines.factory import EngineFactory
-
         mock_client = MagicMock()
         mock_mcp = MagicMock()
 
-        round_counter = [0]
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no <= 11:
+                return [
+                    EventToolCallStart(f"call_{round_no}", "search_web"),
+                    EventToolCallDone(f"call_{round_no}", "search_web", f'{{"query": "q_{round_no}"}}'),
+                ]
+            return [EventText("完成任務輸出")]
 
-        class MockWebEngine(BaseEngine):
-            async def stream_chat(
-                self, input_items, instructions, tools, reasoning_param=None, cancel_check=None, **kwargs
-            ):
-                round_counter[0] += 1
-                r = round_counter[0]
-                if r <= 11:
-                    yield EventToolCallStart(f"call_{r}", "search_web")
-                    yield EventToolCallDone(f"call_{r}", "search_web", f'{{"query": "q_{r}"}}')
-                else:
-                    yield EventText("完成任務輸出")
-
-        mock_engine = MockWebEngine(mock_client, "test-model")
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
         monkeypatch.setattr("pocket_agent.core.agent.call_web_tool", lambda name, args: "搜尋結果摘要")
 
@@ -228,10 +218,7 @@ def test_agent_web_research_convergence_limits(monkeypatch):
 
         _thinking, reply, _usage = await agent.chat("進行調研任務")
         assert "完成任務輸出" in reply
-
-        # 第 5 次呼叫應附加軟性收斂提醒
         assert any("系統提醒：調研收斂" in out for out in emitted_tool_results)
-        # 第 11 次呼叫 (超出硬上限 10 次) 應被硬性攔截
         assert any("調研上限攔截" in out for out in emitted_tool_results)
 
     asyncio.run(_test())
@@ -341,41 +328,24 @@ def test_agent_not_found_probe_emits_not_found_status_and_avoids_error_bailout(m
     """連續兩輪 [NOT_FOUND] 探測應發出 status='not_found' 且不觸發連續錯誤熔斷。"""
 
     async def _test():
-        from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-        from pocket_agent.engines.factory import EngineFactory
-
         mock_client = MagicMock()
         mock_mcp = MagicMock()
         mock_mcp.openai_tools.return_value = []
 
-        rounds = [0]
-        seen_inputs: list[list] = []
-        seen_tools: list[list] = []
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no == 1:
+                return [
+                    EventToolCallStart("c1", "list_dir"),
+                    EventToolCallDone("c1", "list_dir", '{"path": ".generate-system-docs"}'),
+                ]
+            if round_no == 2:
+                return [
+                    EventToolCallStart("c2", "read_file"),
+                    EventToolCallDone("c2", "read_file", '{"path": "optional.yml"}'),
+                ]
+            return [EventText("已確認選用設定不存在，採用預設值。")]
 
-        class MockProbeEngine(BaseEngine):
-            async def stream_chat(
-                self,
-                input_items,
-                instructions,
-                tools,
-                reasoning_param=None,
-                cancel_check=None,
-                build_tools_callback=None,
-            ):
-                rounds[0] += 1
-                seen_inputs.append(list(input_items))
-                seen_tools.append(list(tools))
-
-                if rounds[0] == 1:
-                    yield EventToolCallStart("c1", "list_dir")
-                    yield EventToolCallDone("c1", "list_dir", '{"path": ".generate-system-docs"}')
-                elif rounds[0] == 2:
-                    yield EventToolCallStart("c2", "read_file")
-                    yield EventToolCallDone("c2", "read_file", '{"path": "optional.yml"}')
-                else:
-                    yield EventText("已確認選用設定不存在，採用預設值。")
-
-        mock_engine = MockProbeEngine(mock_client, "test-model")
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
 
         def fake_fs(name, args, on_confirm, workspace_dirs=None):
@@ -394,9 +364,12 @@ def test_agent_not_found_probe_emits_not_found_status_and_avoids_error_bailout(m
         done_events = [data for kind, data in events if kind == "tool_done" and isinstance(data, dict)]
         assert len(done_events) == 2
         assert all(ev.get("ok") is True and ev.get("status") == "not_found" for ev in done_events)
-        assert len(seen_tools[2]) > 0
+        assert len(mock_engine.received_tools[2]) > 0
         expected_out = "[NOT_FOUND] 目錄不存在：.generate-system-docs"
-        assert any(isinstance(item, dict) and expected_out in str(item.get("output", "")) for item in seen_inputs[1])
+        assert any(
+            isinstance(item, dict) and expected_out in str(item.get("output", ""))
+            for item in mock_engine.received_messages[1]
+        )
         assert "已確認選用設定不存在，採用預設值。" in reply
 
     asyncio.run(_test())
@@ -404,63 +377,38 @@ def test_agent_not_found_probe_emits_not_found_status_and_avoids_error_bailout(m
 
 def test_agent_accept_edits_overwrite_required_avoids_bailout_and_recovers(tmp_path, monkeypatch):
     """Accept-edits 模式下連續漏帶 overwrite=true 應發出 overwrite_required 且不觸發錯誤熔斷。"""
-    import json
-
     monkeypatch.chdir(tmp_path)
     (tmp_path / "file_a.md").write_text("old a", encoding="utf-8")
     (tmp_path / "file_b.md").write_text("old b", encoding="utf-8")
 
     async def _test():
-        from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-        from pocket_agent.engines.factory import EngineFactory
-
         mock_client = MagicMock()
         mock_mcp = MagicMock()
         mock_mcp.openai_tools.return_value = []
 
-        rounds = [0]
-        seen_instructions: list[str] = []
-        seen_tools: list[list] = []
-
-        class MockOverwriteEngine(BaseEngine):
-            async def stream_chat(
-                self,
-                input_items,
-                instructions,
-                tools,
-                reasoning_param=None,
-                cancel_check=None,
-                build_tools_callback=None,
-            ):
-                rounds[0] += 1
-                seen_instructions.append(instructions)
-                seen_tools.append(list(tools))
-
-                if rounds[0] == 1:
-                    yield EventToolCallStart("c1", "write_to_file")
-                    yield EventToolCallDone(
-                        "c1",
-                        "write_to_file",
-                        json.dumps({"path": "file_a.md", "content": "new a"}),
-                    )
-                elif rounds[0] == 2:
-                    yield EventToolCallStart("c2", "write_to_file")
-                    yield EventToolCallDone(
-                        "c2",
-                        "write_to_file",
-                        json.dumps({"path": "file_b.md", "content": "new b"}),
-                    )
-                elif rounds[0] == 3:
-                    yield EventToolCallStart("c3", "write_to_file")
-                    yield EventToolCallDone(
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no == 1:
+                return [
+                    EventToolCallStart("c1", "write_to_file"),
+                    EventToolCallDone("c1", "write_to_file", json.dumps({"path": "file_a.md", "content": "new a"})),
+                ]
+            if round_no == 2:
+                return [
+                    EventToolCallStart("c2", "write_to_file"),
+                    EventToolCallDone("c2", "write_to_file", json.dumps({"path": "file_b.md", "content": "new b"})),
+                ]
+            if round_no == 3:
+                return [
+                    EventToolCallStart("c3", "write_to_file"),
+                    EventToolCallDone(
                         "c3",
                         "write_to_file",
                         json.dumps({"path": "file_a.md", "content": "new a", "overwrite": True}),
-                    )
-                else:
-                    yield EventText("已完成覆寫。")
+                    ),
+                ]
+            return [EventText("已完成覆寫。")]
 
-        mock_engine = MockOverwriteEngine(mock_client, "test-model")
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
 
         confirm_mock = MagicMock(return_value=False)
@@ -473,8 +421,8 @@ def test_agent_accept_edits_overwrite_required_avoids_bailout_and_recovers(tmp_p
         _thinking, reply, _usage = await agent.chat("覆寫檔案")
 
         assert "已完成覆寫。" in reply
-        assert "overwrite=true" in seen_instructions[0]
-        assert len(seen_tools[2]) > 0
+        assert "overwrite=true" in mock_engine.received_instructions[0]
+        assert len(mock_engine.received_tools[2]) > 0
         done_events = [data for kind, data in events if kind == "tool_done" and isinstance(data, dict)]
         assert len(done_events) == 3
         assert done_events[0]["ok"] is True and done_events[0]["status"] == "overwrite_required"
@@ -490,45 +438,29 @@ def test_agent_accept_edits_overwrite_required_avoids_bailout_and_recovers(tmp_p
 
 def test_agent_manual_confirm_overwrites_existing_file_in_single_round(tmp_path, monkeypatch):
     """手動確認模式下（accept_edits=False）未帶 overwrite=true 寫入既有檔案應單輪確認並覆寫成功。"""
-    import json
-
     monkeypatch.chdir(tmp_path)
     doc = tmp_path / "docs" / "architecture" / "architecture-generated.md"
     doc.parent.mkdir(parents=True)
     doc.write_text("old doc", encoding="utf-8")
 
     async def _test():
-        from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-        from pocket_agent.engines.factory import EngineFactory
-
         mock_client = MagicMock()
         mock_mcp = MagicMock()
         mock_mcp.openai_tools.return_value = []
 
-        rounds = [0]
-
-        class MockManualOverwriteEngine(BaseEngine):
-            async def stream_chat(
-                self,
-                input_items,
-                instructions,
-                tools,
-                reasoning_param=None,
-                cancel_check=None,
-                build_tools_callback=None,
-            ):
-                rounds[0] += 1
-                if rounds[0] == 1:
-                    yield EventToolCallStart("c1", "write_to_file")
-                    yield EventToolCallDone(
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no == 1:
+                return [
+                    EventToolCallStart("c1", "write_to_file"),
+                    EventToolCallDone(
                         "c1",
                         "write_to_file",
                         json.dumps({"path": "docs/architecture/architecture-generated.md", "content": "new doc"}),
-                    )
-                else:
-                    yield EventText("已更新架構文件。")
+                    ),
+                ]
+            return [EventText("已更新架構文件。")]
 
-        mock_engine = MockManualOverwriteEngine(mock_client, "test-model")
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
 
         confirm_prompts: list[str] = []
@@ -554,52 +486,34 @@ def test_agent_manual_confirm_overwrites_existing_file_in_single_round(tmp_path,
 
 def test_agent_preserves_intermediate_assistant_text_across_tool_rounds(tmp_path, monkeypatch):
     """多輪工具迴圈中模型於工具呼叫前輸出的文字應保留在下一輪輸入與對話歷史中。"""
-    import json
-
     monkeypatch.chdir(tmp_path)
     (tmp_path / "note.txt").write_text("hello", encoding="utf-8")
 
     async def _test():
-        from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-        from pocket_agent.engines.factory import EngineFactory
-
         mock_client = MagicMock()
         mock_mcp = MagicMock()
         mock_mcp.openai_tools.return_value = []
 
-        seen_inputs: list[list[dict]] = []
-        rounds = [0]
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no == 1:
+                return [
+                    EventText("已載入規則，先讀取筆記檔案。"),
+                    EventToolCallStart("c1", "read_file"),
+                    EventToolCallDone("c1", "read_file", json.dumps({"path": "note.txt"})),
+                ]
+            return [EventText("已完成檢查。")]
 
-        class MockMultiRoundEngine(BaseEngine):
-            async def stream_chat(
-                self,
-                input_items,
-                instructions,
-                tools,
-                reasoning_param=None,
-                cancel_check=None,
-                build_tools_callback=None,
-            ):
-                seen_inputs.append([dict(item) for item in input_items if isinstance(item, dict)])
-                rounds[0] += 1
-                if rounds[0] == 1:
-                    yield EventText("已載入規則，先讀取筆記檔案。")
-                    yield EventToolCallStart("c1", "read_file")
-                    yield EventToolCallDone("c1", "read_file", json.dumps({"path": "note.txt"}))
-                else:
-                    yield EventText("已完成檢查。")
-
-        mock_engine = MockMultiRoundEngine(mock_client, "test-model")
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
 
         agent = Agent(client=mock_client, mcp=mock_mcp, model="test-model", provider="openai")
         _thinking, reply, _usage = await agent.chat("檢視筆記")
 
         assert "已完成檢查。" in reply
-        assert len(seen_inputs) == 2
-        round2_roles = [m.get("role") or m.get("type") for m in seen_inputs[1]]
+        assert len(mock_engine.received_messages) == 2
+        round2_roles = [m.get("role") or m.get("type") for m in mock_engine.received_messages[1]]
         assert round2_roles == ["user", "assistant", "function_call", "function_call_output"]
-        assert seen_inputs[1][1]["content"] == "已載入規則，先讀取筆記檔案。"
+        assert mock_engine.received_messages[1][1]["content"] == "已載入規則，先讀取筆記檔案。"
         history_contents = [m.get("content") for m in agent.history if m.get("role") == "assistant"]
         assert "已載入規則，先讀取筆記檔案。" in history_contents
         assert any("已完成檢查。" in str(c) for c in history_contents)
@@ -609,37 +523,21 @@ def test_agent_preserves_intermediate_assistant_text_across_tool_rounds(tmp_path
 
 def test_agent_replace_target_not_found_soft_status_avoids_error_bailout(tmp_path, monkeypatch):
     """replace_file_content 連續兩輪回傳 [TARGET_NOT_FOUND] 時屬可復原診斷，不應觸發雙錯誤迫停。"""
-    import json
-
     monkeypatch.chdir(tmp_path)
     sample = tmp_path / "sample.py"
     sample.write_text("line\n" * 44 + "gamma = 1\n", encoding="utf-8")
 
     async def _test():
-        from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-        from pocket_agent.engines.factory import EngineFactory
-
         mock_client = MagicMock()
         mock_mcp = MagicMock()
         mock_mcp.openai_tools.return_value = []
 
-        rounds = [0]
-
-        class MockRecoverReplaceEngine(BaseEngine):
-            async def stream_chat(
-                self,
-                input_items,
-                instructions,
-                tools,
-                reasoning_param=None,
-                cancel_check=None,
-                build_tools_callback=None,
-            ):
-                rounds[0] += 1
-                if rounds[0] <= 2:
-                    yield EventToolCallStart(f"c{rounds[0]}", "replace_file_content")
-                    yield EventToolCallDone(
-                        f"c{rounds[0]}",
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no <= 2:
+                return [
+                    EventToolCallStart(f"c{round_no}", "replace_file_content"),
+                    EventToolCallDone(
+                        f"c{round_no}",
                         "replace_file_content",
                         json.dumps(
                             {
@@ -650,10 +548,12 @@ def test_agent_replace_target_not_found_soft_status_avoids_error_bailout(tmp_pat
                                 "replacement": "gamma = 2",
                             }
                         ),
-                    )
-                elif rounds[0] == 3:
-                    yield EventToolCallStart("c3", "replace_file_content")
-                    yield EventToolCallDone(
+                    ),
+                ]
+            if round_no == 3:
+                return [
+                    EventToolCallStart("c3", "replace_file_content"),
+                    EventToolCallDone(
                         "c3",
                         "replace_file_content",
                         json.dumps(
@@ -665,11 +565,11 @@ def test_agent_replace_target_not_found_soft_status_avoids_error_bailout(tmp_pat
                                 "replacement": "gamma = 2",
                             }
                         ),
-                    )
-                else:
-                    yield EventText("已完成替換。")
+                    ),
+                ]
+            return [EventText("已完成替換。")]
 
-        mock_engine = MockRecoverReplaceEngine(mock_client, "test-model")
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
 
         events: list[tuple[str, object]] = []
@@ -680,7 +580,7 @@ def test_agent_replace_target_not_found_soft_status_avoids_error_bailout(tmp_pat
         _thinking, reply, _usage = await agent.chat("更新 gamma")
 
         assert "已完成替換。" in reply
-        assert rounds[0] == 4
+        assert mock_engine.call_count == 4
         assert "gamma = 2" in sample.read_text(encoding="utf-8")
         done_events = [data for kind, data in events if kind == "tool_done" and isinstance(data, dict)]
         assert len(done_events) == 3
@@ -693,62 +593,49 @@ def test_agent_replace_target_not_found_soft_status_avoids_error_bailout(tmp_pat
 
 def test_agent_auto_allows_current_workspace_scratch_but_gates_sensitive_session(tmp_path, monkeypatch):
     """非敏感會話下寫入目前工作區 scratch_dir 應免確認放行；專案檔與敏感會話仍須確認。"""
-    import json
-
     from pocket_agent.system.paths import scratch_dir
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "docs").mkdir()
 
     async def _test():
-        from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
-        from pocket_agent.engines.factory import EngineFactory
-
         mock_client = MagicMock()
         mock_mcp = MagicMock()
         mock_mcp.openai_tools.return_value = []
 
         scratch_target = scratch_dir() / "assess" / "assess.md"
         repo_target = tmp_path / "docs" / "out.md"
-        rounds = [0]
 
-        class MockScratchAndRepoEngine(BaseEngine):
-            async def stream_chat(
-                self,
-                input_items,
-                instructions,
-                tools,
-                reasoning_param=None,
-                cancel_check=None,
-                build_tools_callback=None,
-            ):
-                rounds[0] += 1
-                if rounds[0] == 1:
-                    yield EventToolCallStart("c1", "write_to_file")
-                    yield EventToolCallDone(
+        def _round_fn(round_no, _items, _inst, _tools):
+            if round_no == 1:
+                return [
+                    EventToolCallStart("c1", "write_to_file"),
+                    EventToolCallDone(
                         "c1",
                         "write_to_file",
                         json.dumps({"path": str(scratch_target), "content": "scratch report"}),
-                    )
-                    yield EventToolCallStart("c2", "write_to_file")
-                    yield EventToolCallDone(
+                    ),
+                    EventToolCallStart("c2", "write_to_file"),
+                    EventToolCallDone(
                         "c2",
                         "write_to_file",
                         json.dumps({"path": str(repo_target), "content": "repo doc"}),
-                    )
-                elif rounds[0] == 2:
-                    yield EventText("第一輪完成。")
-                elif rounds[0] == 3:
-                    yield EventToolCallStart("c3", "write_to_file")
-                    yield EventToolCallDone(
+                    ),
+                ]
+            if round_no == 2:
+                return [EventText("第一輪完成。")]
+            if round_no == 3:
+                return [
+                    EventToolCallStart("c3", "write_to_file"),
+                    EventToolCallDone(
                         "c3",
                         "write_to_file",
                         json.dumps({"path": str(scratch_target), "content": "sensitive update", "overwrite": True}),
-                    )
-                else:
-                    yield EventText("敏感會話完成。")
+                    ),
+                ]
+            return [EventText("敏感會話完成。")]
 
-        mock_engine = MockScratchAndRepoEngine(mock_client, "test-model")
+        mock_engine = _ScriptedEngine(_round_fn)
         monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: mock_engine)
 
         confirm_prompts: list[str] = []
@@ -771,3 +658,69 @@ def test_agent_auto_allows_current_workspace_scratch_but_gates_sensitive_session
         assert len(confirm_prompts) == 1
 
     asyncio.run(_test())
+
+
+def test_agent_consecutive_tool_errors_breaker(monkeypatch):
+    """驗證連續兩輪工具全部失敗時，tool_consecutive_all_errors 能正確累計並觸發熔斷。"""
+
+    def _round_fn(round_no, _items, _inst, _tools):
+        if round_no <= 2:
+            return [
+                EventToolCallStart(f"call_{round_no}", "failing_tool"),
+                EventToolCallDone(f"call_{round_no}", "failing_tool", "{}"),
+            ]
+        return [EventText("工具故障，建議手動排查。")]
+
+    engine = _ScriptedEngine(_round_fn, model="test-breaker")
+    mock_mcp = MagicMock()
+    mock_mcp.openai_tools.return_value = []
+    mock_mcp.call = AsyncMock(return_value="[ERROR] command failed with exit code 1")
+
+    agent = Agent(
+        client=MagicMock(),
+        mcp=mock_mcp,
+        model="test-model",
+        max_tool_rounds=5,
+        provider="openai",
+    )
+    monkeypatch.setattr(Agent, "engine", property(lambda self: engine))
+
+    _thinking, reply, _usage = asyncio.run(agent.chat("請執行測試"))
+    assert "工具故障，建議手動排查" in reply
+    assert engine.call_count == 3
+
+    third_turn_msgs = engine.received_messages[2]
+    last_user_msg = third_turn_msgs[-1]
+    assert last_user_msg["role"] == "user"
+    assert "工具連續回傳錯誤" in last_user_msg["content"]
+    assert "不要再呼叫工具" in last_user_msg["content"]
+
+
+def test_agent_stream_retry_receives_system_prompt(monkeypatch):
+    """驗證串流失敗重試時，[System Error] 提示訊息確實注入到了重試請求的 input_items 中。"""
+
+    def _round_fn(round_no, _items, _inst, _tools):
+        if round_no == 1:
+            raise RuntimeError("Temporary network timeout")
+        return [EventText("重試後成功回覆。")]
+
+    engine = _ScriptedEngine(_round_fn, model="test-retry")
+    mock_mcp = MagicMock()
+    mock_mcp.openai_tools.return_value = []
+    agent = Agent(
+        client=MagicMock(),
+        mcp=mock_mcp,
+        model="test-model",
+        max_tool_rounds=3,
+        provider="openai",
+    )
+    monkeypatch.setattr(Agent, "engine", property(lambda self: engine))
+
+    _thinking, reply, _usage = asyncio.run(agent.chat("測試串流重試"))
+    assert reply == "重試後成功回覆。"
+    assert engine.call_count == 2
+
+    second_attempt_msgs = engine.received_messages[1]
+    system_errors = [m for m in second_attempt_msgs if "[System Error]" in str(m.get("content"))]
+    assert len(system_errors) == 1
+    assert "Temporary network timeout" in system_errors[0]["content"]

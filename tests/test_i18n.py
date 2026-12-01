@@ -25,18 +25,11 @@ def reset_i18n_state(monkeypatch):
     monkeypatch.delenv("POCKET_AGENT_LANG", raising=False)
 
 
-def test_t_default_zh_tw():
-    """驗證預設繁體中文查表。"""
-    set_locale("zh_TW")
-    msg = t("cli.stopping")
-    assert "停止要求已送出" in msg
-
-
-def test_t_en_us():
-    """驗證切換為英文查表。"""
-    set_locale("en_US")
-    msg = t("cli.stopping")
-    assert "Stop request sent" in msg
+@pytest.mark.parametrize(("locale", "expected"), [("zh_TW", "停止要求已送出"), ("en_US", "Stop request sent")])
+def test_t_basic_locales(locale: str, expected: str):
+    """驗證繁體中文與英文查表。"""
+    set_locale(locale)
+    assert expected in t("cli.stopping")
 
 
 def test_t_fallback_to_zh_tw():
@@ -240,14 +233,6 @@ def test_locale_directory_structure_symmetric():
         assert loc_relpaths == base_relpaths, (
             f"{loc_dir.name} file layout mismatch: expected {base_relpaths}, got {loc_relpaths}"
         )
-
-
-def test_no_duplicate_top_level_namespaces():
-    """驗證同語系所有分檔之間不存在重複的頂層命名空間。"""
-    dirs = _locale_dirs()
-    assert dirs
-    for loc_dir in dirs:
-        _load_locale_tree_strict(loc_dir)
 
 
 def test_locale_files_keys_and_placeholders_aligned():

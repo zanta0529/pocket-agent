@@ -139,6 +139,9 @@ def test_query_eventlog_validation(monkeypatch):
         r"C:\ProgramData\app\.env",
         r"C:\ProgramData\certs\server.pfx",
         r"C:\Users\Administrator\ntuser.dat",
+        "C:\\Windows\\win\u2018ini",
+        "C:\\Windows\\win\u201dini",
+        "C:\\Windows\\win\u00abini",
     ],
 )
 def test_win_read_config_blocks_sensitive_paths(monkeypatch, blocked_path):
@@ -262,7 +265,6 @@ def test_run_rdp_clip_command_preserves_and_restores_user_clipboard():
     with (
         patch("mcp_servers.win_rdp.session.ensure_rdp_session", return_value=(999, "10.20.30.40")),
         patch("mcp_servers.win_rdp.session.send_vk_combo"),
-        patch("mcp_servers.win_rdp.session.send_unicode_text"),
         patch("mcp_servers.win_rdp.win32_api.get_clipboard_text", side_effect=fake_get),
         patch("mcp_servers.win_rdp.win32_api.set_clipboard_text", side_effect=fake_set),
     ):

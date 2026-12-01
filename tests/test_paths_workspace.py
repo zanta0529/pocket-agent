@@ -1,11 +1,12 @@
 import os
-import time
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from pocket_agent.system.housekeeping import Housekeeper
+from pocket_agent.system import config as config_mod
 from pocket_agent.system.paths import (
     DEFAULT_SCRATCH_SESSION_ID,
     delete_session_scratch,
@@ -17,6 +18,8 @@ from pocket_agent.system.paths import (
     session_scope,
     validate_session_id,
 )
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_centralized_log_and_session_scratch_dirs(tmp_path):
@@ -72,38 +75,47 @@ def test_delete_session_scratch_and_protects_default(tmp_path):
         assert delete_session_scratch("sess-del-1") == 0
 
 
-def test_housekeeper_clean_all_workspaces(tmp_path):
-    with patch("pocket_agent.system.housekeeping.user_dir", return_value=tmp_path):
-        ws_root = tmp_path / "workspaces"
-        ws1_scratch = ws_root / "ws1" / "scratch" / "outputs"
-        ws1_scratch.mkdir(parents=True)
-        ws2_scratch = ws_root / "ws2" / "scratch" / "outputs"
-        ws2_scratch.mkdir(parents=True)
+def test_pytest_collect_only_does_not_touch_home_config(tmp_path: Path) -> None:
+    """僅執行測試收集時（含頂層讀取 config 的 auth.py），不得建立或寫入真實家目錄設定。"""
+    fake_home = tmp_path / "clean_home"
+    fake_home.mkdir()
 
-        now = time.time()
-        ten_days_ago = now - (10 * 86400)
+    env = os.environ.copy()
+    env.pop("POCKET_AGENT_USER_DIR", None)
+    env["HOME"] = str(fake_home)
+    env["USERPROFILE"] = str(fake_home)
+    if fake_home.drive:
+        env["HOMEDRIVE"] = fake_home.drive
+        env["HOMEPATH"] = str(fake_home)[len(fake_home.drive) :]
 
-        # ws1 包含 10 天前的過期落盤日誌
-        expired_log = ws1_scratch / "old_out.log"
-        expired_log.write_text("old", encoding="utf-8")
-        os.utime(expired_log, (ten_days_ago, ten_days_ago))
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "tests/test_auth.py"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert not (fake_home / ".pocket-agent").exists()
 
-        # ws2 包含當前的新日誌
-        fresh_log = ws2_scratch / "fresh_out.log"
-        fresh_log.write_text("fresh", encoding="utf-8")
-        os.utime(fresh_log, (now, now))
 
-        # 模擬從第三個工作區 (current_ws) 執行 Housekeeper 進行全域掃描
-        current_scratch = ws_root / "current_ws" / "scratch"
-        current_scratch.mkdir(parents=True)
-        hk = Housekeeper(
-            target_log_dir=ws_root / "current_ws" / "logs",
-            target_scratch_dir=current_scratch,
-            cwd=Path("/fake/current"),
-        )
+def test_config_singleton_isolated_per_test_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """單一測試寫入全域 config 單例時，僅寫入該測試暫存目錄而不觸及真實家目錄。"""
+    monkeypatch.delenv("POCKET_AGENT_LOG_LEVEL", raising=False)
+    real_pocket_dir = Path.home() / ".pocket-agent"
+    cfg_path = config_mod.config.json_provider.path
+    enc_path = config_mod.config.encrypted_provider.path
 
-        cleaned, freed = hk.clean_all_workspaces(ttl_days=7)
-        assert cleaned == 1
-        assert freed > 0
-        assert not expired_log.exists()
-        assert fresh_log.exists()
+    assert not cfg_path.is_relative_to(real_pocket_dir)
+    assert not enc_path.is_relative_to(real_pocket_dir)
+
+    config_mod.config.set("system.log_level", "DEBUG")
+    assert config_mod.config.get("system.log_level") == "DEBUG"
+    assert cfg_path.is_file()
+
+
+def test_config_singleton_state_does_not_leak_across_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """前一測試對全域 config 單例的寫入不得外洩至後續測試。"""
+    monkeypatch.delenv("POCKET_AGENT_LOG_LEVEL", raising=False)
+    assert config_mod.config.get("system.log_level") == "WARNING"

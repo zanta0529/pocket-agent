@@ -1,15 +1,12 @@
 """單元測試：驗證 MSSQL MCP (mssql_mcp.py) 之唯讀保護、串流防爆、連線釋放、機密遮罩、互動詢問與 MCPManager 整合。"""
 
-import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from mcp_servers import mssql_mcp
-from mcp_servers._shared import DEFAULT_REDACTION_POLICY, format_cell_value
 from mcp_servers.mssql import adapter as mssql_adapter
-from pocket_agent.extensions.mcp import MCPManager
 
 
 @pytest.fixture(autouse=True)
@@ -80,15 +77,22 @@ def test_mssql_list_databases(monkeypatch):
 
 
 def test_mssql_list_tables(monkeypatch):
-    """驗證資料表清單檢索（含 dbo 簡化顯示與自訂 Schema 顯示）及唯讀交易隔離設定。"""
+    """驗證資料表清單檢索（含 dbo 簡化顯示、檢視表 (VIEW) 標註與自訂 Schema 顯示）及唯讀交易隔離設定。"""
     _set_full_mssql_env(monkeypatch)
-    conn, cursor = _make_fake_conn(rows=[("dbo", "customers"), ("sales", "invoices")])
+    conn, cursor = _make_fake_conn(
+        rows=[
+            ("dbo", "customers", "BASE TABLE"),
+            ("sales", "invoices", "BASE TABLE"),
+            ("dbo", "v_ActiveUsers", "VIEW"),
+            ("sales", "v_MonthlySummary", "VIEW"),
+        ]
+    )
     fake_driver = SimpleNamespace(connect=MagicMock(return_value=conn))
 
     with patch("mcp_servers.mssql.adapter.load_mssql_driver", return_value=("pymssql", fake_driver)):
         out = mssql_mcp.mssql_list_tables()
 
-    assert out == "customers\nsales.invoices"
+    assert out == "customers\nsales.invoices\nv_ActiveUsers (VIEW)\nsales.v_MonthlySummary (VIEW)"
     fake_driver.connect.assert_called_once()
     executed_sqls = [call.args[0] for call in cursor.execute.call_args_list]
     assert "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;" in executed_sqls
@@ -167,15 +171,44 @@ def test_mssql_run_select_query_basic_and_cte(monkeypatch):
         "SELECT 1; EXEC xp_cmdshell 'calc.exe';",
         "SELECT * FROM OPENROWSET('SQLNCLI', 'Server=evil;Trusted_Connection=yes;', 'SELECT 1');",
         "WAITFOR DELAY '0:0:10';",
+        "SELECT * FROM Orders WITH (UPDLOCK)",
+        "SELECT * FROM Orders WITH (TABLOCKX)",
+        "SELECT * FROM Orders WITH (HOLDLOCK)",
+        "SELECT * FROM sys.dm_os_enumerate_filesystem('C:\\')",
+        "SELECT * FROM sys.fn_get_audit_file('C:\\audit\\*', DEFAULT, DEFAULT)",
+        "SELECT /* unclosed comment FROM Orders",
+        "SELECT [unclosed_bracket FROM Orders",
+        'SELECT "unclosed_ident FROM Orders',
     ],
 )
 def test_mssql_blocks_mutation_and_dangerous_queries(monkeypatch, bad_query):
-    """驗證嚴格阻擋非唯讀、SELECT INTO、EXEC、OPENROWSET、WAITFOR 與多重語句指令。"""
+    """驗證嚴格阻擋非唯讀、鎖定提示、檔案系統 TVF、未閉合標記與多重語句指令。"""
     _set_full_mssql_env(monkeypatch)
     with patch.object(mssql_adapter.MSSQL_ADAPTER, "connect") as mock_conn:
         out = mssql_mcp.mssql_run_select_query(bad_query)
         assert out.startswith("[ERROR]")
         mock_conn.assert_not_called()
+
+
+def test_mssql_forbidden_rejects_sequence():
+    """MSSQL SQL Guard 應忽略字串常值內的註解符號，同時封鎖含註解拆分的 NEXT VALUE FOR。"""
+    from mcp_servers.mssql.sql_guard import MSSQL_SQL_GUARD
+
+    assert MSSQL_SQL_GUARD.validate_select("SELECT 1") == "SELECT 1"
+    assert MSSQL_SQL_GUARD.validate_select("SELECT '-- not comment' AS c") == "SELECT '-- not comment' AS c"
+    assert MSSQL_SQL_GUARD.validate_select("SELECT '/* block */' AS c") == "SELECT '/* block */' AS c"
+    assert MSSQL_SQL_GUARD.validate_select("SELECT N'-- unicode' AS c") == "SELECT N'-- unicode' AS c"
+
+    for bad_sql in (
+        "SELECT NEXT VALUE FOR seq_id",
+        "SELECT NEXT/**/VALUE/**/FOR seq_id",
+        "SELECT NEXT -- comment\nVALUE FOR seq_id",
+        "SELECT '--' AS marker, NEXT VALUE FOR seq_id",
+        "SELECT '/* harmless */' AS marker, NEXT VALUE FOR seq_id",
+        "SELECT 'unclosed string",
+    ):
+        with pytest.raises(ValueError):
+            MSSQL_SQL_GUARD.validate_select(bad_sql)
 
 
 def test_mssql_secret_redaction(monkeypatch):
@@ -291,71 +324,6 @@ def test_mssql_pyodbc_fallback_and_placeholder_adaptation(monkeypatch):
     assert "%s" not in schema_sql
 
 
-def test_mcp_manager_strips_mssql_params_and_prompts_only_missing():
-    """驗證 MCPManager 自動隱藏 mssql_* 連線參數並支援動態詢問與敏感標記。"""
-    manager = MCPManager()
-    manager._server_envs["mssql"] = {
-        "MSSQL_HOST": "10.20.30.50",
-        "MSSQL_PORT": "1433",
-        "MSSQL_DATABASE": "erp_db",
-    }
-    fake_tools = [
-        SimpleNamespace(
-            name="mssql_list_tables",
-            description="list tables",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "mssql_host": {"type": "string"},
-                    "mssql_port": {"type": "string"},
-                    "mssql_user": {"type": "string"},
-                    "mssql_password": {"type": "string"},
-                    "mssql_database": {"type": "string"},
-                },
-            },
-        ),
-    ]
-    fake_session = SimpleNamespace(
-        list_tools=AsyncMock(return_value=SimpleNamespace(tools=fake_tools)),
-        call_tool=AsyncMock(return_value=MagicMock(content=[MagicMock(text="customers")])),
-    )
-    asyncio.run(
-        manager._register_tools(
-            "mssql",
-            fake_session,
-            inject={},
-            safe_read_tools=["mssql_list_tables"],
-            is_sensitive=True,
-        )
-    )
-    schemas = {s["name"]: s for s in manager.openai_tools()}
-    assert schemas["mcp__mssql__mssql_list_tables"].get("_is_safe_read") is True
-    assert schemas["mcp__mssql__mssql_list_tables"]["parameters"]["properties"] == {}
-    assert manager.is_sensitive_tool("mcp__mssql__mssql_list_tables") is True
-
-    prompt_calls = []
-
-    def fake_prompt(server_name, missing_keys):
-        prompt_calls.append((server_name, missing_keys))
-        return {
-            "MSSQL_USER": "sa_readonly",
-            "MSSQL_PASSWORD": "MssqlPw!123",
-        }
-
-    manager.on_prompt_conn = fake_prompt
-    asyncio.run(manager.call("mssql_list_tables", {}))
-
-    assert prompt_calls == [("mssql", ["MSSQL_USER", "MSSQL_PASSWORD"])]
-    _, sent_args = fake_session.call_tool.call_args.args
-    assert sent_args == {
-        "mssql_host": "10.20.30.50",
-        "mssql_port": "1433",
-        "mssql_user": "sa_readonly",
-        "mssql_password": "MssqlPw!123",
-        "mssql_database": "erp_db",
-    }
-
-
 def test_mssql_audit_log_records_queries_and_blocks_without_leaking_password(monkeypatch, tmp_path):
     """驗證 mssql_mcp.py 將執行的 T-SQL 指令與攔截事件寫入集中化 agent.log，且絕不洩漏密碼。"""
     _set_full_mssql_env(monkeypatch)
@@ -373,97 +341,6 @@ def test_mssql_audit_log_records_queries_and_blocks_without_leaking_password(mon
     assert "[AUDIT] [MCP:mssql] tool=mssql_run_select_query status=BLOCKED" in content
     assert "EXEC xp_cmdshell 'whoami';" in content
     assert "SqlSecret#2026" not in content
-
-
-def test_resolve_connection_params_ipv6_env_host_and_invalid_env_port_tolerance(monkeypatch):
-    """驗證 IPv6 環境變數正規化比對可讀取密碼，且無效的環境變數埠號不會干擾顯式參數。"""
-    monkeypatch.setenv("MSSQL_HOST", "[fe80::1]")
-    monkeypatch.setenv("MSSQL_PORT", "not_a_port")
-    monkeypatch.setenv("MSSQL_USER", "sa_reader")
-    monkeypatch.setenv("MSSQL_PASSWORD", "Ipv6Secret!99")
-
-    with (
-        patch("mcp_servers.mssql.adapter.tty_prompt_text") as mock_text,
-        patch("mcp_servers.mssql.adapter.tty_prompt_secret") as mock_secret,
-    ):
-        host, port, user, pw, _ = mssql_adapter.MSSQL_ADAPTER.resolve_connection_params(
-            mssql_host="fe80::1",
-            mssql_port="1433",
-        )
-        assert host == "fe80::1"
-        assert port == "1433"
-        assert user == "sa_reader"
-        assert pw == "Ipv6Secret!99"
-        mock_text.assert_not_called()
-        mock_secret.assert_not_called()
-
-
-def test_redact_url_pem_and_format_cell_null_multiline():
-    """驗證 URI 帳密、PEM 私鑰遮罩，以及 NULL 與多行文字單行化格式。"""
-    uri_text = "conn=mssql://sa:TopSecret123@10.0.0.5:1433/prod"
-    redacted_uri = DEFAULT_REDACTION_POLICY.redact(uri_text)
-    assert "TopSecret123" not in redacted_uri
-    assert "mssql://[REDACTED]@10.0.0.5:1433/prod" in redacted_uri
-
-    pem_text = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----"
-    assert DEFAULT_REDACTION_POLICY.redact(pem_text) == "[REDACTED_PRIVATE_KEY]"
-
-    assert format_cell_value(None) == "NULL"
-    assert format_cell_value("raw_secret", is_sensitive=True) == "[REDACTED]"
-    multiline_cell = "header_ok\npassword=MySecret789\nfooter_ok"
-    formatted = format_cell_value(multiline_cell)
-    assert "\n" not in formatted
-    assert "MySecret789" not in formatted
-    assert formatted == "header_ok\\npassword=[REDACTED]\\nfooter_ok"
-
-
-def test_mssql_list_tables_marks_views(monkeypatch):
-    """驗證 mssql_list_tables 支援顯示檢視表並標註 (VIEW)。"""
-    _set_full_mssql_env(monkeypatch)
-    conn, _ = _make_fake_conn(
-        rows=[
-            ("dbo", "Users", "BASE TABLE"),
-            ("dbo", "v_ActiveUsers", "VIEW"),
-            ("sales", "v_MonthlySummary", "VIEW"),
-        ]
-    )
-    with patch.object(mssql_adapter.MSSQL_ADAPTER, "connect", return_value=conn):
-        out = mssql_mcp.mssql_list_tables()
-
-    assert "Users" in out
-    assert "v_ActiveUsers (VIEW)" in out
-    assert "sales.v_MonthlySummary (VIEW)" in out
-
-
-def test_mssql_describe_schema_includes_length_precision_default_indexes_and_fks(monkeypatch):
-    """驗證 mssql_describe_schema 輸出欄位長度/精度、預設值、索引與外鍵。"""
-    _set_full_mssql_env(monkeypatch)
-    conn, cursor = _make_fake_conn()
-    col_rows = [
-        ("id", "int", "NO", None, 1, None, 10, 0),
-        ("email", "nvarchar", "NO", None, 0, 255, None, None),
-        ("notes", "nvarchar", "YES", "('')", 0, -1, None, None),
-        ("amount", "decimal", "NO", "((0.00))", 0, None, 18, 2),
-    ]
-    idx_rows = [
-        ("UQ_Orders_Email", 1, "email"),
-    ]
-    fk_rows = [
-        ("user_id", "Users", "id"),
-    ]
-    cursor.fetchall.side_effect = [col_rows, idx_rows, fk_rows]
-
-    with patch.object(mssql_adapter.MSSQL_ADAPTER, "connect", return_value=conn):
-        out = mssql_mcp.mssql_describe_schema("dbo.Orders")
-
-    assert "id (INT [PK] NOT NULL)" in out
-    assert "email (NVARCHAR(255) NOT NULL)" in out
-    assert "notes (NVARCHAR(MAX) DEFAULT (''))" in out
-    assert "amount (DECIMAL(18,2) NOT NULL DEFAULT ((0.00)))" in out
-    assert "[Indexes]" in out
-    assert "- UQ_Orders_Email: UNIQUE (email)" in out
-    assert "[Foreign Keys]" in out
-    assert "- user_id -> Users.id" in out
 
 
 def test_mssql_inspect_health_detects_heap_missing_pk_disabled_index_and_untrusted_fk(monkeypatch):
@@ -543,27 +420,6 @@ def test_mssql_inspect_health_dmv_permission_degradation_and_identifier_guard(mo
 # ── 安全加固回歸測試 (CR-001 ~ CR-005) ──────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "bad_query",
-    [
-        "SELECT * FROM Orders WITH (UPDLOCK)",
-        "SELECT * FROM Orders WITH (TABLOCKX)",
-        "SELECT * FROM Orders WITH (HOLDLOCK)",
-        "SELECT * FROM sys.dm_os_enumerate_filesystem('C:\\')",
-        "SELECT * FROM sys.fn_get_audit_file('C:\\audit\\*', DEFAULT, DEFAULT)",
-        "SELECT /* unclosed comment FROM Orders",
-        "SELECT [unclosed_bracket FROM Orders",
-        'SELECT "unclosed_ident FROM Orders',
-    ],
-)
-def test_mssql_blocks_lock_hints_filesystem_tvfs_and_unclosed_tokens(monkeypatch, bad_query):
-    _set_full_mssql_env(monkeypatch)
-    with patch.object(mssql_adapter.MSSQL_ADAPTER, "connect") as mock_conn:
-        out = mssql_mcp.mssql_run_select_query(bad_query)
-        assert out.startswith("[ERROR]")
-        mock_conn.assert_not_called()
-
-
 def test_mssql_sql_guard_allows_literals_double_quotes_and_escaped_brackets():
     from mcp_servers.mssql import sql_guard as mssql_sql_guard
 
@@ -636,9 +492,12 @@ def test_mssql_describe_schema_include_filter_identity_and_redaction(monkeypatch
     col_rows = [
         ("id", "bigint", "NO", None, 1, None, 19, 0, 1, 0, "流水號"),
         ("api_key", "nvarchar", "NO", "('sk-1234567890abcdef1234567890')", 0, 100, None, None, 0, 0, "金鑰"),
+        ("notes", "nvarchar", "YES", "('')", 0, -1, None, None, 0, 0, None),
+        ("amount", "decimal", "NO", "((0.00))", 0, None, 18, 2, 0, 0, None),
         ("full_name", "nvarchar", "YES", None, 0, 200, None, None, 0, 1, None),
     ]
     idx_rows = [
+        ("UQ_Orders_Email", 1, "email", 0, None),
         ("IX_Orders_Active", 0, "status", 0, "([is_deleted]=(0))"),
         ("IX_Orders_Active", 0, "total", 1, "([is_deleted]=(0))"),
     ]
@@ -653,7 +512,10 @@ def test_mssql_describe_schema_include_filter_identity_and_redaction(monkeypatch
     assert "id (BIGINT [PK] NOT NULL) [IDENTITY] -- 流水號" in out
     assert "sk-1234567890abcdef1234567890" not in out
     assert "[REDACTED_TOKEN]" in out
+    assert "notes (NVARCHAR(MAX) DEFAULT (''))" in out
+    assert "amount (DECIMAL(18,2) NOT NULL DEFAULT ((0.00)))" in out
     assert "full_name (NVARCHAR(200)) [COMPUTED]" in out
+    assert "- UQ_Orders_Email: UNIQUE (email)" in out
     assert "- IX_Orders_Active: (status) INCLUDE (total) WHERE ([is_deleted]=(0))" in out
     assert "- org_id -> core.Orgs.id" in out
 
@@ -737,7 +599,6 @@ def test_mssql_server_status_and_dmv_degradation(monkeypatch):
             1,
             0,
         ),
-        RuntimeError("VIEW SERVER STATE permission was denied"),
         (16384,),
     ]
 

@@ -1,7 +1,7 @@
 """Unit tests for mcp_servers._shared foundation package."""
 
 import builtins
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,8 +13,6 @@ from mcp_servers._shared import (
     DefaultRedactionPolicy,
     FunctionRegistrar,
     McpConstants,
-    ReadOnlyDatabaseAdapter,
-    SqlGuardStrategy,
     SystemTtyPrompter,
     bootstrap,
     clean_param,
@@ -305,6 +303,9 @@ def test_db_base_streaming_redaction_and_helpers():
     assert stream_query_results(empty_rows_cursor).total_rows == 0
 
     assert format_cell_value("secret", is_sensitive=True) == "[REDACTED]"
+    assert format_cell_value("header_ok\npassword=MySecret789\nfooter_ok") == (
+        "header_ok\\npassword=[REDACTED]\\nfooter_ok"
+    )
     assert format_bytes(1536) == "1.50 KB"
     assert format_bytes(None) == "0 B"
 
@@ -327,8 +328,34 @@ def test_db_base_streaming_redaction_and_helpers():
     assert "40" in report
 
 
-def test_db_abstract_base_classes_enforce_contract():
-    with pytest.raises(TypeError):
-        SqlGuardStrategy()  # type: ignore[abstract]
-    with pytest.raises(TypeError):
-        ReadOnlyDatabaseAdapter()  # type: ignore[abstract]
+@pytest.mark.parametrize(
+    ("adapter_module", "adapter_attr", "env_prefix", "default_port", "host_kw", "port_kw"),
+    [
+        ("mcp_servers.mssql.adapter", "MSSQL_ADAPTER", "MSSQL", "1433", "mssql_host", "mssql_port"),
+        ("mcp_servers.mysql.adapter", "MYSQL_ADAPTER", "MYSQL", "3306", "mysql_host", "mysql_port"),
+    ],
+)
+def test_db_resolve_connection_params_ipv6_env_host_and_invalid_port(
+    monkeypatch, adapter_module, adapter_attr, env_prefix, default_port, host_kw, port_kw
+):
+    """驗證 IPv6 環境變數正規化比對可讀取密碼，且無效的環境變數埠號不會干擾顯式參數。"""
+    import importlib
+
+    mod = importlib.import_module(adapter_module)
+    adapter = getattr(mod, adapter_attr)
+    monkeypatch.setenv(f"{env_prefix}_HOST", "[fe80::1]")
+    monkeypatch.setenv(f"{env_prefix}_PORT", "not_a_port")
+    monkeypatch.setenv(f"{env_prefix}_USER", "reader_user")
+    monkeypatch.setenv(f"{env_prefix}_PASSWORD", "Ipv6Secret!99")
+
+    with (
+        patch(f"{adapter_module}.tty_prompt_text") as mock_text,
+        patch(f"{adapter_module}.tty_prompt_secret") as mock_secret,
+    ):
+        host, port, user, pw, _ = adapter.resolve_connection_params(**{host_kw: "fe80::1", port_kw: default_port})
+        assert host == "fe80::1"
+        assert port == default_port
+        assert user == "reader_user"
+        assert pw == "Ipv6Secret!99"
+        mock_text.assert_not_called()
+        mock_secret.assert_not_called()

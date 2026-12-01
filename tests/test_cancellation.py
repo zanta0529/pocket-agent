@@ -1,22 +1,27 @@
-"""取消與訊號的整合測試：真實 SIGINT 與 thread/Task 生命週期。"""
+"""取消與訊號的整合測試：CancellationScope、FS 寫入與 Hooks 生命週期。"""
 
 import asyncio
-import sys
+import json
 import time
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
 from pocket_agent.core.cancellation import (
     CancellationScope,
     OperationCancelled,
+    check_cancelled,
     current_scope,
     run_sync,
 )
+from pocket_agent.extensions import hooks
+from pocket_agent.system.paths import user_dir
+from pocket_agent.tools.fs import call_fs_tool
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows 真實終端機測試")
-def test_real_sigint_interrupts_worker_on_windows() -> None:
-    """在真實終端機送 SIGINT，確認 run_sync worker 能被停止且 scope 能收尾。"""
+def test_scope_cancel_interrupts_run_sync_worker() -> None:
+    """scope.cancel() 應能停止 run_sync worker 並由 scope.drain() 乾淨收尾。"""
     scope = CancellationScope()
     token = current_scope.set(scope)
 
@@ -35,33 +40,10 @@ def test_real_sigint_interrupts_worker_on_windows() -> None:
             await task
         await scope.drain()
 
-    asyncio.run(_test())
-    current_scope.reset(token)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT 測試")
-def test_real_sigint_interrupts_worker_on_posix() -> None:
-    """在真實終端機送 SIGINT，確認 run_sync worker 能被停止且 scope 能收尾。"""
-    scope = CancellationScope()
-    token = current_scope.set(scope)
-
-    def long_work() -> str:
-        for _ in range(100):
-            if scope.cancelled.is_set():
-                raise OperationCancelled
-            time.sleep(0.05)
-        return "done"
-
-    async def _test() -> None:
-        task = asyncio.create_task(run_sync(long_work))
-        await asyncio.sleep(0.05)
-        scope.cancel()
-        with pytest.raises(OperationCancelled):
-            await task
-        await scope.drain()
-
-    asyncio.run(_test())
-    current_scope.reset(token)
+    try:
+        asyncio.run(_test())
+    finally:
+        current_scope.reset(token)
 
 
 def test_run_sync_cancelled_before_submit() -> None:
@@ -142,10 +124,122 @@ def test_cancelled_propagates_to_check_cancelled() -> None:
     scope = CancellationScope()
     token = current_scope.set(scope)
 
-    from pocket_agent.core.cancellation import check_cancelled
+    try:
+        scope.cancel()
+        with pytest.raises(OperationCancelled):
+            check_cancelled()
+    finally:
+        current_scope.reset(token)
 
-    scope.cancel()
-    with pytest.raises(OperationCancelled):
-        check_cancelled()
 
-    current_scope.reset(token)
+def test_fs_write_cancelled_before_run_sync_skips_confirm_and_write(tmp_path: Path) -> None:
+    """取消在 run_sync 前生效：不呼叫確認、不建立檔案。"""
+
+    async def _test() -> None:
+        scope = CancellationScope()
+        token = current_scope.set(scope)
+        target = tmp_path / "new.txt"
+        called = False
+
+        def fake_confirm(_msg: str) -> bool:
+            nonlocal called
+            called = True
+            return True
+
+        try:
+            scope.cancel()
+            with pytest.raises(OperationCancelled):
+                await run_sync(
+                    call_fs_tool,
+                    "write_to_file",
+                    {"path": str(target), "content": "hello"},
+                    fake_confirm,
+                    [str(tmp_path)],
+                )
+            assert not called
+            assert not target.exists()
+        finally:
+            current_scope.reset(token)
+
+    asyncio.run(_test())
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "initial_content", "extra_args", "expected_content"),
+    [
+        ("write_to_file", None, {"content": "new-data"}, None),
+        ("replace_file_content", "original", {"target": "original", "replacement": "updated"}, "original"),
+        ("append_to_file", "original", {"content": "+appended"}, "original"),
+    ],
+)
+def test_fs_mutation_cancelled_during_confirm_skips_backup_and_write(
+    tmp_path: Path,
+    tool_name: str,
+    initial_content: str | None,
+    extra_args: dict[str, str],
+    expected_content: str | None,
+) -> None:
+    """確認期間若 scope 已取消，應拒絕寫入／附加／替換且不建立備份。"""
+    target = tmp_path / "target.txt"
+    if initial_content is not None:
+        target.write_text(initial_content, encoding="utf-8")
+
+    scope = CancellationScope()
+    token = current_scope.set(scope)
+
+    def confirm_and_cancel(_msg: str) -> bool:
+        scope.cancel()
+        return True
+
+    try:
+        args = {"path": str(target), **extra_args}
+        result = call_fs_tool(tool_name, args, confirm_and_cancel, [str(tmp_path)])
+    finally:
+        current_scope.reset(token)
+
+    assert "[ERROR]" in result
+    assert "操作已取消" in result
+    if expected_content is None:
+        assert not target.exists()
+    else:
+        assert target.read_text(encoding="utf-8") == expected_content
+    backup_dir = user_dir() / "backups"
+    backups = list(backup_dir.glob("*target.txt*")) if backup_dir.exists() else []
+    assert backups == []
+
+
+def test_hooks_stop_after_cancel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """取消後 run_hooks 應拋出 OperationCancelled，且不得啟動後續 hook。"""
+    hooks_path = tmp_path / "hooks.json"
+    hooks_path.write_text(
+        json.dumps(
+            [
+                {"name": "hook1", "event": "test_event", "command": "echo 1"},
+                {"name": "hook2", "event": "test_event", "command": "echo 2"},
+                {"name": "hook3", "event": "test_event", "command": "echo 3"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hooks, "HOOKS_PATH", hooks_path)
+
+    scope = CancellationScope()
+    token = current_scope.set(scope)
+    executed: list[str] = []
+
+    def fake_subprocess_run(cmd: str, **_kwargs: object) -> MagicMock:
+        executed.append(cmd)
+        if len(executed) == 1:
+            scope.cancel()
+        return MagicMock(returncode=0)
+
+    monkeypatch.setattr(hooks.subprocess, "run", fake_subprocess_run)
+
+    try:
+        with pytest.raises(OperationCancelled):
+            hooks.run_hooks("test_event")
+    finally:
+        current_scope.reset(token)
+
+    assert executed == ["echo 1"]

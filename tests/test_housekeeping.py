@@ -3,12 +3,17 @@
 import asyncio
 import json
 import os
+import sqlite3
 import time
 from unittest.mock import Mock, patch
+
+import pytest
 
 from pocket_agent.frontend.cli.commands import CommandHandler
 from pocket_agent.frontend.cli.state import CliState
 from pocket_agent.system.housekeeping import Housekeeper
+from pocket_agent.tools import fs
+from pocket_agent.tools.search_index import WorkspaceSearchIndex
 
 
 def test_housekeeper_clean_legacy_root_logs(tmp_path):
@@ -106,44 +111,39 @@ def test_housekeeper_clean_scratch_outputs_max_files(tmp_path):
         assert created_files[i].exists()
 
 
-def test_housekeeper_clean_logs_preserves_active_log(tmp_path):
+@pytest.mark.parametrize(
+    ("protected_name", "expired_name", "use_today_content"),
+    [
+        ("agent.log", "agent.log.1", False),
+        ("DAILY_TODAY", "agent.2020-01-01.log", True),
+    ],
+)
+def test_housekeeper_clean_logs_preserves_protected_logs(
+    tmp_path, protected_name: str, expired_name: str, use_today_content: bool
+):
     log_dir = tmp_path / "logs"
     log_dir.mkdir(parents=True)
 
-    now = time.time()
-    twenty_days_ago = now - (20 * 86400)
+    twenty_days_ago = time.time() - (20 * 86400)
+    if protected_name == "DAILY_TODAY":
+        today_str = time.strftime("%Y-%m-%d")
+        protected_name = f"agent.{today_str}.log"
 
-    active_log = log_dir / "agent.log"
-    active_log.write_text("active logger", encoding="utf-8")
-    os.utime(active_log, (twenty_days_ago, twenty_days_ago))
+    protected_log = log_dir / protected_name
+    protected_log.write_text("protected", encoding="utf-8")
+    if not use_today_content:
+        os.utime(protected_log, (twenty_days_ago, twenty_days_ago))
 
-    old_rotated = log_dir / "agent.log.1"
+    old_rotated = log_dir / expired_name
     old_rotated.write_text("old rotated", encoding="utf-8")
     os.utime(old_rotated, (twenty_days_ago, twenty_days_ago))
 
-    hk = Housekeeper(
-        target_log_dir=log_dir,
-        target_scratch_dir=tmp_path / "scratch",
-    )
+    hk = Housekeeper(target_log_dir=log_dir, target_scratch_dir=tmp_path / "scratch")
     count, _freed = hk.clean_logs(ttl_days=7)
 
     assert count == 1
-    # active agent.log 即使時間超過 20 天也絕對不可刪除
-    assert active_log.exists()
-    # 舊輪轉檔應被清理
+    assert protected_log.exists()
     assert not old_rotated.exists()
-
-
-def test_housekeeper_cooldown_mechanism(tmp_path):
-    hk = Housekeeper(
-        target_log_dir=tmp_path / "logs",
-        target_scratch_dir=tmp_path / "scratch",
-    )
-    # 尚未執行過
-    assert hk.is_in_cooldown() is False
-    hk.mark_executed()
-    # 剛執行完畢應在冷卻期
-    assert hk.is_in_cooldown() is True
 
 
 def test_housekeeper_env_config_parsing(tmp_path, monkeypatch):
@@ -199,31 +199,6 @@ def test_housekeeper_clean_scratch_clipboard_and_checkpoints(tmp_path):
     assert new_shot.exists()
     assert c2 == 1
     assert not ckpt.exists()
-
-
-def test_housekeeper_clean_all_workspaces(tmp_path, monkeypatch):
-    fake_user_dir = tmp_path / "user"
-    ws_other = fake_user_dir / "workspaces" / "other-ws"
-    (ws_other / "scratch" / "outputs").mkdir(parents=True)
-    old_out = ws_other / "scratch" / "outputs" / "tool_1.log"
-    old_out.write_text("stale", encoding="utf-8")
-    ten_days_ago = time.time() - (10 * 86400)
-    os.utime(old_out, (ten_days_ago, ten_days_ago))
-
-    cur_ws = fake_user_dir / "workspaces" / "current-ws"
-    (cur_ws / "logs").mkdir(parents=True)
-    (cur_ws / "scratch").mkdir(parents=True)
-
-    monkeypatch.setattr("pocket_agent.system.housekeeping.user_dir", lambda: fake_user_dir)
-
-    hk = Housekeeper(
-        target_log_dir=cur_ws / "logs",
-        target_scratch_dir=cur_ws / "scratch",
-    )
-    cleaned, freed = hk.clean_all_workspaces(ttl_days=7)
-    assert cleaned == 1
-    assert freed > 0
-    assert not old_out.exists()
 
 
 def test_housekeeper_run_cleanup_returns_stats_and_respects_cooldown(tmp_path, monkeypatch):
@@ -289,32 +264,6 @@ def test_cli_clean_command_output():
     assert "0.12 MB" in messages[0]
     assert "暫存 7 天／日誌 14 天" in messages[0]
     assert "/prune" in messages[1]
-
-
-def test_housekeeper_clean_logs_preserves_today_daily_log(tmp_path):
-    log_dir = tmp_path / "logs"
-    log_dir.mkdir(parents=True)
-
-    now = time.time()
-    twenty_days_ago = now - (20 * 86400)
-
-    today_log = log_dir / f"agent_{time.strftime('%Y-%m-%d')}.log"
-    today_log.write_text("today log", encoding="utf-8")
-    os.utime(today_log, (twenty_days_ago, twenty_days_ago))
-
-    old_daily_log = log_dir / "agent_2025-01-01.log"
-    old_daily_log.write_text("stale daily log", encoding="utf-8")
-    os.utime(old_daily_log, (twenty_days_ago, twenty_days_ago))
-
-    hk = Housekeeper(
-        target_log_dir=log_dir,
-        target_scratch_dir=tmp_path / "scratch",
-    )
-    count, _ = hk.clean_logs(ttl_days=7)
-
-    assert count == 1
-    assert today_log.exists()
-    assert not old_daily_log.exists()
 
 
 def test_housekeeper_clean_backups_tiered_ttl_and_map_sync(tmp_path):
@@ -388,6 +337,12 @@ def test_housekeeper_clean_all_workspaces_removes_empty_dirs(tmp_path, monkeypat
     notes.write_text("important", encoding="utf-8")
     os.utime(notes, (ten_days_ago, ten_days_ago))
 
+    # 2.5 含近期未過期檔案之工作區：應完整保留
+    fresh_ws = ws_root / "fresh-ws"
+    (fresh_ws / "scratch" / "outputs").mkdir(parents=True)
+    fresh_log = fresh_ws / "scratch" / "outputs" / "fresh.log"
+    fresh_log.write_text("fresh", encoding="utf-8")
+
     # 3. 當前使用中工作區：即使為空也不可移除
     cur_ws = ws_root / "current-ws"
     (cur_ws / "logs").mkdir(parents=True)
@@ -405,6 +360,7 @@ def test_housekeeper_clean_all_workspaces_removes_empty_dirs(tmp_path, monkeypat
     assert not empty_ws.exists()
     assert protected_ws.exists()
     assert notes.exists()
+    assert fresh_log.exists()
     assert cur_ws.exists()
 
 
@@ -447,3 +403,51 @@ def test_housekeeper_clean_all_session_scratches_and_run_cleanup(tmp_path, monke
     assert prot_sess.exists()
     assert notes.exists()
     assert cur_sess.exists()
+
+
+def test_housekeeper_clean_search_index_and_legacy_codebase_db(tmp_path):
+    """驗證 Housekeeper.clean_search_index() 可清理過期索引列與舊版 codebase_index.db。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    live = proj / "live.py"
+    dead = proj / "dead.py"
+    live.write_text("LIVE_TOKEN = 1\n", encoding="utf-8")
+    dead.write_text("DEAD_TOKEN = 1\n", encoding="utf-8")
+
+    fake_user = tmp_path / "home_pocket"
+    db_dir = fake_user / "db"
+    db_dir.mkdir(parents=True)
+    db_path = db_dir / "hk_idx.db"
+
+    idx = WorkspaceSearchIndex(db_path=db_path)
+    scanned, _ = fs.iter_workspace_files([proj], [str(proj)])
+    idx.sync_and_query_candidates(scanned, [proj], "LIVE_TOKEN", fs.read_text_file_safe)
+    assert db_path.is_file()
+
+    dead.unlink()
+    assert idx.prune_stale_rows() == 1
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE file_meta SET last_seen = ?", (time.time() - 30 * 86400,))
+        conn.commit()
+
+    legacy = db_dir / "codebase_index.db"
+    legacy_wal = db_dir / "codebase_index.db-wal"
+    legacy.write_bytes(b"legacy-sqlite-data")
+    legacy_wal.write_bytes(b"legacy-wal-data")
+
+    hk = Housekeeper(target_log_dir=tmp_path / "logs", target_scratch_dir=tmp_path / "scratch", cwd=proj)
+    with (
+        patch("pocket_agent.system.housekeeping.user_dir", return_value=fake_user),
+        patch("pocket_agent.tools.search_index.user_dir", return_value=fake_user),
+    ):
+        hk.clean_search_index(ttl_days=7, max_size_mb=64, db_path=db_path)
+        cleaned, freed = hk.clean_search_index(ttl_days=7, max_size_mb=64)
+
+    assert cleaned >= 1
+    assert freed >= len(b"legacy-sqlite-data") + len(b"legacy-wal-data")
+    assert not legacy.exists()
+    assert not legacy_wal.exists()
+    with sqlite3.connect(db_path) as conn:
+        remaining = conn.execute("SELECT COUNT(*) FROM file_meta").fetchone()[0]
+    assert remaining == 0

@@ -1,8 +1,8 @@
-"""CLI 訊號 Adapter 整合測試：真實 SIGINT 與操作收尾。"""
+"""CLI 訊號 Adapter 整合測試：SIGINT 攔截、stopping 回呼與收尾。"""
 
 import asyncio
 import signal
-import sys
+import threading
 import time
 
 import pytest
@@ -10,11 +10,11 @@ import pytest
 from pocket_agent.frontend.cli.interrupts import OperationInterrupted, run_operation
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows 真實終端機測試")
-def test_operation_interrupted_by_real_sigint_on_windows() -> None:
-    """真實 SIGINT 應被轉為 OperationInterrupted，不吞下、不跳過 cleanup。"""
+def test_operation_interrupted_by_sigint() -> None:
+    """SIGINT 應觸發 stopping 一次並轉為 OperationInterrupted，不吞下、不跳過 cleanup。"""
     interrupted = False
     cleaned = False
+    stopping_called = 0
 
     async def slow_operation() -> str:
         nonlocal interrupted, cleaned
@@ -33,7 +33,8 @@ def test_operation_interrupted_by_real_sigint_on_windows() -> None:
 
     async def run() -> str:
         def stopping() -> None:
-            pass
+            nonlocal stopping_called
+            stopping_called += 1
 
         return await run_operation(slow_operation(), stopping)
 
@@ -42,40 +43,7 @@ def test_operation_interrupted_by_real_sigint_on_windows() -> None:
 
     assert interrupted
     assert cleaned
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT 測試")
-def test_operation_interrupted_by_real_sigint_on_posix() -> None:
-    """真實 SIGINT 應被轉為 OperationInterrupted，不吞下、不跳過 cleanup。"""
-    interrupted = False
-    cleaned = False
-
-    async def slow_operation() -> str:
-        nonlocal interrupted, cleaned
-        try:
-            loop = asyncio.get_running_loop()
-            handler = signal.getsignal(signal.SIGINT)
-            if callable(handler):
-                loop.call_later(0.05, handler, signal.SIGINT, None)
-            await asyncio.sleep(5)
-        except asyncio.CancelledError:
-            interrupted = True
-            raise
-        finally:
-            await asyncio.sleep(0.05)
-            cleaned = True
-
-    async def run() -> str:
-        def stopping() -> None:
-            pass
-
-        return await run_operation(slow_operation(), stopping)
-
-    with pytest.raises(OperationInterrupted):
-        asyncio.run(run())
-
-    assert interrupted
-    assert cleaned
+    assert stopping_called == 1
 
 
 def test_operation_completes_normally_without_signal() -> None:
@@ -118,35 +86,9 @@ def test_external_cancel_propagates() -> None:
     asyncio.run(_test())
 
 
-def test_stopping_called_on_interrupt() -> None:
-    """SIGINT 觸發時 stopping callback 應被呼叫一次。"""
-    stopping_called = 0
-
-    async def _test() -> None:
-        nonlocal stopping_called
-
-        async def slow() -> str:
-            loop = asyncio.get_running_loop()
-            handler = signal.getsignal(signal.SIGINT)
-            if callable(handler):
-                loop.call_later(0.02, handler, signal.SIGINT, None)
-            await asyncio.sleep(5)
-            return "done"
-
-        def stopping() -> None:
-            nonlocal stopping_called
-            stopping_called += 1
-
-        with pytest.raises(OperationInterrupted):
-            await run_operation(slow(), stopping)
-
-    asyncio.run(_test())
-    assert stopping_called == 1
-
-
 def test_draining_on_interrupt() -> None:
     """interrupt 後必須等待正在進行的同步工作收尾。"""
-    worker_done = asyncio.Event()
+    worker_done = threading.Event()
 
     async def _test() -> None:
         def blocking() -> str:
@@ -169,7 +111,6 @@ def test_draining_on_interrupt() -> None:
         with pytest.raises(OperationInterrupted):
             await run_operation(op(), stopping)
 
-        await worker_done.wait()
         assert worker_done.is_set()
 
     asyncio.run(_test())

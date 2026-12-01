@@ -46,87 +46,83 @@ def test_base_engine_format_reset_time_hint():
     assert BaseEngine.format_reset_time_hint() is None
 
 
-def test_openai_engine_parse_api_error_codex_headers():
-    engine = OpenAIResponsesEngine(client=Mock(), model="gpt-4o")
-
-    # 模擬附圖的情境：純文字錯誤訊息，但 HTTP Response Header 帶有 Retry-After
-    fake_response = SimpleNamespace(headers={"retry-after": "90"})
-    fake_exc = Exception("Error code: 429 - The usage limit has been reached")
-    fake_exc.status_code = 429
-    fake_exc.response = fake_response
-
-    res = engine.parse_api_error(fake_exc)
-    assert res is not None
-    assert "API 用量已達上限" in res
-    assert "重置時間" in res
-    assert "1 分 30 秒" in res
-
-    # 驗證 format_api_error 整體輸出
-    formatted = engine.format_api_error(fake_exc)
-    assert "HTTP 429 Rate Limit Exceeded" in formatted
-    assert "伺服器回傳：Error code: 429 - The usage limit has been reached" in formatted
-    assert "API 用量已達上限" in formatted
-    assert "重置時間" in formatted
-
-
-def test_openai_engine_parse_api_error_codex_timestamp_header():
-    engine = OpenAIResponsesEngine(client=Mock(), model="gpt-4o")
-
-    # 測試 x-codex-resets-at 標頭
-    future_ts = time.time() + 600
-    fake_response = SimpleNamespace(headers={"x-codex-resets-at": str(future_ts)})
-    fake_exc = Exception("The usage limit has been reached")
-    fake_exc.status_code = 429
-    fake_exc.response = fake_response
-
-    res = engine.parse_api_error(fake_exc)
-    assert res is not None
-    assert "API 用量已達上限" in res
-    assert "重置時間" in res
-    assert "9 分" in res or "10 分" in res
-
-
-def test_openai_engine_parse_api_error_json_body():
-    engine = OpenAIResponsesEngine(client=Mock(), model="gpt-4o")
-
-    # 測試標準 OpenAI JSON body
-    fake_exc = Exception("Error code: 429 - Rate limit reached")
-    fake_exc.status_code = 429
-    fake_exc.body = {
-        "error": {
-            "type": "usage_limit_reached",
-            "plan_type": "Plus",
-            "resets_in_seconds": 300,
-        }
-    }
-
-    res = engine.parse_api_error(fake_exc)
-    assert res is not None
-    assert "方案：Plus" in res
-    assert "5 分" in res
-
-
-def test_openai_engine_parse_unwrapped_sdk_v3_body_business_plan():
-    """測試 AC-1：OpenAI SDK v3 已預先解包 exc.body 且 str(exc) 不含 JSON 時，仍能提取 Business 方案與重置時間。"""
+@pytest.mark.parametrize(
+    ("exc_msg", "headers", "body", "expected_parse_parts", "expected_fmt_parts"),
+    [
+        (
+            "Error code: 429 - The usage limit has been reached",
+            {"retry-after": "90"},
+            None,
+            ("API 用量已達上限", "重置時間", "1 分 30 秒"),
+            (
+                "HTTP 429 Rate Limit Exceeded",
+                "伺服器回傳：Error code: 429 - The usage limit has been reached",
+                "API 用量已達上限",
+                "重置時間",
+            ),
+        ),
+        (
+            "The usage limit has been reached",
+            "FUTURE_CODEX_RESET",
+            None,
+            ("API 用量已達上限", "重置時間"),
+            (),
+        ),
+        (
+            "Error code: 429 - Rate limit reached",
+            None,
+            {"error": {"type": "usage_limit_reached", "plan_type": "Plus", "resets_in_seconds": 300}},
+            ("方案：Plus", "5 分"),
+            (),
+        ),
+        (
+            "Error code: 429 - The usage limit has been reached",
+            None,
+            "FUTURE_SDK_V3_BODY",
+            ("方案：Business", "1 小時 1 分"),
+            (
+                "伺服器回傳：The usage limit has been reached",
+                "💳 **API 用量已達上限** (方案：Business)",
+                "⏳ **重置時間**：",
+                "1 小時 1 分",
+            ),
+        ),
+    ],
+)
+def test_openai_engine_parse_api_error_429_variants(
+    exc_msg: str, headers, body, expected_parse_parts: tuple[str, ...], expected_fmt_parts: tuple[str, ...]
+):
     engine = OpenAIResponsesEngine(client=Mock(), model="gpt-5-codex")
-    future_ts = time.time() + 3665
-
-    fake_exc = Exception("Error code: 429 - The usage limit has been reached")
+    fake_exc = Exception(exc_msg)
     fake_exc.status_code = 429
-    # OpenAI SDK v3 _make_status_error 會將 body.get("error", body) 直接放入 exc.body
-    fake_exc.body = {
-        "type": "usage_limit_reached",
-        "message": "The usage limit has been reached",
-        "plan_type": "business",
-        "resets_at": future_ts,
-        "resets_in_seconds": 3665,
-    }
+    if headers == "FUTURE_CODEX_RESET":
+        fake_exc.response = SimpleNamespace(headers={"x-codex-resets-at": str(time.time() + 600)})
+    elif headers is not None:
+        fake_exc.response = SimpleNamespace(headers=headers)
 
-    formatted = engine.format_api_error(fake_exc)
-    assert "伺服器回傳：The usage limit has been reached" in formatted
-    assert "💳 **API 用量已達上限** (方案：Business)" in formatted
-    assert "⏳ **重置時間**：" in formatted
-    assert "1 小時 1 分" in formatted
+    if body == "FUTURE_SDK_V3_BODY":
+        future_ts = time.time() + 3665
+        fake_exc.body = {
+            "type": "usage_limit_reached",
+            "message": "The usage limit has been reached",
+            "plan_type": "business",
+            "resets_at": future_ts,
+            "resets_in_seconds": 3665,
+        }
+    elif body is not None:
+        fake_exc.body = body
+
+    res = engine.parse_api_error(fake_exc)
+    assert res is not None
+    for part in expected_parse_parts:
+        assert part in res
+    if headers == "FUTURE_CODEX_RESET":
+        assert "9 分" in res or "10 分" in res
+
+    if expected_fmt_parts:
+        formatted = engine.format_api_error(fake_exc)
+        for part in expected_fmt_parts:
+            assert part in formatted
 
 
 def test_openai_engine_codex_sliding_window_headers_and_jwt_plan_fallback():

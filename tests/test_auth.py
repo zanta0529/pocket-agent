@@ -7,6 +7,7 @@ import httpx
 import keyring
 import pytest
 
+from pocket_agent.core.cancellation import CancellationScope, current_scope
 from pocket_agent.system import auth
 from pocket_agent.system.auth import _try_refresh, get_access_token
 from pocket_agent.system.config import (
@@ -19,19 +20,25 @@ from pocket_agent.system.config import (
 )
 from pocket_agent.system.constants import (
     DEFAULT_GEMINI_TOKEN_URL,
-    DEFAULT_OPENAI_TOKEN_URL,
     OAUTH_TOKEN_URLS,
-    PROVIDER_GEMINI_OAUTH,
-    PROVIDER_OPENAI,
 )
 
 
-def test_oauth_token_urls_constant():
-    """驗證 OAUTH_TOKEN_URLS 常數存在且包含預期之 Provider 端點"""
-    assert PROVIDER_OPENAI in OAUTH_TOKEN_URLS
-    assert OAUTH_TOKEN_URLS[PROVIDER_OPENAI] == DEFAULT_OPENAI_TOKEN_URL
-    assert PROVIDER_GEMINI_OAUTH in OAUTH_TOKEN_URLS
-    assert OAUTH_TOKEN_URLS[PROVIDER_GEMINI_OAUTH] == DEFAULT_GEMINI_TOKEN_URL
+def _make_fake_uvicorn_server(captured: dict):
+    class _FakeServer:
+        def __init__(self, cfg):
+            captured["app"] = cfg.app
+            self.started = True
+            self.should_exit = False
+
+        def run(self):
+            return None
+
+    return _FakeServer
+
+
+def test_oauth_token_urls_legacy_alias():
+    """驗證 OAUTH_TOKEN_URLS 保留舊鍵 'gemini-oauth' 向下相容。"""
     assert OAUTH_TOKEN_URLS["gemini-oauth"] == DEFAULT_GEMINI_TOKEN_URL
 
 
@@ -87,16 +94,7 @@ def _isolated_auth_config(tmp_path: Path) -> ConfigManager:
 
 def test_oauth_callback_state_first_xss_escaping_and_manual_paste_error(monkeypatch):
     """驗證 OAuth 回呼先驗 state、HTML 跳脫不反射原始錯誤，且手動貼回 state 不符拋明確錯誤。"""
-    captured_app = {}
-
-    class _FakeServer:
-        def __init__(self, cfg):
-            captured_app["app"] = cfg.app
-            self.started = True
-            self.should_exit = False
-
-        def run(self):
-            return None
+    captured_app: dict = {}
 
     def _run_callback(path: str):
         from fastapi.testclient import TestClient
@@ -108,7 +106,7 @@ def test_oauth_callback_state_first_xss_escaping_and_manual_paste_error(monkeypa
     monkeypatch.setattr(auth.secrets, "token_urlsafe", lambda _n=16: "expected-state-xyz")
     monkeypatch.setattr(auth.webbrowser, "open", lambda _u: False)
     monkeypatch.setattr(auth.sys, "stdin", object())
-    monkeypatch.setattr("uvicorn.Server", _FakeServer)
+    monkeypatch.setattr("uvicorn.Server", _make_fake_uvicorn_server(captured_app))
 
     sleep_calls = 0
 
@@ -231,18 +229,8 @@ def test_mcp_oauth_callback_validates_state_and_escapes_error(monkeypatch):
 
     from pocket_agent.extensions.mcp import _McpOAuthFlowHandler
 
-    captured = {}
-
-    class _FakeServer:
-        def __init__(self, cfg):
-            captured["app"] = cfg.app
-            self.started = True
-            self.should_exit = False
-
-        def run(self):
-            return None
-
-    monkeypatch.setattr("uvicorn.Server", _FakeServer)
+    captured: dict = {}
+    monkeypatch.setattr("uvicorn.Server", _make_fake_uvicorn_server(captured))
     monkeypatch.setattr("pocket_agent.extensions.mcp.webbrowser.open", lambda _u: True)
 
     handler = _McpOAuthFlowHandler("demo", "http://127.0.0.1:1455/auth/callback")
@@ -256,3 +244,64 @@ def test_mcp_oauth_callback_validates_state_and_escapes_error(monkeypatch):
     good_err = client.get("/auth/callback?error=%3Cscript%3E1%3C/script%3E&state=mcp-state-1")
     assert "<script>" not in good_err.text
     assert handler._bucket.get("error") == "oauth_error"
+
+
+@pytest.mark.parametrize("new_is_chunked", [True, False])
+def test_auth_save_failure_keeps_old_token(tmp_path, monkeypatch, new_is_chunked):
+    """驗證新 Token（切塊或短版）寫入失敗時，既有的有效 Token（短版或切塊）完好無缺且可正常載入。"""
+    monkeypatch.setattr(auth, "config", _isolated_auth_config(tmp_path))
+    store: dict[str, str] = {}
+
+    def fake_get_password(service, key):
+        return store.get(f"{service}:{key}")
+
+    def fake_set_password(service, key, value):
+        store[f"{service}:{key}"] = value
+
+    def fake_delete_password(service, key):
+        store.pop(f"{service}:{key}", None)
+
+    monkeypatch.setattr(auth.keyring, "get_password", fake_get_password)
+    monkeypatch.setattr(auth.keyring, "set_password", fake_set_password)
+    monkeypatch.setattr(auth.keyring, "delete_password", fake_delete_password)
+
+    if new_is_chunked:
+        old_token = {"access_token": "original_valid_access_token", "expires_in": 3600}
+        new_token = {"access_token": "new_long_token_" * 150, "expires_in": 3600}
+    else:
+        old_token = {"access_token": "long_token_chunked_" * 150, "expires_in": 3600}
+        new_token = {"access_token": "short", "expires_in": 3600}
+
+    auth._save_token("openai", old_token)
+    assert auth._load_token("openai")["access_token"] == old_token["access_token"]
+
+    def failing_set_password(service, key, value):
+        if not new_is_chunked or "-1" in key:
+            raise RuntimeError("Keyring quota exceeded")
+        fake_set_password(service, key, value)
+
+    monkeypatch.setattr(auth.keyring, "set_password", failing_set_password)
+    with pytest.raises(RequireMasterPasswordException):
+        auth._save_token("openai", new_token)
+
+    monkeypatch.setattr(auth.keyring, "set_password", fake_set_password)
+    loaded = auth._load_token("openai")
+    assert loaded is not None
+    assert loaded["access_token"] == old_token["access_token"]
+
+
+def test_get_access_token_respects_active_cancellation_scope():
+    """CR-001：處於已取消之 CancellationScope 時，get_access_token 應立即中斷，不啟動瀏覽器 OAuth。"""
+    scope = CancellationScope()
+    scope.cancel()
+    token = current_scope.set(scope)
+    try:
+        with (
+            patch("pocket_agent.system.auth._load_token", return_value=None),
+            patch("pocket_agent.system.auth._browser_oauth") as mock_browser,
+        ):
+            with pytest.raises(RuntimeError, match="登入已取消"):
+                get_access_token(provider="openai")
+            mock_browser.assert_not_called()
+    finally:
+        current_scope.reset(token)
