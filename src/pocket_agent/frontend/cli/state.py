@@ -30,6 +30,7 @@ class CliState:
     context_window: int = 128000
     staged_update_version: str | None = None
     pending_update_restart: bool = False
+    logged_out: bool = False
     bg_jobs_running: int = 0
     bg_jobs_done: int = 0
     bg_job_summaries: list[dict[str, object]] = field(default_factory=list)

@@ -86,7 +86,18 @@
     "attachment_index_out_of_range": "Attachment index out of range",
     "tool_not_found_suffix": " (not found)",
     "tool_overwrite_required_suffix": " (exists, overwrite required)",
-    "tool_target_not_found_suffix": " (target not found)"
+    "tool_target_not_found_suffix": " (target not found)",
+    "session_invalid_id": "Invalid Session ID format: {id}",
+    "session_id_not_found": "Session not found (or signature verification failed): {id}",
+    "cli_resume_conflict": "--resume and -c/--conversation cannot be used together.",
+    "exit_resume_hint": "Resume the latest session with --resume, or resume this session with:",
+    "history_replay_header": "─── Conversation History ───",
+    "history_replay_footer": "─── End of Conversation History ───",
+    "history_compacted_notice": "(Earlier conversation compacted into summary)",
+    "history_attachment_tag": "[Attachment: {name}]",
+    "history_images_tag": "[Image × {count}]",
+    "history_code_search_notice": "(Injected code-search context: {query})",
+    "history_code_search_generic": "(Injected code-search context)"
   },
   "confirmation": {
     "accept_edits_enabled": "✓ Accept-edits mode enabled: file edits will be auto-allowed for this session",

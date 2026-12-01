@@ -1085,3 +1085,218 @@ def test_accept_edits_syncs_active_subagents_via_agent_and_confirmation_bridge()
     parent.set_accept_edits(False)
     assert parent.accept_edits is False
     assert sub.accept_edits is False
+
+
+def test_cli_main_conversation_option_and_resume_conflict():
+    """Click 入口應支援 -c / --conversation，並與 --resume 互斥。"""
+    from click.testing import CliRunner
+
+    from pocket_agent.main import main as cli_main
+
+    runner = CliRunner()
+    with patch("pocket_agent.frontend.CliFrontend") as mock_frontend_cls:
+        res_short = runner.invoke(cli_main, ["-c", "20261201-100000-a1b2c3"])
+        assert res_short.exit_code == 0
+        mock_frontend_cls.return_value.run.assert_called_once_with(
+            "You are a helpful assistant.",
+            resume=False,
+            session_id="20261201-100000-a1b2c3",
+        )
+
+    with patch("pocket_agent.frontend.CliFrontend") as mock_frontend_cls:
+        res_long = runner.invoke(cli_main, ["--conversation", "20261201-100000-d4e5f6"])
+        assert res_long.exit_code == 0
+        mock_frontend_cls.return_value.run.assert_called_once_with(
+            "You are a helpful assistant.",
+            resume=False,
+            session_id="20261201-100000-d4e5f6",
+        )
+
+    res_conflict = runner.invoke(cli_main, ["--resume", "-c", "20261201-100000-a1b2c3"])
+    assert res_conflict.exit_code != 0
+    assert "--resume" in res_conflict.output
+
+
+def test_frontend_session_id_restores_and_replays_history(tmp_path, monkeypatch):
+    """使用 -c <session_id> 啟動時應載入指定對話並呼叫 render_history 回放。"""
+    from pocket_agent.core import sessions
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", tmp_path)
+    sessions._reset_hmac_key_cache()
+
+    sid = "20261201-101010-abc123"
+    saved_history = [
+        {"role": "user", "content": "前次提問"},
+        {"role": "assistant", "content": "前次回覆"},
+    ]
+    sessions.save_session(sid, saved_history, title="指定恢復測試")
+
+    client = SimpleNamespace(close=AsyncMock())
+    mcp = SimpleNamespace(
+        start=AsyncMock(return_value=MCPStartupResult(0, 0, 0, 0)),
+        stop=AsyncMock(),
+        list_tools=Mock(return_value=[]),
+    )
+    agent = SimpleNamespace(client=client, on_stream=None, history=[])
+    renderer = Mock()
+
+    with (
+        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
+        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
+        patch("pocket_agent.system.auth.get_model", return_value="model"),
+        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
+        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
+        patch("pocket_agent.core.agent.Agent", return_value=agent),
+        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
+        patch("pocket_agent.frontend.cli.input.CliInput"),
+        patch("pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock, return_value=False),
+    ):
+        exit_code = asyncio.run(CliFrontend()._run_cli("system", session_id=sid))
+
+    assert exit_code == 0
+    assert agent.history == saved_history
+    assert agent.session_id == sid
+    renderer.render_history.assert_called_once_with(saved_history)
+    assert any("指定恢復測試" in call.args[0] for call in renderer.message.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("bad_id", "expected_snippet"),
+    [
+        ("../evil", "無效的 Session ID 格式"),
+        ("20261201-000000-missing", "找不到指定對話"),
+    ],
+)
+def test_frontend_session_id_fail_fast_before_mcp(bad_id, expected_snippet, tmp_path, monkeypatch):
+    """-c 指定無效或不存在的 session_id 時應在 MCP 啟動前失敗並回傳 1。"""
+    from pocket_agent.core import sessions
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", tmp_path)
+
+    client = SimpleNamespace(close=AsyncMock())
+    mcp = SimpleNamespace(
+        start=AsyncMock(return_value=MCPStartupResult(0, 0, 0, 0)),
+        stop=AsyncMock(),
+        list_tools=Mock(return_value=[]),
+    )
+    renderer = Mock()
+
+    with (
+        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
+        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
+        patch("pocket_agent.system.auth.get_model", return_value="model"),
+        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
+        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
+        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
+    ):
+        exit_code = asyncio.run(CliFrontend()._run_cli("system", session_id=bad_id))
+
+    assert exit_code == 1
+    mcp.start.assert_not_awaited()
+    client.close.assert_awaited_once()
+    assert any(expected_snippet in call.args[0] for call in renderer.message.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expect_hint"),
+    [
+        ("saved", True),
+        ("empty", False),
+        ("sensitive", False),
+        ("save_failed", False),
+        ("logout", False),
+        ("update_restart", False),
+    ],
+)
+def test_frontend_exit_resume_hint_conditions(scenario, expect_hint, tmp_path, monkeypatch):
+    """僅在正常離開且實際存檔成功（非敏感、非登出、非更新重啟）時顯示恢復指令。"""
+    from pocket_agent.core import sessions
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", tmp_path)
+    sessions._reset_hmac_key_cache()
+
+    client = SimpleNamespace(close=AsyncMock())
+    mcp = SimpleNamespace(
+        start=AsyncMock(return_value=MCPStartupResult(0, 0, 0, 0)),
+        stop=AsyncMock(),
+        list_tools=Mock(return_value=[]),
+    )
+    history = [] if scenario == "empty" else [{"role": "user", "content": "hi"}]
+    agent = SimpleNamespace(
+        client=client,
+        on_stream=None,
+        history=history,
+        is_sensitive_session=(scenario == "sensitive"),
+    )
+    renderer = Mock()
+
+    async def fake_conversation(_agent, state, _reader, _renderer, _tools):
+        if scenario == "logout":
+            state.logged_out = True
+        if scenario == "update_restart":
+            state.pending_update_restart = True
+        from pocket_agent.frontend.cli.main import _autosave_session
+
+        return _autosave_session(_agent, state, _renderer)
+
+    save_ctx = (
+        patch("pocket_agent.core.sessions.save_session", side_effect=OSError("disk full"))
+        if scenario == "save_failed"
+        else patch("pocket_agent.core.sessions.save_session", wraps=sessions.save_session)
+    )
+
+    with (
+        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
+        patch("pocket_agent.system.auth.get_provider_client", return_value=client),
+        patch("pocket_agent.system.auth.get_model", return_value="model"),
+        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
+        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
+        patch("pocket_agent.core.agent.Agent", return_value=agent),
+        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
+        patch("pocket_agent.frontend.cli.input.CliInput"),
+        patch("pocket_agent.frontend.cli.main.conversation", side_effect=fake_conversation),
+        save_ctx,
+    ):
+        exit_code = asyncio.run(CliFrontend()._run_cli("system"))
+
+    assert exit_code == 0
+    if expect_hint:
+        renderer.exit_resume_hint.assert_called_once()
+        assert " -c " in renderer.exit_resume_hint.call_args.args[0]
+    else:
+        renderer.exit_resume_hint.assert_not_called()
+
+
+def test_resolve_resume_command_modes(monkeypatch):
+    """resolve_resume_command 應依執行模式回傳最精簡的恢復指令。"""
+    import sys
+
+    from pocket_agent.frontend.cli.main import resolve_resume_command
+
+    sid = "20261201-112233-aabbcc"
+
+    monkeypatch.setattr(sys, "argv", ["pocket.cmd"])
+    assert resolve_resume_command(sid) == f"pocket -c {sid}"
+
+    monkeypatch.setattr(sys, "argv", ["-m"])
+    monkeypatch.setattr("pocket_agent.system.paths.is_frozen", lambda: True)
+    monkeypatch.setattr("pocket_agent.system.paths.is_portable", lambda: False)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(sys, "executable", "C:/Program Files/PocketAgent/PocketAgent-cli.exe")
+    assert resolve_resume_command(sid) == f"PocketAgent-cli.exe -c {sid}"
+
+    monkeypatch.setattr("pocket_agent.system.paths.is_frozen", lambda: False)
+    monkeypatch.setattr("pocket_agent.system.paths.is_portable", lambda: True)
+    assert resolve_resume_command(sid) == f"pocket.bat -c {sid}"
+
+    monkeypatch.setattr("pocket_agent.system.paths.is_portable", lambda: False)
+    assert resolve_resume_command(sid) == f"python -m pocket_agent -c {sid}"
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/pocket" if name == "pocket" else None)
+    assert resolve_resume_command(sid) == f"pocket -c {sid}"

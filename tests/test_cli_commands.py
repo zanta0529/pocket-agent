@@ -172,6 +172,7 @@ def test_session_load_ok():
     assert agent.history == mock_data["history"]
     assert state.session_id == "20260909-120000-aabbcc"
     assert "已載入" in renderer.message.call_args.args[0]
+    renderer.render_history.assert_called_once_with(mock_data["history"])
 
 
 def test_session_load_not_found():
@@ -445,3 +446,14 @@ def test_session_delete_and_prune_remove_scratch_dirs(tmp_path, monkeypatch):
     assert not old_scratch.exists()
     assert sess_mod.load_session("cur-sess") is not None
     assert cur_scratch.exists()
+
+
+def test_logout_command_marks_logged_out_state():
+    """/logout 應設定 state.logged_out 並回傳 quit。"""
+    state = CliState("openai", "model")
+    handler = _make_handler(state=state)
+    with patch("pocket_agent.system.auth.logout") as mock_logout:
+        res = asyncio.run(handler.dispatch("/logout"))
+    mock_logout.assert_called_once()
+    assert res.action == "quit"
+    assert state.logged_out is True

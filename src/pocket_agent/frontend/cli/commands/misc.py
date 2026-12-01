@@ -86,6 +86,7 @@ class LogoutCommand(CliCommand):
         from pocket_agent.system.auth import logout
 
         logout()
+        ctx.state.logged_out = True
         return CommandResult("quit")
 
 

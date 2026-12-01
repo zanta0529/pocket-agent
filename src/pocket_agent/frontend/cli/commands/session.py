@@ -42,6 +42,8 @@ def _load_session_into_context(ctx: CommandContext, session_id: str) -> None:
         ),
         "green",
     )
+    if hasattr(ctx.renderer, "render_history"):
+        ctx.renderer.render_history(data["history"])
 
 
 def _delete_session_by_id(ctx: CommandContext, session_id: str) -> None:

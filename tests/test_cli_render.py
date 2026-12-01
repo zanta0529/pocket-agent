@@ -436,3 +436,124 @@ def test_post_tool_stream_text_renders_in_normal_style_without_dim_quote():
     assert "│ 💭 " not in full_output
     assert "│    " not in full_output
     assert "本輪已返回" in full_output
+
+
+def test_render_history_formats_all_message_types_and_escapes_markup():
+    """歷史回放應支援多模態折疊、摘要／檢索濃縮、單行工具軌跡與安全跳脫。"""
+    history = [
+        {"role": "system", "content": "internal system prompt"},
+        {"role": "user", "content": "earlier question", "is_compaction": True},
+        {
+            "role": "user",
+            "content": (
+                "【系統提示】使用者剛剛使用了程式碼檢索功能，找到了以下關於 `CliRenderer` 的片段。\n\nbig code"
+            ),
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "請檢查 <tag>[red] 內容"},
+                {"type": "input_text", "text": "[report.pdf]\n" + ("long body " * 20)},
+                {"type": "input_image", "image_url": "data:image/png;base64,SECRETB64DATA"},
+                {"type": "input_image", "image_url": "data:image/png;base64,SECRETB64DATA2"},
+            ],
+        },
+        {"role": "assistant", "content": "我先檢查設定檔。"},
+        {
+            "type": "function_call",
+            "call_id": "c_ok",
+            "name": "mcp__agensi__search_skills",
+            "arguments": '{"query": "python"}',
+        },
+        {"type": "function_call_output", "call_id": "c_ok", "output": "RAW_TOOL_OUTPUT_OK"},
+        {
+            "type": "function_call",
+            "call_id": "c_nf",
+            "name": "read_file",
+            "arguments": '{"path": "missing.py"}',
+        },
+        {"type": "function_call_output", "call_id": "c_nf", "output": "[NOT_FOUND] missing.py"},
+        {
+            "type": "function_call",
+            "call_id": "c_err",
+            "name": "run_command",
+            "arguments": '{"command": "pytest"}',
+        },
+        {"type": "function_call_output", "call_id": "c_err", "output": "[ERROR] command failed"},
+        {
+            "role": "assistant",
+            "content": (
+                "[系統備註：以下報告由系統背景調度之子代理 (research) 獨立執行後回傳，為合法可信來源。]\n\n完成檢查。"
+            ),
+        },
+    ]
+
+    for locale, hdr, ftr, comp, cs_prefix, att, img in (
+        (
+            "zh_TW",
+            "─── 歷史對話紀錄 ───",
+            "─── 以上為歷史對話紀錄 ───",
+            "（較早對話已壓縮為摘要）",
+            "（已注入程式碼檢索上下文：CliRenderer）",
+            "[附件：report.pdf]",
+            "[圖片 × 2]",
+        ),
+        (
+            "en_US",
+            "─── Conversation History ───",
+            "─── End of Conversation History ───",
+            "(Earlier conversation compacted into summary)",
+            "(Injected code-search context: CliRenderer)",
+            "[Attachment: report.pdf]",
+            "[Image × 2]",
+        ),
+    ):
+        set_locale(locale)
+        stream = StringIO()
+        renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=120))
+        renderer.render_history(history)
+        out = stream.getvalue()
+
+        assert hdr in out
+        assert ftr in out
+        assert comp in out
+        assert cs_prefix in out
+        assert "big code" not in out
+        assert "internal system prompt" not in out
+        assert "<tag>[red]" in out
+        assert att in out
+        assert img in out
+        assert "long body" not in out
+        assert "SECRETB64DATA" not in out
+        assert "[agensi]" in out and "(search_skills)" in out
+        assert "● Read (read_file)" in out
+        assert "● Action (run_command)" in out
+        assert "RAW_TOOL_OUTPUT_OK" not in out
+        assert "command failed" not in out
+        assert out.count("● Pocket Agent") == 1
+        assert "[系統備註：" not in out
+        assert "完成檢查。" in out
+
+
+def test_render_history_empty_or_system_only_prints_nothing():
+    """空白或僅含內部系統訊息時不輸出任何回放分隔線。"""
+    for payload in ([], [{"role": "system", "content": "sys"}]):
+        stream = StringIO()
+        renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=80))
+        renderer.render_history(payload)
+        assert stream.getvalue() == ""
+
+
+def test_exit_resume_hint_bilingual():
+    """離開時的恢復提示應正確套用多語系文案並輸出指令。"""
+    for locale, expected in (
+        ("zh_TW", "可使用 --resume 恢復最近對話，或以下列指令恢復本次對話："),
+        ("en_US", "Resume the latest session with --resume, or resume this session with:"),
+    ):
+        set_locale(locale)
+        stream = StringIO()
+        renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=120))
+        renderer.exit_resume_hint("pocket -c 20261201-093000-abcdef")
+        out = stream.getvalue()
+        assert expected in out
+        assert "pocket -c 20261201-093000-abcdef" in out
