@@ -1,9 +1,10 @@
 """GitHub REST API 非同步傳輸轉接器（Adapter Pattern）：連線池、手動重導向驗證、串流上限與錯誤映射。"""
 
 import asyncio
+import codecs
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Any
@@ -33,6 +34,7 @@ NETWORK_TIMEOUT_SEC = CONSTANTS.network_timeout_sec
 MAX_REDIRECTS = CONSTANTS.max_redirects
 _MAX_ERROR_DETAIL_CHARS = 800
 _MAX_422_ERROR_ITEMS = 10
+_MAX_LOG_LINE_CHARS = 65536
 _KEYRING_PLACEHOLDER = "USE_KEYRING"
 _ENCRYPTED_PLACEHOLDER = "USE_ENCRYPTED"
 _SECRET_PLACEHOLDERS = frozenset({_KEYRING_PLACEHOLDER, _ENCRYPTED_PLACEHOLDER})
@@ -271,6 +273,142 @@ async def request_json(
     raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.")
 
 
+def _strip_url_query(url: httpx.URL) -> httpx.URL:
+    """移除預簽章網址的查詢參數與片段（避免 SAS sig= 等機密出現在例外或稽核日誌）。"""
+    return url.copy_with(query=None, fragment=None)
+
+
+def _emit_log_lines(buf: str, *, is_first_line: list[bool], on_line: Callable[[str], None]) -> str:
+    """從文字緩衝區逐行切分並送出，對超長無換行片段進行有界分段，回傳尚未結束的尾段。"""
+    while "\n" in buf:
+        line, buf = buf.split("\n", 1)
+        if is_first_line[0]:
+            line = line.lstrip("\ufeff")
+            is_first_line[0] = False
+        on_line(line.rstrip("\r"))
+    while len(buf) > _MAX_LOG_LINE_CHARS:
+        chunk = buf[:_MAX_LOG_LINE_CHARS]
+        buf = buf[_MAX_LOG_LINE_CHARS:]
+        if is_first_line[0]:
+            chunk = chunk.lstrip("\ufeff")
+            is_first_line[0] = False
+        on_line(chunk)
+    return buf
+
+
+async def stream_text_with_log_redirect(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str],
+    max_bytes: int,
+    on_line: Callable[[str], None],
+) -> tuple[int, bool]:
+    """以受控單跳外部重導向（剝除認證標頭）串流下載純文字日誌並逐行回呼。"""
+    current_url: str | httpx.URL = url
+    current_headers = dict(headers)
+    on_external_storage = False
+    user_agent = headers.get("User-Agent", "PocketAgent-GitHub-MCP")
+
+    for hops in range(MAX_REDIRECTS + 1):
+        try:
+            async with client.stream(
+                "GET",
+                current_url,
+                headers=current_headers,
+                follow_redirects=False,
+            ) as resp:
+                if resp.is_redirect and resp.has_redirect_location:
+                    if on_external_storage:
+                        raise PermissionError("拒絕存取：日誌下載儲存端點禁止再次重導向。")
+                    if hops >= MAX_REDIRECTS:
+                        raise httpx.TooManyRedirects(
+                            "Exceeded maximum allowed redirects.",
+                            request=resp.request,
+                        )
+                    if resp.next_request is None:
+                        raise PermissionError("拒絕存取：無法解析重導向目標網址。")
+                    is_external = security.validate_log_download_redirect_url(resp.next_request.url)
+                    current_url = resp.next_request.url
+                    if is_external:
+                        on_external_storage = True
+                        current_headers = {
+                            "Accept": "text/plain, */*",
+                            "User-Agent": user_agent,
+                        }
+                    else:
+                        current_headers = dict(resp.next_request.headers)
+                    continue
+
+                if not resp.is_success:
+                    err_limit = min(max_bytes, security.MAX_RESPONSE_BYTES)
+                    body_bytes, exceeded = await _read_bounded_stream(resp, err_limit)
+                    safe_headers = [
+                        (k, v)
+                        for k, v in resp.headers.multi_items()
+                        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+                    ]
+                    req_obj = (
+                        httpx.Request(resp.request.method, _strip_url_query(resp.request.url))
+                        if on_external_storage
+                        else resp.request
+                    )
+                    bounded_resp = httpx.Response(
+                        status_code=resp.status_code,
+                        headers=safe_headers,
+                        content=b"" if exceeded else body_bytes,
+                        request=req_obj,
+                    )
+                    bounded_resp.raise_for_status()
+
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                bytes_read = 0
+                exceeded = False
+                line_buf = ""
+                is_first_line = [True]
+
+                async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
+                    remaining = max_bytes - bytes_read
+                    if remaining <= 0:
+                        exceeded = True
+                        break
+                    if len(chunk) > remaining:
+                        chunk = chunk[:remaining]
+                        exceeded = True
+                    bytes_read += len(chunk)
+                    text_part = decoder.decode(chunk, final=False)
+                    if text_part:
+                        line_buf = _emit_log_lines(
+                            line_buf + text_part,
+                            is_first_line=is_first_line,
+                            on_line=on_line,
+                        )
+                    if exceeded:
+                        break
+
+                tail_text = decoder.decode(b"", final=not exceeded)
+                line_buf = _emit_log_lines(
+                    line_buf + tail_text,
+                    is_first_line=is_first_line,
+                    on_line=on_line,
+                )
+                if line_buf:
+                    if is_first_line[0]:
+                        line_buf = line_buf.lstrip("\ufeff")
+                    on_line(line_buf.rstrip("\r"))
+                return bytes_read, exceeded
+        except httpx.HTTPStatusError:
+            raise
+        except httpx.HTTPError as exc:
+            if on_external_storage:
+                raise RuntimeError("下載日誌檔案時發生網路錯誤。") from exc
+            raise
+
+    raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.")
+
+
 def format_http_error(exc: httpx.HTTPStatusError, *, active_token: str = "") -> tuple[str, str]:
     """將 GitHub HTTP 狀態碼轉換為明確且不含機密的中文訊息與稽核狀態碼。"""
     status_code = exc.response.status_code
@@ -298,6 +436,8 @@ def format_http_error(exc: httpx.HTTPStatusError, *, active_token: str = "") -> 
         return f"GitHub 拒絕存取 (HTTP 403)：Token 權限不足或資源受保護{suffix}。", "AUTH_FAIL"
     if status_code == 404:
         return "找不到指定的儲存庫、Issue 或 Pull Request，或 Token 無權存取該資源 (HTTP 404)。", "ERROR"
+    if status_code == 410:
+        return "找不到該次執行的日誌：GitHub Actions 日誌已過期或已被清除 (HTTP 410 Gone)。", "ERROR"
     if status_code == 422:
         err_details: list[str] = []
         if isinstance(payload, dict) and isinstance(payload.get("errors"), list):

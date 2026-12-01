@@ -13,6 +13,9 @@ DEFAULT_API_BASE = "https://api.github.com"
 
 MAX_OUTPUT_CHARS = CONSTANTS.max_output_chars
 MAX_RESPONSE_BYTES = CONSTANTS.max_response_bytes
+JOB_LOG_MAX_DOWNLOAD_BYTES = CONSTANTS.github_job_log_max_download_bytes
+JOB_LOG_DEFAULT_TAIL_LINES = CONSTANTS.github_job_log_default_tail_lines
+JOB_LOG_MAX_TAIL_LINES = CONSTANTS.github_job_log_max_tail_lines
 
 _ALLOWED_PR_STATES = frozenset({"open", "closed", "all"})
 _ALLOWED_UPDATE_STATES = frozenset({"open", "closed"})
@@ -43,6 +46,8 @@ ALLOWED_JOB_FILTERS = frozenset({"latest", "all"})
 ALLOWED_DIFF_SIDES = frozenset({"LEFT", "RIGHT"})
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _REF_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_GITHUB_LOG_STORAGE_HOST_SUFFIXES = (".githubusercontent.com", ".blob.core.windows.net")
 _SEARCH_SCOPE_OVERRIDE_RE = re.compile(r"(?i)\b(?:repo|org|user)\s*:")
 _REDACT_BOUNDARY_BUFFER = 20480
 _MAX_ERROR_OUTPUT_CHARS = 1500
@@ -114,6 +119,31 @@ class GitHubRedactionPolicy(DefaultRedactionPolicy):
             notice = f"\n\n... [輸出已截斷：超過單次 {MAX_OUTPUT_CHARS} 字元上限。{hint}]"
             return output + notice, True
         return output, was_truncated
+
+    def sanitize_and_truncate_tail(self, raw_output: str, mask_val: str, hint: str) -> tuple[str, bool]:
+        """保留尾段輸出並先遮罩再截斷；超限時優先保留尾端錯誤訊息且避免切斷 [REDACTED...] 標記。"""
+        pre_limit = MAX_RESPONSE_BYTES
+        was_pre_sliced = pre_limit > 0 and len(raw_output) > pre_limit
+        sliced = raw_output[-pre_limit:] if was_pre_sliced else raw_output
+        redacted = self.redact(sliced, extra_secret=mask_val)
+        if was_pre_sliced:
+            drop_prefix = min(len(redacted), _REDACT_BOUNDARY_BUFFER)
+            redacted = redacted[drop_prefix:]
+
+        if len(redacted) <= MAX_OUTPUT_CHARS:
+            if was_pre_sliced:
+                notice = f"[... 前段輸出已截斷：超過單次 {MAX_OUTPUT_CHARS} 字元上限。{hint} ...]\n\n"
+                return notice + redacted, True
+            return redacted, False
+
+        start = len(redacted) - MAX_OUTPUT_CHARS
+        bracket_start = redacted.rfind("[REDACTED", max(0, start - 32), start + 1)
+        if bracket_start != -1 and bracket_start < start:
+            bracket_end = redacted.find("]", bracket_start, min(len(redacted), start + 32))
+            if bracket_end != -1 and bracket_end >= start:
+                start = bracket_start
+        notice = f"[... 前段輸出已截斷：超過單次 {MAX_OUTPUT_CHARS} 字元上限。{hint} ...]\n\n"
+        return notice + redacted[start:], True
 
     def clip_error_text(self, text: str, mask_val: str = "", limit: int = _MAX_ERROR_OUTPUT_CHARS) -> str:
         """遮罩敏感資訊並安全裁切錯誤訊息。"""
@@ -277,6 +307,40 @@ def validate_redirect_url(target_url: httpx.URL) -> None:
         return
 
     raise PermissionError("拒絕存取：啟用 GITHUB_ALLOWED_REPOS 時，禁止重導向至無法確認儲存庫歸屬的路徑。")
+
+
+def validate_commit_sha(sha: str) -> str:
+    """驗證 Commit SHA 格式（7~40 碼十六進位字元）並正規化為小寫。"""
+    cleaned = (sha or "").strip()
+    if not _COMMIT_SHA_RE.match(cleaned):
+        raise ValueError(f"無效的 head_sha 參數：{sha!r}（僅允許 7~40 碼十六進位 Commit SHA）。")
+    return cleaned.lower()
+
+
+def validate_log_download_redirect_url(target_url: httpx.URL) -> bool:
+    """驗證 Actions 日誌下載之重導向目標；回傳 True 代表外部官方預簽章儲存網域（須剝除認證）。"""
+    if target_url.scheme.lower() != "https":
+        raise PermissionError("拒絕存取：禁止重導向至非 HTTPS 端點。")
+    if target_url.userinfo:
+        raise PermissionError("拒絕存取：禁止重導向至含使用者憑證資訊之端點。")
+    if not target_url.host:
+        raise PermissionError("拒絕存取：重導向目標網址缺少主機名稱。")
+
+    expected = httpx.URL(get_api_base_url())
+    target_host = target_url.host.lower()
+    if target_host == expected.host.lower():
+        validate_redirect_url(target_url)
+        return False
+
+    target_port = target_url.port if target_url.port is not None else 443
+    if expected.host.lower() == "api.github.com" and target_port == 443 and not target_host.startswith("."):
+        for suffix in _GITHUB_LOG_STORAGE_HOST_SUFFIXES:
+            if target_host.endswith(suffix) and len(target_host) > len(suffix):
+                return True
+
+    # shortcut: GHES external storage domains are blocked by default;
+    # add an explicit allowlist env var if GHES redirects logs to separate object storage
+    raise PermissionError(f"拒絕存取：禁止將日誌下載重導向至未授權外部網域 {target_url.host!r}。")
 
 
 def validate_update_state(state: str) -> str:

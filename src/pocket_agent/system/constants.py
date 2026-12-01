@@ -174,6 +174,11 @@ SQLITE_INTRA_PAGE_UNUSED_WARN_RATIO = 0.30  # 單一物件頁內未用空間佔�
 SQLITE_LOW_CARDINALITY_MIN_ROWS = 1000  # sqlite_stat1 觸發低區分度索引預警之最小估算資料列數
 SQLITE_LOW_CARDINALITY_DUP_RATIO = 0.50  # 前導欄平均重複數佔資料列比例預警水位 (50%)
 
+# GitHub Actions Job 日誌查詢 MCP (github) 下載與擷取上限常數
+GITHUB_JOB_LOG_MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024  # 10 MB: Actions Job 原始日誌串流下載硬上限
+GITHUB_JOB_LOG_DEFAULT_TAIL_LINES = 200  # github_get_workflow_job_logs 預設回傳尾端行數
+GITHUB_JOB_LOG_MAX_TAIL_LINES = 1000  # github_get_workflow_job_logs 單次允許最大回傳行數
+
 
 # ==============================================================================
 # 5. 上下文預算與溢出管理常數 (Context Budget & Spillover Defaults)
