@@ -86,7 +86,18 @@
     "attachment_index_out_of_range": "附件編號超出範圍",
     "tool_not_found_suffix": "（不存在）",
     "tool_overwrite_required_suffix": "（已存在，需確認覆寫）",
-    "tool_target_not_found_suffix": "（未找到相符內容）"
+    "tool_target_not_found_suffix": "（未找到相符內容）",
+    "session_invalid_id": "無效的 Session ID 格式：{id}",
+    "session_id_not_found": "找不到指定對話（或簽章驗證失敗）：{id}",
+    "cli_resume_conflict": "--resume 與 -c/--conversation 不可同時使用。",
+    "exit_resume_hint": "可使用 --resume 恢復最近對話，或以下列指令恢復本次對話：",
+    "history_replay_header": "─── 歷史對話紀錄 ───",
+    "history_replay_footer": "─── 以上為歷史對話紀錄 ───",
+    "history_compacted_notice": "（較早對話已壓縮為摘要）",
+    "history_attachment_tag": "[附件：{name}]",
+    "history_images_tag": "[圖片 × {count}]",
+    "history_code_search_notice": "（已注入程式碼檢索上下文：{query}）",
+    "history_code_search_generic": "（已注入程式碼檢索上下文）"
   },
   "confirmation": {
     "accept_edits_enabled": "✓ 已啟用 Accept-edits 模式：本次對話自動允許檔案編輯",

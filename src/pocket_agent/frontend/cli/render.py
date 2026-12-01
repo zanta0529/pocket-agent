@@ -967,3 +967,17 @@ class CliRenderer:
         handler = self._EVENT_HANDLERS.get(kind)
         if handler is not None:
             handler(self, data)
+
+    def render_history(self, history: list[dict[str, Any]]) -> None:
+        """回放指定對話歷史至終端機。"""
+        from pocket_agent.frontend.cli.history_replay import replay_session_history
+
+        replay_session_history(self, history)
+
+    def exit_resume_hint(self, command: str) -> None:
+        """於正常離開時印出快速恢復本次對話的指令提示。"""
+        from pocket_agent.system.i18n import t
+
+        self.console.print()
+        self.console.print(Text(t("cli.exit_resume_hint"), style="dim"))
+        self.console.print(Text(plain(command), style="bold cyan"))

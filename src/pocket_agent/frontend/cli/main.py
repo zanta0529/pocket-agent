@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import shutil
+import sys
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Callable
@@ -235,21 +237,76 @@ def _sync_bg_state(agent: "Agent", state: "CliState", reader: "CliInput | None" 
         reader.invalidate()
 
 
-def _autosave_session(agent: "Agent", state: "CliState", renderer: "CliRenderer", silent: bool = False) -> None:
-    """對話結束或每輪完成時自動存檔（失敗不中斷流程）。"""
+def _autosave_session(agent: "Agent", state: "CliState", renderer: "CliRenderer", silent: bool = False) -> bool:
+    """對話結束或每輪完成時自動存檔（失敗不中斷流程，回傳是否成功落盤）。"""
     from pocket_agent.core.sessions import save_session
     from pocket_agent.system.i18n import t
 
     if not getattr(agent, "history", None):
-        return
+        return False
     if getattr(agent, "is_sensitive_session", False) is True:
         if not silent:
             renderer.message(t("cli.sensitive_session_warning"), "yellow")
-        return
+        return False
     try:
         save_session(state.session_id, agent.history)
+        return True
     except Exception:
-        pass  # 存檔失敗不中斷退出
+        return False  # 存檔失敗不中斷退出
+
+
+def resolve_resume_command(session_id: str) -> str:
+    """依目前執行環境推導最簡潔可執行的快速恢復指令。"""
+    from pocket_agent.system.paths import is_frozen, is_portable
+
+    argv0_stem = Path(sys.argv[0]).stem.lower() if sys.argv and sys.argv[0] else ""
+    if argv0_stem in ("pocket", "pocket-agent"):
+        cmd = argv0_stem
+    elif is_frozen():
+        cmd = "pocket" if shutil.which("pocket") else (Path(sys.executable).name or "PocketAgent-cli.exe")
+    elif is_portable():
+        if shutil.which("pocket"):
+            cmd = "pocket"
+        elif shutil.which("pocket-agent"):
+            cmd = "pocket-agent"
+        else:
+            cmd = "pocket.bat"
+    else:
+        if shutil.which("pocket"):
+            cmd = "pocket"
+        elif shutil.which("pocket-agent"):
+            cmd = "pocket-agent"
+        else:
+            cmd = "python -m pocket_agent"
+    return f"{cmd} -c {session_id}"
+
+
+def _restore_session_to_cli(
+    agent: "Agent",
+    state: "CliState",
+    renderer: "CliRenderer",
+    data: dict,
+) -> None:
+    """將已驗證的會話資料載入 Agent、同步狀態並回放歷史紀錄。"""
+    from pocket_agent.frontend.cli.state import sync_session_context
+    from pocket_agent.system.i18n import t
+
+    history = list(data.get("history") or [])
+    if callable(getattr(type(agent), "load_session_history", None)):
+        agent.load_session_history(history)
+    else:
+        agent.history = history
+    sync_session_context(state, agent, data["id"])
+    renderer.message(
+        t(
+            "cli.session_resumed",
+            title=data.get("title", t("cli.session_untitled")),
+            count=len(agent.history),
+        ),
+        "green",
+    )
+    if hasattr(renderer, "render_history"):
+        renderer.render_history(agent.history)
 
 
 async def send_turn(
@@ -392,7 +449,7 @@ async def conversation(
     reader: "CliInput",
     renderer: "CliRenderer",
     tools: list[str],
-) -> None:
+) -> bool:
     from pocket_agent.frontend.cli.commands import CommandHandler
     from pocket_agent.frontend.cli.interrupts import OperationInterrupted, run_operation
 
@@ -504,18 +561,28 @@ async def conversation(
             bg_mgr.on_job_finished = None
 
     # 對話結束，自動存檔
-    _autosave_session(agent, state, renderer)
+    return _autosave_session(agent, state, renderer)
 
 
 class CliFrontend(FrontendStrategy):
     """Scrollback-first CLI with separate input and rendering phases."""
 
-    def run(self, system_prompt: str = "You are a helpful assistant.", resume: bool = False) -> None:
-        exit_code = asyncio.run(self._run_cli(system_prompt, resume=resume))
+    def run(
+        self,
+        system_prompt: str = "You are a helpful assistant.",
+        resume: bool = False,
+        session_id: str | None = None,
+    ) -> None:
+        exit_code = asyncio.run(self._run_cli(system_prompt, resume=resume, session_id=session_id))
         if exit_code:
             raise SystemExit(exit_code)
 
-    async def _run_cli(self, system_prompt: str, resume: bool = False) -> int:
+    async def _run_cli(
+        self,
+        system_prompt: str,
+        resume: bool = False,
+        session_id: str | None = None,
+    ) -> int:
         import pathlib
 
         from pocket_agent.system.compat import setup_win_sigint_workaround
@@ -531,7 +598,7 @@ class CliFrontend(FrontendStrategy):
         from pocket_agent.extensions.mcp import MCPManager
         from pocket_agent.frontend.cli.input import CliInput
         from pocket_agent.frontend.cli.render import CliRenderer
-        from pocket_agent.frontend.cli.state import CliState, sync_session_context
+        from pocket_agent.frontend.cli.state import CliState
         from pocket_agent.system.auth import fetch_available_models, get_model, get_provider_client, load_config
         from pocket_agent.system.paths import set_active_session_id
 
@@ -556,6 +623,8 @@ class CliFrontend(FrontendStrategy):
         mcp = None
         agent = None
         state = None
+        preloaded_session: dict | None = None
+        resume_hint_session_id: str | None = None
         update_task: asyncio.Task | None = None
         update_exit_code = 0
         try:
@@ -616,6 +685,19 @@ class CliFrontend(FrontendStrategy):
                     if retry_count >= max_retries:
                         renderer.message(t("cli.unlock_too_many_retries"), "red")
                         return 0
+
+            if session_id is not None:
+                from pocket_agent.core.sessions import load_session
+
+                target_id = session_id.strip()
+                try:
+                    preloaded_session = load_session(target_id)
+                except ValueError:
+                    renderer.message(t("cli.session_invalid_id", id=session_id), "red")
+                    return 1
+                if preloaded_session is None:
+                    renderer.message(t("cli.session_id_not_found", id=target_id), "red")
+                    return 1
 
             mcp = MCPManager()
             startup = await mcp.start(on_start=lambda count: renderer.message(t("cli.mcp_initializing")))
@@ -687,27 +769,17 @@ class CliFrontend(FrontendStrategy):
             tools = list(mcp.list_tools())
             renderer.welcome(state, tools)
 
-            # F7：--resume 自動恢復最近 session
-            if resume:
+            # F7：-c <id> 或 --resume 自動恢復 session 並回放歷史對話
+            if preloaded_session is not None:
+                _restore_session_to_cli(agent, state, renderer, preloaded_session)
+            elif resume:
                 from pocket_agent.core.sessions import list_sessions, load_session
 
                 sessions = list_sessions()
                 if sessions:
                     latest = load_session(sessions[0]["id"])
                     if latest and latest.get("history"):
-                        if callable(getattr(type(agent), "load_session_history", None)):
-                            agent.load_session_history(latest["history"])
-                        else:
-                            agent.history = list(latest["history"])
-                        sync_session_context(state, agent, latest["id"])
-                        renderer.message(
-                            t(
-                                "cli.session_resumed",
-                                title=latest.get("title", t("cli.session_untitled")),
-                                count=len(agent.history),
-                            ),
-                            "green",
-                        )
+                        _restore_session_to_cli(agent, state, renderer, latest)
                 else:
                     renderer.message(t("cli.session_not_found"), "dim")
 
@@ -732,9 +804,17 @@ class CliFrontend(FrontendStrategy):
                 update_task = asyncio.create_task(_bg_auto_update())
 
             # F6：Ctrl+L 清屏後重印 banner
-            await conversation(
+            saved_on_exit = await conversation(
                 agent, state, CliInput(state, agent=agent, on_clear_screen=renderer.banner), renderer, tools
             )
+            if (
+                saved_on_exit is True
+                and state is not None
+                and not state.pending_update_restart
+                and not state.logged_out
+                and getattr(agent, "is_sensitive_session", False) is not True
+            ):
+                resume_hint_session_id = state.session_id
         except Exception as exc:
             from pocket_agent.system.i18n import t
 
@@ -784,4 +864,6 @@ class CliFrontend(FrontendStrategy):
                 except Exception as apply_exc:
                     log.warning("啟動更新套用腳本失敗：%s", apply_exc)
             set_active_session_id(None)
+            if resume_hint_session_id and update_exit_code == 0 and hasattr(renderer, "exit_resume_hint"):
+                renderer.exit_resume_hint(resolve_resume_command(resume_hint_session_id))
         return update_exit_code

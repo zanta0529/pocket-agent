@@ -146,7 +146,7 @@ Once started, the CLI displays an interactive conversation prompt with a live bo
 | **Tab / Arrow Keys**            | Auto-complete commands/paths and navigate interactive selection menus.                                   |
 | **Ctrl+L**                      | Clear terminal screen while preserving conversation history.                                             |
 | **Ctrl+C**                      | While typing: clear input buffer (keeps attachments); during execution: interrupt active foreground agent/subagent (does not cancel `/bg` jobs; use `/jobs cancel`). |
-| **Ctrl+D** or `/exit`           | Safely close and exit the application.                                                                   |
+| **Ctrl+D** or `/exit`           | Safely close and exit the application (prints a `-c <session_id>` resume command when the session is saved). |
 
 ---
 
@@ -158,11 +158,11 @@ Type any of the following `/` commands at the prompt:
 
 - `/model`: Open an interactive selector to switch providers and models (`openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`).
 - `/reasoning [auto|high|medium|low|none]` (or `/effort`): Adjust LLM reasoning effort on the fly (defaults to `auto`; opens an interactive menu when called without arguments).
-- `/session`: Open a paginated interactive session manager to browse, load, or delete saved conversations.
+- `/session`: Open a paginated interactive session manager to browse, load (replaying conversation history), or delete saved conversations.
 - `/prune [<days> | --keep <count>]` (or `/session prune`): Clean up expired or excess session history (defaults to older than 30 days or keeping latest 20; protects active session and requires confirmation).
 - `/new`: Start a clean new conversation (auto-saves the previous session and resets context, attachments, and counters).
 - `/rename <new_title>`: Rename the current session title for easier identification in `/session`.
-- `/resume` (CLI flag): Run `pocket --resume` to automatically resume the most recent session at startup.
+- `--resume` / `-c <session_id>` (CLI flags): Run `pocket --resume` to restore the latest session at startup, or `pocket -c <session_id>` (`--conversation <session_id>`) to load a specific session (mutually exclusive; `-c` fails fast on missing or invalid IDs). Both replay conversation history on screen, and normal exit prints a copy-ready `-c <session_id>` command when saved.
 - `/compact`: Summarize and compact middle conversation history to reclaim context window space.
 - `/clear`: Clear in-memory conversation history while keeping pending attachments and Session ID.
 - `/usage` (or `/quota`): Display cumulative token usage, context window status, and provider quota (when supported).

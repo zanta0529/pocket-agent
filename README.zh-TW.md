@@ -146,7 +146,7 @@ pocket setup
 | **Tab / 方向鍵**              | 候選詞自動補齊、在互動選單中移動光棒。                                                                 |
 | **Ctrl+L**                    | 清除終端機畫面顯示，保留歷史對話脈絡。                                                                 |
 | **Ctrl+C**                    | 輸入文字時：清空當前輸入框（不清除待送附件）；長任務執行時：中斷前景執行中的子代理或主代理（不影響背景 `/bg` 工作，取消背景工作請用 `/jobs cancel`）。 |
-| **Ctrl+D** 或 `/exit`         | 關閉並安全退出應用程式。                                                                               |
+| **Ctrl+D** 或 `/exit`         | 關閉並安全退出應用程式（若對話已存檔，將顯示 `-c <session_id>` 快速恢復指令）。                         |
 
 ---
 
@@ -158,11 +158,11 @@ pocket setup
 
 - `/model`：啟動互動式選單，即時切換服務供應商與模型（支援 `openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。
 - `/reasoning [auto|high|medium|low|none]` (或 `/effort`)：即時調整 LLM 推理強度（預設 `auto` 交由模型／供應商決定；不帶參數時開啟互動選單，目前狀態同步顯示於底部狀態列）。
-- `/session`：啟動歷史對話光棒管理選單，支援分頁檢視、載入與刪除。
+- `/session`：啟動歷史對話光棒管理選單，支援分頁檢視、載入（並同步回放歷史對話）與刪除。
 - `/prune [<天數> | --keep <筆數>]` (或 `/session prune`)：手動清理過期或過多的歷史對話（預設清理超過 30 天或僅保留最近 20 筆，永遠保護進行中的對話並須二次確認）。
 - `/new`：結束當前會話並開啟全新乾淨對話（自動原子性保存舊紀錄，完整重設上下文記憶、待送附件與用量）。
 - `/rename <新標題>`：重新命名當前對話主題，便於日後在 `/session` 中識別。
-- `/resume`（啟動參數）：若想在啟動時直接接續上次未完成對話，可執行 `pocket --resume`。
+- `--resume` / `-c <session_id>`（啟動參數）：執行 `pocket --resume` 可自動恢復最近一次對話，或執行 `pocket -c <session_id>`（`--conversation <session_id>`）載入指定會話（兩者互斥，`-c` 查無或格式／簽章無效時直接報錯結束）。兩者皆會將前次對話紀錄回放至畫面，且正常離開已存檔對話時會顯示可直接複製的 `-c <session_id>` 恢復指令。
 - `/compact`：呼叫 AI 執行歷史對話摘要與修剪，快速回收 Context 視窗容量。
 - `/clear`：僅清空記憶體中的對話歷史，保留當前待送附件與 Session ID。
 - `/usage` (或 `/quota`)：顯示當前對話累計 Token 消耗量與上下文視窗水位。

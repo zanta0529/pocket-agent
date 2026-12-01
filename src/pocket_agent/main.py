@@ -36,16 +36,21 @@ load_dotenv(env_path())
 @click.option("--cli", "--console", "--tui", is_flag=True, help="終端機模式（舊相容參數，現為預設）")
 @click.option("--system", default="You are a helpful assistant.", help="System prompt")
 @click.option("--resume", is_flag=True, help="啟動時自動恢復最近一次 session")
-def main(ctx, cli, system, resume):
+@click.option("-c", "--conversation", "session_id", default=None, help="啟動時載入指定 Session ID 並回放對話紀錄")
+def main(ctx, cli, system, resume, session_id):
     """Pocket Agent — 用 OpenAI 帳號登入，不需要 API Key"""
     from pocket_agent.system.updater import update_manager
 
     update_manager.consume_launcher_env()
     if ctx.invoked_subcommand is None:
+        if resume and session_id:
+            from pocket_agent.system.i18n import t
+
+            raise click.UsageError(t("cli.cli_resume_conflict"))
         from pocket_agent.frontend import CliFrontend
 
         strategy = CliFrontend()
-        strategy.run(system, resume=resume)
+        strategy.run(system, resume=resume, session_id=session_id)
 
 
 @main.command()
