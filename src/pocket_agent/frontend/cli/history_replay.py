@@ -5,11 +5,11 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from rich.markdown import Markdown
 from rich.text import Text
 
 from pocket_agent.core.tool_registry import classify_tool_result
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
+from pocket_agent.frontend.cli.markdown_stream import create_cli_renderable
 from pocket_agent.system.i18n import t
 
 if TYPE_CHECKING:
@@ -247,7 +247,7 @@ class _AssistantMessageRenderer(_HistoryItemRenderer):
         if not state.assistant_header_printed:
             renderer.console.print(Text("● Pocket Agent", style="bold #B8860B"))
             state.assistant_header_printed = True
-        renderer.console.print(Markdown(text))
+        renderer.console.print(create_cli_renderable(text))
 
 
 _REPLAY_HANDLERS: tuple[_HistoryItemRenderer, ...] = (
