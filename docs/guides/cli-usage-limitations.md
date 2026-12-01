@@ -113,3 +113,16 @@
 - **管家維護機制 (Housekeeping)**：
   - **自動清理**：預設每 24 小時於啟動時自動檢查並淘汰超過 TTL（預設 7 天）或超出容量上限（預設 50 MB / 100 檔）的暫存日誌與過期截圖。
   - **手動清理**：可隨時於 CLI 輸入 `/clean` 指令，系統將對全域 `~/.pocket-agent/workspaces/` 下的所有工作區進行批次巡檢與空間釋放。
+
+## 執行邊界與安全隔離對照 (Execution & Isolation Boundaries)
+
+為了避免將「指令確認」、「行程清理」與「完整 OS 沙盒」混為一談，下表明確區分各類工具的實際執行位置與技術邊界：
+
+| 工具／執行模式 | 使用者批准了什麼 | 實際在哪裡執行 | 技術上限制了什麼（與未限制什麼） |
+| :--- | :--- | :--- | :--- |
+| **原生檔案工具 (`fs`)** | 依 `Accept-edits` 與工作區路徑規則放行讀寫 | **本機主行程**（Python 直接 I/O） | 限制工作區邊界、敏感路徑黑名單與編碼／大小上限；**不受 `system.use_sandbox`（Docker／WSL）隔離**。 |
+| **本機 Shell (`run_command`)** | 單次指令內容（或白名單前綴／`CAUTION` 警示） | 預設為**本機子行程**；設 `system.use_sandbox` 時為 `wsl`／`docker exec` | 預設具備本機行程樹清理（Windows Job Object／POSIX PGID）、逾時與 1 MB 緩衝熔斷，**非檔案或網路沙盒**；`wsl` 預設仍可存取掛載之 Windows 磁碟。 |
+| **內建／外部 MCP 伺服器** | Default-Deny 逐次確認（僅 `safe_read_tools` 免確認；寫入／高風險強制確認） | 本機 Stdio 子行程或遠端 HTTP／SSE 端點 | 受各伺服器自身策略約束（如唯讀 SQL Guard、`GITHUB_ALLOWED_REPOS`、URL 守衛、記憶機密攔截）；**不受 `system.use_sandbox` 隔離**。 |
+| **唯讀子代理（前景 `/<name>` vs 背景 `/bg`）** | 前景共用確認橋接；背景模式**嚴格唯讀免確認**（`on_confirm=None`） | 主程序獨立 `Agent` 會話（獨立 `CancellationScope`） | 上下文隔離、禁止無限遞迴再開子代理；背景模式自動排除寫入、Shell 與非 `safe_read_tools` 工具，**仍與主程序共用本機檔案系統檢視權限**。 |
+
+> 若需了解 MCP 伺服器的專屬安全策略與參數注入機制，請參閱：[MCP 伺服器掛載與注入機制](../architecture/mcp-architecture.md)。

@@ -179,6 +179,15 @@ GITHUB_JOB_LOG_MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024  # 10 MB: Actions Job 原�
 GITHUB_JOB_LOG_DEFAULT_TAIL_LINES = 200  # github_get_workflow_job_logs 預設回傳尾端行數
 GITHUB_JOB_LOG_MAX_TAIL_LINES = 1000  # github_get_workflow_job_logs 單次允許最大回傳行數
 
+# 長期記憶 MCP (memory) 範圍容量與輸出上限常數
+MEMORY_MAX_ENTRIES_PER_SCOPE = 200  # 單一記憶範圍 (workspace / global) 最多儲存筆數
+MEMORY_MAX_KEY_CHARS = 120  # 單筆記憶鍵名最大字元數
+MEMORY_MAX_VALUE_CHARS = 1000  # 單筆記憶內容最大字元數
+MEMORY_DEFAULT_TOP_K = 5  # memory_search 預設回傳筆數
+MEMORY_MAX_TOP_K = 20  # memory_search 單次最大回傳筆數
+MEMORY_MAX_RETRIEVE_ITEMS = 50  # memory_retrieve_context 單次最大回傳筆數
+MEMORY_MAX_FILE_BYTES = 512 * 1024  # 512 KB: 單一記憶 JSON 檔案大小上限
+
 
 # ==============================================================================
 # 5. 上下文預算與溢出管理常數 (Context Budget & Spillover Defaults)
