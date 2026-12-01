@@ -280,6 +280,11 @@ def test_mcp_manager_strips_github_token_and_clears_cache_on_conn_auth():
             "octocat/hello run#77",
         ),
         (
+            "github_get_workflow_job_logs",
+            '{"owner": "octocat", "repo": "hello", "job_id": 88}',
+            "octocat/hello job#88",
+        ),
+        (
             "github_get_file_content",
             '{"owner": "octocat", "repo": "hello", "path": "src/main.py", "ref": "dev"}',
             "octocat/hello:src/main.py@dev",
@@ -1521,3 +1526,241 @@ def test_confirmation_previews_and_renderer_summaries_for_new_github_tools():
         ("mcp__github__github_create_issue", {"owner": "octocat", "repo": "hello", "title": "Bug", "body": "Detail"}),
     )
     assert "動作：建立 GitHub Issue" in issue_fmt
+
+
+def test_github_workflow_runs_head_sha_filter(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test_pat_value_999")
+
+    with patch("mcp_servers.github.client.create_http_client") as mock_factory:
+        bad_short = asyncio.run(github_mcp.github_list_workflow_runs("octocat", "hello", head_sha="abc12"))
+        bad_chars = asyncio.run(github_mcp.github_list_workflow_runs("octocat", "hello", head_sha="not-a-sha!"))
+    assert bad_short.startswith("[ERROR]")
+    assert bad_chars.startswith("[ERROR]")
+    mock_factory.assert_not_called()
+
+    cm_runs, recorded_runs = _mock_http_client(
+        json_data={
+            "total_count": 1,
+            "workflow_runs": [
+                {
+                    "id": 9002,
+                    "run_number": 46,
+                    "display_title": "PR CI",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "head_branch": "feat/logs",
+                    "head_sha": "abcdef1234567890",
+                    "event": "pull_request",
+                    "created_at": "2026-12-01T00:00:00Z",
+                },
+            ],
+        },
+    )
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_runs):
+        out_runs = asyncio.run(
+            github_mcp.github_list_workflow_runs("octocat", "hello", head_sha="ABCDEF1234"),
+        )
+    assert "#46 [completed/failure] PR CI (id=9002)" in out_runs
+    assert dict(recorded_runs[0].url.params) == {
+        "per_page": "20",
+        "page": "1",
+        "head_sha": "abcdef1234",
+    }
+
+
+@pytest.mark.parametrize(
+    "storage_url",
+    [
+        "https://pipelinesghubeus1.actions.githubusercontent.com/logs/123?sig=SecretSasToken123",
+        "https://prod.blob.core.windows.net/logs/456?sig=BlobSasSecret999",
+    ],
+)
+def test_github_get_workflow_job_logs_redirects_strips_auth_and_redacts(monkeypatch, storage_url):
+    active_tok = "active_pat_secret_token_999"
+    monkeypatch.setenv("GITHUB_TOKEN", active_tok)
+    recorded_reqs: list[httpx.Request] = []
+    log_text = (
+        "\ufeff2026-12-01T00:00:01Z Set up job\n"
+        "2026-12-01T00:00:02Z Run pytest\n"
+        f"2026-12-01T00:00:03Z \x1b[31mERROR\x1b[0m token={active_tok}\n"
+        "2026-12-01T00:00:04Z api_key=SuperSecretLogKey123\n"
+        "2026-12-01T00:00:05Z Process completed with exit code 1.\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        recorded_reqs.append(request)
+        if len(recorded_reqs) == 1:
+            return httpx.Response(302, headers={"location": storage_url})
+        return httpx.Response(200, text=log_text)
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(handler)):
+        out = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 88, tail_lines=3))
+
+    assert len(recorded_reqs) == 2
+    assert "authorization" in recorded_reqs[0].headers
+    assert "authorization" not in recorded_reqs[1].headers
+    assert "cookie" not in recorded_reqs[1].headers
+    assert "Workflow Job 日誌（octocat/hello#88 | 共掃描 5 行，顯示 3 行 | 模式：tail）" in out
+    assert "Set up job" not in out
+    assert "\x1b[" not in out
+    assert active_tok not in out
+    assert "SuperSecretLogKey123" not in out
+    assert "[REDACTED_TOKEN]" in out
+    assert "[REDACTED]" in out
+    assert "Process completed with exit code 1." in out
+
+
+def test_github_get_workflow_job_logs_filters_and_zero_hit(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test_pat_value_999")
+    lines = [f"step line {i}" for i in range(1, 31)]
+    lines[6] = "##[error]AssertionError: expected 1 == 2"
+    lines[24] = "FAILED tests/test_demo.py::test_x - RuntimeError"
+    raw_log = "\n".join(lines)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=raw_log)
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(handler)):
+        out_err = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 91, errors_only=True))
+    assert "模式：errors_only" in out_err
+    assert "L7: ##[error]AssertionError: expected 1 == 2" in out_err
+    assert "L25: FAILED tests/test_demo.py::test_x - RuntimeError" in out_err
+    assert "\n---\n" in out_err
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(handler)):
+        out_kw = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 91, keyword="TEST_DEMO"))
+    assert "模式：keyword" in out_kw
+    assert "L25: FAILED tests/test_demo.py::test_x - RuntimeError" in out_kw
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(handler)):
+        out_zero = asyncio.run(
+            github_mcp.github_get_workflow_job_logs(
+                "octocat",
+                "hello",
+                91,
+                keyword="SENSITIVE_SECRET_KEYWORD_XYZ",
+            ),
+        )
+    assert "未找到符合條件的項目" in out_zero
+    assert "SENSITIVE_SECRET_KEYWORD_XYZ" not in out_zero
+
+
+@pytest.mark.parametrize(
+    "bad_location",
+    [
+        "http://pipelines.actions.githubusercontent.com/log",
+        "https://user:pass@pipelines.actions.githubusercontent.com/log",
+        "https://evil.example.com/log",
+        "https://pipelines.actions.githubusercontent.com:8443/log",
+    ],
+)
+def test_github_get_workflow_job_logs_blocks_unsafe_redirects(monkeypatch, tmp_path, bad_location):
+    monkeypatch.setenv("GITHUB_TOKEN", "test_pat_value_999")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"location": bad_location})
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(handler)):
+        out = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 77))
+
+    assert out.startswith("[ERROR] 拒絕存取")
+    assert len(seen) == 1
+    audit_text = (tmp_path / "agent.log").read_text(encoding="utf-8")
+    assert "status=BLOCKED" in audit_text
+
+
+def test_github_get_workflow_job_logs_blocks_double_external_redirect_and_ghes_external(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_TOKEN", "test_pat_value_999")
+
+    def double_redirect_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com":
+            return httpx.Response(
+                302,
+                headers={"location": "https://pipelines.actions.githubusercontent.com/step1?sig=1"},
+            )
+        return httpx.Response(
+            302,
+            headers={"location": "https://pipelines.actions.githubusercontent.com/step2?sig=2"},
+        )
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(double_redirect_handler)):
+        out_double = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 78))
+    assert out_double.startswith("[ERROR] 拒絕存取")
+    assert "禁止再次重導向" in out_double
+
+    monkeypatch.setenv("GITHUB_API_BASE_URL", "https://github.corp.com/api/v3")
+
+    def ghes_external_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers={"location": "https://pipelines.actions.githubusercontent.com/logs/99"},
+        )
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(ghes_external_handler)):
+        out_ghes = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 79))
+    assert out_ghes.startswith("[ERROR] 拒絕存取")
+    audit_text = (tmp_path / "agent.log").read_text(encoding="utf-8")
+    assert "status=BLOCKED" in audit_text
+
+
+def test_github_get_workflow_job_logs_stream_limit_and_tail_truncation(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test_pat_value_999")
+    monkeypatch.setattr(gh_security, "JOB_LOG_MAX_DOWNLOAD_BYTES", 1024)
+    stream = _CountingChunkStream(b"ok line\n" * 32, total_chunks=20)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=stream)
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(handler)):
+        out = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 80, tail_lines=10))
+
+    assert stream.closed is True
+    assert stream.chunks_yielded < 20
+    assert "下載上限" in out
+    assert "ok line" in out
+
+    long_pem = _make_dummy_pem(3400, "TAIL_PEM_SECRET")
+    tail_secret = "ghp_1234567890abcdefghijklmnop"
+    raw = long_pem + "\n" + ("A" * (gh_security.MAX_OUTPUT_CHARS + 2000)) + f"\n{tail_secret}\nFINAL_TEST_ERROR\n"
+    out_tail, truncated = gh_security.GITHUB_REDACTION.sanitize_and_truncate_tail(raw, "test_pat_value_999", "hint")
+    assert truncated is True
+    assert "前段輸出已截斷" in out_tail
+    assert "FINAL_TEST_ERROR" in out_tail
+    assert "ghp_1234567890" not in out_tail
+    assert "[REDACTED_TOKEN]" in out_tail
+
+
+def test_github_get_workflow_job_logs_http_errors_and_sas_redaction(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_TOKEN", "test_pat_value_999")
+
+    cm_410, _ = _mock_http_client(json_data={"message": "Gone"}, status_code=410)
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_410):
+        out_410 = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 81))
+    assert "HTTP 410 Gone" in out_410
+
+    cm_403, _ = _mock_http_client(json_data={"message": "Resource not accessible by integration"}, status_code=403)
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_403):
+        out_403 = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 82))
+    assert "Actions: Read" in out_403
+
+    cm_401, _ = _mock_http_client(json_data={"message": "Bad credentials"}, status_code=401)
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_401):
+        out_401 = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 83))
+    assert "[CONN_AUTH]" in out_401
+    assert gh_client.CREDS_CACHE.get("GITHUB_TOKEN") == ""
+
+    def sas_error_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com":
+            return httpx.Response(
+                302,
+                headers={"location": "https://prod.blob.core.windows.net/logs/999?sig=SecretSasToken123"},
+            )
+        return httpx.Response(500, text="Internal Server Error")
+
+    with patch("mcp_servers.github.client.create_http_client", lambda: _transport_client_cm(sas_error_handler)):
+        out_500 = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 84))
+    assert out_500.startswith("[ERROR]")
+    assert "SecretSasToken123" not in out_500
+    assert "SecretSasToken123" not in (tmp_path / "agent.log").read_text(encoding="utf-8")

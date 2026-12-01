@@ -25,7 +25,7 @@
 
 ## 快速開始與 `mcp_config.yaml` 設定
 
-在專案設定檔 `mcp_config.yaml` 的 `servers:` 區段加入以下設定（21 項唯讀工具建議列入 `safe_read_tools`；6 項寫入工具**不應列入**以強制保留互動預覽確認）：
+在專案設定檔 `mcp_config.yaml` 的 `servers:` 區段加入以下設定（21 項唯讀中繼資料工具建議列入 `safe_read_tools`；`github_get_workflow_job_logs`（回傳外部 CI 原始日誌）與 6 項寫入工具預設**不建議列入**以保留互動預覽確認）：
 
 ```yaml
 servers:
@@ -70,11 +70,11 @@ servers:
 | `GITHUB_ALLOWED_REPOS` | `""` | 允許存取之儲存庫白名單（逗號分隔 `owner/repo`，不分大小寫）；留空時允許存取該 Token 授權範圍內之儲存庫 |
 | `GITHUB_API_BASE_URL` | `""` | 企業自架 GitHub Enterprise Server（GHES）之 API 基底網址（須為 HTTPS 且不可含查詢參數或使用者憑證）；留空時使用官方 `https://api.github.com` |
 
-啟動 PocketAgent 後，可在 CLI 輸入 `/mcp` 確認 `github` 已掛載 27 個工具，或輸入 `/mcp github_prepare_pr_context` 檢視單一工具說明。
+啟動 PocketAgent 後，可在 CLI 輸入 `/mcp` 確認 `github` 已掛載 28 個工具，或輸入 `/mcp github_prepare_pr_context` 檢視單一工具說明。
 
 ---
 
-## 工具清單速查（共 27 項：21 項唯讀 ＋ 6 項強制確認寫入）
+## 工具清單速查（共 28 項：22 項唯讀 ＋ 6 項強制確認寫入）
 
 ### 1. Pull Request 檢索與上下文準備（唯讀）
 | 工具名稱 | 用途說明 | 主要參數 |
@@ -91,8 +91,9 @@ servers:
 | :--- | :--- | :--- |
 | `github_get_pr_checks` | 查詢指定 Commit SHA、分支或標籤的 GitHub Actions／CI Check Runs 狀態（含 `check_run_id` 與摘要） | `owner`、`repo`、`ref`、`per_page`、`page` |
 | `github_get_check_annotations` | 取得指定 Check Run 的詳細錯誤／警告註記（檔案、行號與訊息） | `owner`、`repo`、`check_run_id`、`per_page`、`page` |
-| `github_list_workflow_runs` | 列出指定儲存庫的 GitHub Actions Workflow 執行紀錄 | `owner`、`repo`、`branch`、`status`、`event`、`per_page`、`page` |
+| `github_list_workflow_runs` | 列出指定儲存庫的 GitHub Actions Workflow 執行紀錄 | `owner`、`repo`、`branch`、`status`、`event`、`head_sha`、`per_page`、`page` |
 | `github_get_workflow_run_jobs` | 查詢指定 Workflow Run 內的 Jobs 與 Steps 執行狀態 | `owner`、`repo`、`run_id`、`filter_mode`、`per_page`、`page` |
+| `github_get_workflow_job_logs` | 唯讀下載並篩選指定 Actions Job 的原始執行日誌（需 `Actions: Read` 權限；預設不建議列入 `safe_read_tools`） | `owner`、`repo`、`job_id`、`tail_lines`、`keyword`、`errors_only` |
 
 ### 3. Issue 與討論串檢索（唯讀）
 | 工具名稱 | 用途說明 | 主要參數 |
@@ -131,7 +132,7 @@ servers:
 | :--- | :--- | :--- |
 | **範本感知建立 PR** | `github_prepare_pr_context` ＋ `github_create_pr` | 「幫我準備 `org/repo` 從 `feat/auth` 到 `main` 的 PR 範本與變更摘要，草擬標題與內文後建立 Draft PR。」 |
 | **深度 Code Review 與行內審查** | `github_get_pr` ＋ `github_get_pr_files` ＋ `github_create_pr_review` | 「檢視 `org/repo` PR #128 的變更檔案與 Diff，整理潛在風險並以 `COMMENT` 提交行內審查意見。」 |
-| **排查 CI／Actions 失敗根因** | `github_get_pr_checks` ＋ `github_get_check_annotations` ＋ `github_list_workflow_runs` ＋ `github_get_workflow_run_jobs` | 「查一下 PR #128 失敗的 CI Check 與 Annotations，並對照最近一次 Workflow Run 的失敗 Step。」 |
+| **排查 CI／Actions 失敗根因** | `github_get_pr_checks` ＋ `github_get_check_annotations` ＋ `github_list_workflow_runs` ＋ `github_get_workflow_run_jobs` ＋ `github_get_workflow_job_logs` | 「查一下 PR #128 失敗的 CI Check、Annotations 與對應 Job 的錯誤日誌。」 |
 | **Issue 分類與重複問題排查** | `github_list_issues` ＋ `github_search_issues` ＋ `github_read_issue` ＋ `github_read_comments` | 「在 `org/repo` 搜尋和 `timeout` 相關的歷史 Issue 與討論串，確認是否為已知問題。」 |
 | **跨分支變更追查與遠端讀檔** | `github_list_commits` ＋ `github_get_file_content` ＋ `github_list_branches` | 「列出 `org/repo` 在 `release/v2` 分支近 10 筆針對 `src/` 的 Commit，並讀取該分支的 `pyproject.toml`。」 |
 | **Release 整理與標籤核對** | `github_list_releases` ＋ `github_list_tags` | 「比對 `org/repo` 最近的 Git Tags 與正式 Releases，整理兩者之間的差異。」 |

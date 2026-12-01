@@ -110,6 +110,9 @@ class McpConstants:
     sqlite_intra_page_unused_warn_ratio: float = 0.30
     sqlite_low_cardinality_min_rows: int = 1000
     sqlite_low_cardinality_dup_ratio: float = 0.50
+    github_job_log_max_download_bytes: int = 10 * 1024 * 1024
+    github_job_log_default_tail_lines: int = 200
+    github_job_log_max_tail_lines: int = 1000
 
 
 def load_constants() -> McpConstants:
@@ -199,6 +202,9 @@ def load_constants() -> McpConstants:
             sqlite_intra_page_unused_warn_ratio=sys_const.SQLITE_INTRA_PAGE_UNUSED_WARN_RATIO,
             sqlite_low_cardinality_min_rows=sys_const.SQLITE_LOW_CARDINALITY_MIN_ROWS,
             sqlite_low_cardinality_dup_ratio=sys_const.SQLITE_LOW_CARDINALITY_DUP_RATIO,
+            github_job_log_max_download_bytes=sys_const.GITHUB_JOB_LOG_MAX_DOWNLOAD_BYTES,
+            github_job_log_default_tail_lines=sys_const.GITHUB_JOB_LOG_DEFAULT_TAIL_LINES,
+            github_job_log_max_tail_lines=sys_const.GITHUB_JOB_LOG_MAX_TAIL_LINES,
         )
     except ImportError:
         return McpConstants()

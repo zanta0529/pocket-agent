@@ -306,6 +306,8 @@ def _extract_github_target(_name_lower: str, parsed: dict[str, Any]) -> tuple[st
         return f"{base_repo} check#{parsed['check_run_id']}", False
     if parsed.get("run_id") is not None and str(parsed["run_id"]).strip():
         return f"{base_repo} run#{parsed['run_id']}", False
+    if parsed.get("job_id") is not None and str(parsed["job_id"]).strip():
+        return f"{base_repo} job#{parsed['job_id']}", False
     if parsed.get("path") and str(parsed["path"]).strip():
         path_s = str(parsed["path"]).strip()
         ref_s = str(parsed.get("ref") or "").strip()

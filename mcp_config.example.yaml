@@ -80,6 +80,7 @@ servers:
   #     BROWSER_TIMEOUT_MS: "15000"            # 單次頁面操作逾時毫秒數（3000 ~ 60000）
 
   # GitHub 整合（提供 PR/Issue 檢索更新、行內審查、Actions CI 診斷與儲存庫唯讀探索；GITHUB_TOKEN 留空時於執行期隱藏詢問）
+  # （註：github_get_workflow_job_logs 會回傳外部 CI 原始日誌，預設不列入 safe_read_tools 以保留使用者互動確認；若於受信任專案啟用請搭配 GITHUB_ALLOWED_REPOS）
   # github:
   #   transport: stdio
   #   command: python
