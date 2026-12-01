@@ -427,7 +427,7 @@ Pocket Agent 的解決方案：
 
 - **零跨工作區汙染與無自動注入**：`workspace` 記憶依 `<slug>-<sha256_12>` 隔離存於 `~/.pocket-agent/workspaces/<slug>/memory.json`，`global` 記憶存於 `~/.pocket-agent/memory.json`；`scope="all"` 僅合併**當前工作區 ＋ 全域偏好**（同名鍵由當前工作區覆蓋），絕不讀取其他工作區。所有記憶皆須透過 MCP 工具顯式讀取，不自動注入主代理提示詞。
 - **雙向機密防護與容量熔斷**：`MemoryRedactionPolicy` 於寫入前阻斷敏感欄位鍵名（`SENSITIVE_COL_RE`）與 PEM／Token／內嵌帳密 URL／敏感鍵值對；讀取回傳前強制遮罩並截斷至 `12,000` 字元；單一範圍限制 `200` 筆、單檔限制 `512 KB`，寫入採同目錄暫存檔 ＋ `os.replace` 原子替換並拒絕 UNC／符號連結路徑。
-- **快速退出機制（Opt-out）與集中稽核**：透過 `MEMORY_ENABLED=false` 可立即停用所有讀寫而不更動設定檔結構；所有操作與安全攔截均記錄於 `agent.log` `[AUDIT] [MCP:memory]`（不記錄 `value` 明文）。
+- **快速退出機制（Opt-out）與集中稽核**：透過 `MEMORY_ENABLED=false` 可立即停用所有讀寫而不更動設定檔結構；所有操作與安全攔截均記錄於 `agent.log` `[AUDIT] [MCP:memory]`（僅記錄操作、狀態與適用的範圍標籤、結果代碼或筆數，不記錄記憶鍵值、搜尋字串、未驗證參數或例外訊息）。
 
 ### 3. 環境變數與配置參數表 (`servers.memory.env`)
 

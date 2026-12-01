@@ -120,6 +120,32 @@ def test_memory_blocks_secrets_on_write_and_audits(tmp_path, key, value):
     assert "ghp_1234567890" not in audit_text
 
 
+def test_memory_audit_records_metadata_without_payload(monkeypatch, tmp_path):
+    key = "private-memory-key"
+    value = "private-memory-value"
+    invalid_scope = "private-invalid-scope"
+    error_detail = "private-storage-error"
+    query = "private-search-query"
+
+    assert memory_mcp.memory_store_fact(key, value).startswith("已成功")
+    memory_mcp.memory_search(query)
+    assert memory_mcp.memory_delete_fact(key, scope=invalid_scope).startswith("[ERROR]")
+
+    def fail_put(*_args: object) -> bool:
+        raise OSError(error_detail)
+
+    monkeypatch.setattr(mem_store.JsonMemoryStore, "put", fail_put)
+    assert memory_mcp.memory_store_fact(key, value).startswith("[ERROR]")
+
+    audit_text = (tmp_path / "agent.log").read_text(encoding="utf-8")
+    assert "tool=memory_store_fact status=OK target=workspace" in audit_text
+    assert "tool=memory_store_fact status=ERROR" in audit_text
+    assert "tool=memory_delete_fact status=ERROR" in audit_text
+    assert "tool=memory_search status=OK target=all" in audit_text
+    for payload in (key, value, invalid_scope, error_detail, query):
+        assert payload not in audit_text
+
+
 def test_memory_redacts_legacy_or_manual_secrets_on_read(tmp_path):
     ws_dir = tmp_path / "workspace_alpha"
     slug = mem_store.compute_workspace_slug(ws_dir)

@@ -85,4 +85,4 @@ servers:
 
 1. **優先 `memory_search`、維持按需查詢**：日常對話建議優先讓模型呼叫 `memory_search(scope="all")` 以關鍵字精準取回少量相關條目，僅在需要盤點時才使用 `memory_retrieve_context`；所有記憶皆採顯式工具呼叫，絕不自動注入系統提示詞。
 2. **工作區與全域雙層隔離**：`workspace` 記憶依路徑雜湊 `<slug>-<sha256_12>` 隔離存於 `~/.pocket-agent/workspaces/<slug>/memory.json`，`global` 記憶存於 `~/.pocket-agent/memory.json`；`scope="all"` 僅合併**當前工作區 ＋ 全域偏好**（同名鍵由當前工作區覆蓋），絕不跨工作區讀取其他專案記憶。
-3. **雙向機密防護、容量上限與原子寫入**：`MemoryRedactionPolicy` 於寫入前攔截敏感欄位鍵名（`SENSITIVE_COL_RE`）與 PEM／Token／內嵌帳密 URL／敏感鍵值對；讀取結果必經遮罩與 `12,000` 字元截斷（零命中搜尋亦不回顯查詢字串）。單一範圍限制 `200` 筆、鍵 `120` 字元、值 `1,000` 字元、單檔 `512 KB`，寫入採同目錄暫存檔 ＋ `os.replace` 原子替換並拒絕 UNC／符號連結路徑，所有操作均寫入 `agent.log` `[AUDIT] [MCP:memory]` 稽核紀錄（不記錄 `value` 明文）。
+3. **雙向機密防護、容量上限與原子寫入**：`MemoryRedactionPolicy` 於寫入前攔截敏感欄位鍵名（`SENSITIVE_COL_RE`）與 PEM／Token／內嵌帳密 URL／敏感鍵值對；讀取結果必經遮罩與 `12,000` 字元截斷（零命中搜尋亦不回顯查詢字串）。單一範圍限制 `200` 筆、鍵 `120` 字元、值 `1,000` 字元、單檔 `512 KB`，寫入採同目錄暫存檔 ＋ `os.replace` 原子替換並拒絕 UNC／符號連結路徑，所有操作均寫入 `agent.log` `[AUDIT] [MCP:memory]` 稽核紀錄。僅記錄操作、狀態與適用的範圍標籤、結果代碼或筆數，不記錄記憶鍵值、搜尋字串、未驗證參數或例外訊息。
