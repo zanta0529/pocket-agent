@@ -16,12 +16,6 @@ from pocket_agent.system.providers.base import OpenAICompatibleProvider
 log = logging.getLogger("pocket-agent")
 
 
-def _is_valid_http_url(url: str) -> bool:
-    """檢查 URL 是否為合法的 http:// 或 https:// 端點位址。"""
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-
-
 def _is_v1_endpoint(url: str) -> bool:
     """判斷端點路徑是否已明確指定新一代 v1 或 models 路徑。"""
     path = urlparse(url).path.rstrip("/").lower()
@@ -63,7 +57,7 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
                 default=current_endpoint,
             ).strip()
             cleaned_url = raw_url.rstrip("/")
-            if _is_valid_http_url(cleaned_url):
+            if cls.is_valid_http_url(cleaned_url):
                 cfg.set(cls.endpoint_config_key, cleaned_url)
                 break
             console.print(f"[red]{t('provider_setup.invalid_base_url')}[/red]")
@@ -81,7 +75,7 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
 
     def _resolve_endpoint(self) -> str:
         raw_url = (config.get(self.endpoint_config_key) or "").strip().rstrip("/")
-        if not _is_valid_http_url(raw_url):
+        if not self.is_valid_http_url(raw_url):
             raise ValueError(t("provider_setup.azure_missing_endpoint"))
         return raw_url
 

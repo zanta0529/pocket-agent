@@ -242,3 +242,45 @@ def test_rag_backward_compat_and_i18n_zh_en(tmp_path: Path, monkeypatch) -> None
     assert "Missing required parameter" in rag.call_indexed_search({"query": ""})
     assert "No relevant code found" in rag.call_indexed_search({"query": "nonexistent_symbol"})
     assert "【RAG Search Results】" in rag.call_indexed_search({"query": "boot_app"})
+
+
+def test_rag_path_only_match_consistent_across_fts_threshold_and_empty_fts(tmp_path: Path, monkeypatch) -> None:
+    """AC-8: 啟用 FTS 索引後仍保留僅路徑命中之純文字檔，且空結果 [] 不誤退回全量掃描。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "gateway_router_spec.py").write_text("x = 1\n", encoding="utf-8")
+    (proj / "service_impl.py").write_text("def gateway_router_init():\n    return True\n", encoding="utf-8")
+    for idx in range(3):
+        (proj / f"filler_{idx}.py").write_text("y = 0\n", encoding="utf-8")
+
+    monkeypatch.chdir(proj)
+    db_path = tmp_path / "db" / "path_match.db"
+    shared_idx = WorkspaceSearchIndex(db_path=db_path)
+    monkeypatch.setattr(rag, "default_search_index", shared_idx)
+
+    monkeypatch.setattr(rag, "SEARCH_FTS_THRESHOLD_FILES", 100)
+    res_direct = rag.call_indexed_search({"query": "gateway_router"})
+    assert "gateway_router_spec.py" in res_direct
+    assert "service_impl.py" in res_direct
+    assert not db_path.exists()
+
+    monkeypatch.setattr(rag, "SEARCH_FTS_THRESHOLD_FILES", 2)
+    res_fts = rag.call_indexed_search({"query": "gateway_router"})
+    assert db_path.is_file()
+    assert res_fts == res_direct
+
+    res_path_only = rag.call_indexed_search({"query": "gateway_router_spec"})
+    assert "gateway_router_spec.py" in res_path_only
+
+    read_calls = 0
+    orig_read = rag.read_text_file_safe
+
+    def _counting_read(path: Path) -> tuple[str | None, str | None]:
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(path)
+
+    monkeypatch.setattr(rag, "read_text_file_safe", _counting_read)
+    res_empty = rag.call_indexed_search({"query": "zzznomatchzzz"})
+    assert "找不到包含" in res_empty
+    assert read_calls == 0

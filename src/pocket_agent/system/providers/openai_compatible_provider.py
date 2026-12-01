@@ -18,12 +18,6 @@ log = logging.getLogger("pocket-agent")
 _PLACEHOLDER_API_KEY = "not-needed"
 
 
-def _is_valid_http_url(url: str) -> bool:
-    """檢查 URL 是否為合法的 http:// 或 https:// 端點位址。"""
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-
-
 def _is_loopback_url(url: str) -> bool:
     """判斷目標端點是否為本機迴路位址，避免本機推論服務誤經系統 Proxy。"""
     host = (urlparse(url).hostname or "").strip().lower()
@@ -63,7 +57,7 @@ class OpenAICompatibleCustomProvider(OpenAICompatibleProvider):
                 default=current_url,
             ).strip()
             cleaned_url = raw_url.rstrip("/")
-            if _is_valid_http_url(cleaned_url):
+            if cls.is_valid_http_url(cleaned_url):
                 cfg.set(cls.base_url_config_key, cleaned_url)
                 break
             console.print(f"[red]{t('provider_setup.invalid_base_url')}[/red]")
@@ -73,7 +67,7 @@ class OpenAICompatibleCustomProvider(OpenAICompatibleProvider):
 
     def _resolve_base_url(self) -> str:
         raw_url = (config.get(self.base_url_config_key) or "").strip().rstrip("/")
-        if not _is_valid_http_url(raw_url):
+        if not self.is_valid_http_url(raw_url):
             raise ValueError(t("provider_setup.openai_compatible_missing_url"))
         return raw_url
 

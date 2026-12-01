@@ -106,6 +106,14 @@ jobs:
         shell: cmd
         run: call "%RUNNER_TEMP%\portable-smoke\PocketAgent\pocket.bat" --help < nul
 
+      - name: Generate SHA-256 Checksums
+        shell: pwsh
+        run: |
+          $zipPath = 'dist/PocketAgent-portable.zip'
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  PocketAgent-portable.zip" | Out-File -FilePath 'dist/SHA256SUMS.txt' -Encoding ascii -NoNewline
+          "`n" | Out-File -FilePath 'dist/SHA256SUMS.txt' -Encoding ascii -Append -NoNewline
+
       - name: Publish the rolling portable ZIP
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,6 +126,7 @@ jobs:
           }
 
           $asset = 'dist/PocketAgent-portable.zip'
+          $sums = 'dist/SHA256SUMS.txt'
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
           $tag = "rolling-$shortSha"
           $notes = "Windows portable ZIP, refreshed from main after CI passes. Commit: $env:GITHUB_SHA (see app/BUILD_INFO.json inside the archive)."
@@ -126,7 +135,7 @@ jobs:
             Write-Output "Release $tag already exists; skipping immutable release recreation."
             exit 0
           }
-          gh release create "$tag" $asset --repo "$env:GITHUB_REPOSITORY" `
+          gh release create "$tag" $asset $sums --repo "$env:GITHUB_REPOSITORY" `
             --target "$env:GITHUB_SHA" --title "PocketAgent Modern Portable ($shortSha)" `
             --notes "$notes" `
             --latest

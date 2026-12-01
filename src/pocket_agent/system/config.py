@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import os
@@ -5,6 +6,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from pocket_agent.system import paths
 from pocket_agent.system.constants import (
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_COMPACT_TARGET_RATIO,
@@ -28,6 +30,7 @@ from pocket_agent.system.constants import (
     SECRET_PLACEHOLDER_ENCRYPTED,
     SECRET_PLACEHOLDER_KEYRING,
     SECRET_PLACEHOLDERS,
+    USER_DATA_DIR_NAME,
 )
 
 
@@ -42,7 +45,7 @@ def is_secret_config_key(key: str) -> bool:
 
 log = logging.getLogger("pocket-agent")
 
-CONFIG_PATH = Path.home() / ".pocket-agent" / "config.json"
+CONFIG_PATH = Path.home() / USER_DATA_DIR_NAME / "config.json"
 
 
 def _get_nested(d: dict, key: str) -> Any:
@@ -125,12 +128,12 @@ DEFAULT_CONFIG = {
 
 def _deep_merge(base: dict, update: dict) -> dict:
     """遞迴合併字典，保留 update 中已有的值，補齊 base 中的預設值"""
-    merged = base.copy()
+    merged = copy.deepcopy(base)
     for k, v in update.items():
         if isinstance(v, dict) and k in merged and isinstance(merged[k], dict):
             merged[k] = _deep_merge(merged[k], v)
         else:
-            merged[k] = v
+            merged[k] = copy.deepcopy(v)
     return merged
 
 
@@ -204,12 +207,20 @@ class EnvConfigProvider(ConfigProvider):
 class JsonConfigProvider(ConfigProvider):
     """從 JSON 檔案讀寫設定的供應器"""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, eager_load: bool = True):
         self.path = path
         self._data: Dict[str, Any] = {}
-        self.load()
+        self._loaded: bool = False
+        if eager_load:
+            self.load()
+
+    def ensure_loaded(self) -> None:
+        """確保設定檔已載入記憶體，避免模組匯入時提早觸發磁碟 I/O。"""
+        if not self._loaded:
+            self.load()
 
     def load(self) -> None:
+        self._data = {}
         file_existed = self.path.exists()
         if file_existed:
             try:
@@ -219,12 +230,14 @@ class JsonConfigProvider(ConfigProvider):
 
         # 深度合併預設值，補齊缺少的欄位
         self._data = _deep_merge(DEFAULT_CONFIG, self._data)
+        self._loaded = True
 
         # 如果檔案不存在，則寫入完整的預設設定檔作為範本
         if not file_existed:
             self.save()
 
     def save(self) -> None:
+        self.ensure_loaded()
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(self._data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -232,9 +245,11 @@ class JsonConfigProvider(ConfigProvider):
             log.error("儲存設定檔失敗 %s: %s", self.path, e)
 
     def get(self, key: str) -> Optional[Any]:
+        self.ensure_loaded()
         return _get_nested(self._data, key)
 
     def set(self, key: str, value: Any) -> None:
+        self.ensure_loaded()
         _set_nested(self._data, key, value)
 
 
@@ -466,13 +481,20 @@ class EncryptedConfigProvider(ConfigProvider):
 class ConfigManager:
     """設定檔管理員 (Facade & Chain of Responsibility)"""
 
-    def __init__(self):
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        secrets_path: Path | None = None,
+        *,
+        eager_load: bool = True,
+    ):
         # 責任鏈順序：先找 Env，再找 Keyring，接著找加密庫，最後找 Json
-        self.json_provider = JsonConfigProvider(CONFIG_PATH)
-        self.keyring_provider = KeyringConfigProvider()
+        target_cfg = config_path if config_path is not None else paths.user_dir() / "config.json"
+        target_secrets = secrets_path if secrets_path is not None else paths.user_dir() / "secrets.json"
 
-        SECRETS_PATH = Path.home() / ".pocket-agent" / "secrets.json"
-        self.encrypted_provider = EncryptedConfigProvider(SECRETS_PATH)
+        self.json_provider = JsonConfigProvider(target_cfg, eager_load=eager_load)
+        self.keyring_provider = KeyringConfigProvider()
+        self.encrypted_provider = EncryptedConfigProvider(target_secrets)
 
         self.providers: List[ConfigProvider] = [
             EnvConfigProvider(),
@@ -600,6 +622,7 @@ class ConfigManager:
 
     def to_dict(self) -> Dict[str, Any]:
         """回傳目前 JSON 設定檔之淺拷貝字典，避免外部直接存取私有欄位。"""
+        self.json_provider.ensure_loaded()
         return dict(self.json_provider._data)
 
     def unlock(self, password: str) -> bool:
@@ -610,5 +633,5 @@ class ConfigManager:
         return self.encrypted_provider.unlock(password)
 
 
-# 全域單例
-config = ConfigManager()
+# 全域單例（延遲載入，避免匯入模組時即讀寫磁碟）
+config = ConfigManager(eager_load=False)
