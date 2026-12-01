@@ -138,10 +138,17 @@ servers:
 | **Release 整理與標籤核對** | `github_list_releases` ＋ `github_list_tags` | 「比對 `org/repo` 最近的 Git Tags 與正式 Releases，整理兩者之間的差異。」 |
 | **建立／更新 Issue 與回覆討論** | `github_create_issue` ＋ `github_update_issue` ＋ `github_create_comment` | 「幫我把這個錯誤整理成 Issue（加上 `bug` 標籤），或在 Issue #42 補充我們的重現步驟。」 |
 
+### 端到端協作流程範例（建立 PR ➔ 排查 CI ➔ 修正重推）
+
+- **前置條件**：本機修改並 commit 後，須先於終端機執行 `git push -u origin feat/auth`（否則建立 PR 會觸發 HTTP `422`）。Fine-grained PAT 建議僅授予目標儲存庫最小權限（`Contents: Read`、`Pull requests: Read and write`、`Checks: Read`、`Actions: Read`），並於 `mcp_config.yaml` 搭配 `GITHUB_ALLOWED_REPOS`。
+1. **建立 PR**：對代理說「我已把 `feat/auth` 推上 `org/repo`，請依專案範本準備上下文並建立發往 `main` 的 PR。」代理會依序呼叫 `github_prepare_pr_context` ➔ `github_create_pr`，CLI 會彈出完整預覽面板，人工按 `y` 確認後送出（絕不自動 Merge）。
+2. **按需查詢 CI 與失敗日誌並修正**（此為對話中按需查詢，非背景持續監看）：待 Actions 執行後，對代理說「查 `org/repo` PR #128 的 CI 結果；若有失敗，優先用 `errors_only=True` 查失敗 Job 日誌並協助修正本機程式碼。」代理會串接 `github_get_pr`（取得 `Head SHA`）➔ `github_get_pr_checks` ➔ `github_get_check_annotations`（Lint／Annotations 類錯誤可直接定位）➔ `github_list_workflow_runs(head_sha=...)` ➔ `github_get_workflow_run_jobs`（取得失敗 `job_id` 與 Step）➔ `github_get_workflow_job_logs(errors_only=True)`（預設跳出 `[y/N]` 確認，取得脫敏後的測試／建置錯誤日誌後進行本機修正）。
+3. **本機驗證、重推與人工合併**：依專案指引於本機完成驗證並手動 `git commit`／`git push` 後，再請代理複查 PR #128 最新 `Head SHA` 的 CI 狀態；確認全數通過後，由人工於 GitHub 網站完成合併。
+
 ---
 
 ## 建議協作工作流與安全邊界
 
 1. **先準備範本與總覽、再深入抓 Diff**：建立 PR 前先呼叫 `github_prepare_pr_context` 對齊儲存庫範本與預設主分支；進行 PR 審查或 CI 排錯時，建議先呼叫 `github_get_pr`／`github_get_pr_checks` 取得總覽，再針對關鍵檔案或失敗的 `check_run_id` 呼叫 `github_get_pr_files`（必要時先設 `include_patch=False`）與 `github_get_check_annotations`，可有效節省 Token 與 API 配額。
 2. **人工核准把關（No Auto-Merge / No Auto-Approve）**：`github_create_pr`、`github_update_pr` 與 `github_create_pr_review` 受 `ConfirmationBridge` 強制預覽確認且不適用自動放行；`github_create_pr_review` 明確封鎖 `APPROVE`，且伺服器不提供任何 Merge 或刪除工具，確保最終核准與合併永遠由人工於 GitHub 網站完成。
-3. **雙向機密防護與端點安全**：所有外發寫入工具送出前自動掃描私鑰、雲端／AI Token、內嵌帳密 URL 與敏感鍵值對並立即阻斷外洩；所有 API 回應受 `2 MB` 串流上限與 `12,000` 字元預裁切遮罩保護。支援 `GITHUB_ALLOWED_REPOS` 白名單、HTTP `3xx` 重導向跨網域／非 HTTPS 攔截、`GITHUB_TOKEN` Keyring／JWE 零明碼儲存，以及 `agent.log` 的 `[AUDIT] [MCP:github]` 集中稽核紀錄。
+3. **雙向機密防護與端點安全**：所有外發寫入工具送出前自動掃描私鑰、雲端／AI Token、內嵌帳密 URL 與敏感鍵值對並立即阻斷外洩；所有 API 回應受 `2 MB` 串流上限（Actions Job 原始日誌另採 `10 MB` 串流上限、單跳外部儲存重導向剝除認證標頭與尾段保留遮罩）與 `12,000` 字元預裁切遮罩保護。支援 `GITHUB_ALLOWED_REPOS` 白名單、HTTP `3xx` 重導向跨網域／非 HTTPS 攔截、`GITHUB_TOKEN` Keyring／JWE 零明碼儲存，以及 `agent.log` 的 `[AUDIT] [MCP:github]` 集中稽核紀錄。
