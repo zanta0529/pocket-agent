@@ -95,8 +95,10 @@ Pocket Agent 的解決方案：
 所有隨附之 Stdio MCP 伺服器採用「**共用基礎設施（`_shared/`）＋ 領域子套件（`<domain>/`）＋ 頂層薄入口（`<name>_mcp.py`）**」三層設計：
 
 - **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與純鍵值降級 `t()`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy 與資料庫共用基底）。
-- **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar）／組裝器（`server.py`）切分職責。
-- **頂層薄入口（`*_mcp.py`）與輕量單檔（`memory_mcp.py`）**：維持既有 `mcp_config.yaml` 與 `--internal-mcp-server`（`runpy.run_path`）之穩定啟動契約。
+- **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`、`memory/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar，或精簡伺服器直接於 `server.py` 註冊）／組裝器（`server.py`）切分職責。
+- **頂層薄入口（`*_mcp.py`）**：維持既有 `mcp_config.yaml` 與 `--internal-mcp-server`（`runpy.run_path`）之穩定啟動契約。
+
+> 各類 MCP 伺服器、原生工具與 `run_command` 沙盒的執行位置差異，請參閱：[執行邊界與安全隔離對照](../guides/cli-usage-limitations.md#執行邊界與安全隔離對照-execution--isolation-boundaries)。
 
 ---
 
@@ -405,3 +407,32 @@ Pocket Agent 的解決方案：
 | `BROWSER_ALLOW_PRIVATE_NETWORKS` | 選填 | `"false"` | 設為 `"true"` 才允許存取 RFC 1918／ULA 私有 IP 站點。 |
 | `BROWSER_ALLOW_LOOPBACK` | 選填 | `"false"` | 設為 `"true"` 才允許存取 `localhost`／`127.0.0.1`／`::1`（仍禁止存取使用中之 CDP 除錯埠）。 |
 | `BROWSER_TIMEOUT_MS` | 選填 | `"15000"` | 單次頁面與定位器操作逾時毫秒數（範圍 `3000` ~ `60000`）。 |
+
+---
+
+## 內建長期記憶伺服器 (`mcp_servers/memory_mcp.py`)
+
+`memory_mcp.py` 對應 `mcp_servers/memory/` 領域子套件，採**純按需工具呼叫（不自動注入系統提示詞）**與**工作區／全域雙層隔離**設計，用於保存跨對話的專案知識或使用者偏好。
+
+### 1. 提供的結構化工具清單
+
+| 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
+| :--- | :--- | :--- | :--- |
+| `memory_store_fact` | **否（寫入操作）** | 新增或覆蓋記憶項目（寫入前掃描機密，達上限時拒絕） | `key`（必填，上限 `120` 字元）、`value`（必填，上限 `1000` 字元）、`scope`（`"workspace"`／`"global"`，預設 `"workspace"`） |
+| `memory_search` | 是 | 以關鍵字搜尋記憶並依相關度與工作區優先排序 | `query`（必填）、`top_k`（`1`~`20`，預設 `5`）、`scope`（`"workspace"`／`"global"`／`"all"`，預設 `"all"`） |
+| `memory_retrieve_context` | **否（整批讀取）** | 列出指定範圍近期記憶清單（預設僅限當前工作區） | `scope`（`"workspace"`／`"global"`／`"all"`，預設 `"workspace"`）、`max_items`（`1`~`50`，預設 `50`） |
+| `memory_delete_fact` | **否（刪除操作）** | 從指定範圍刪除特定鍵名的記憶 | `key`（必填）、`scope`（`"workspace"`／`"global"`，預設 `"workspace"`） |
+
+### 2. 安全防禦邊界
+
+- **零跨工作區汙染與無自動注入**：`workspace` 記憶依 `<slug>-<sha256_12>` 隔離存於 `~/.pocket-agent/workspaces/<slug>/memory.json`，`global` 記憶存於 `~/.pocket-agent/memory.json`；`scope="all"` 僅合併**當前工作區 ＋ 全域偏好**（同名鍵由當前工作區覆蓋），絕不讀取其他工作區。所有記憶皆須透過 MCP 工具顯式讀取，不自動注入主代理提示詞。
+- **雙向機密防護與容量熔斷**：`MemoryRedactionPolicy` 於寫入前阻斷敏感欄位鍵名（`SENSITIVE_COL_RE`）與 PEM／Token／內嵌帳密 URL／敏感鍵值對；讀取回傳前強制遮罩並截斷至 `12,000` 字元；單一範圍限制 `200` 筆、單檔限制 `512 KB`，寫入採同目錄暫存檔 ＋ `os.replace` 原子替換並拒絕 UNC／符號連結路徑。
+- **快速退出機制（Opt-out）與集中稽核**：透過 `MEMORY_ENABLED=false` 可立即停用所有讀寫而不更動設定檔結構；所有操作與安全攔截均記錄於 `agent.log` `[AUDIT] [MCP:memory]`（僅記錄操作、狀態與適用的範圍標籤、結果代碼或筆數，不記錄記憶鍵值、搜尋字串、未驗證參數或例外訊息）。
+
+### 3. 環境變數與配置參數表 (`servers.memory.env`)
+
+| 參數名稱 | 必填 / 選填 | 預設值 | 說明 |
+| :--- | :--- | :--- | :--- |
+| `MEMORY_ENABLED` | 選填 | `"true"` | 設為 `"false"`／`"0"`／`"no"`／`"off"` 時立即停用所有記憶讀寫。 |
+| `MEMORY_WORKSPACE` | 選填 | `""` | 覆寫工作區識別路徑；留空時使用當前工作目錄。 |
+| `MEMORY_BASE_DIR` | 選填 | `""` | 覆寫記憶儲存根目錄；留空時預設為 `~/.pocket-agent`。 |

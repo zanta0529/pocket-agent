@@ -25,11 +25,22 @@
     "pr_create_failed": "無法建立 Pull Request"
   },
   "memory_mcp": {
-    "stored": "已成功儲存記憶：{key} = {value}",
-    "empty": "目前沒有任何長期記憶。",
-    "invalid_query": "請提供有效的搜尋關鍵字。",
-    "not_found": "找不到與「{query}」相關的記憶。",
-    "found_header": "找到 {count} 筆最相關的記憶："
+    "disabled": "記憶功能已依 MEMORY_ENABLED 設定停用，未讀取或寫入任何記憶資料。",
+    "invalid_scope": "無效的記憶範圍「{scope}」（僅允許 {allowed}）。",
+    "invalid_key": "無效的記憶鍵名（不可為空白、不可包含換行或控制字元，且上限 {max_chars} 字元）。",
+    "invalid_value": "無效的記憶內容（不可為空白、不可包含控制字元，且上限 {max_chars} 字元）。",
+    "secret_blocked": "安全攔截：拒絕寫入疑似包含機密或憑證之記憶（{reason}）。",
+    "entry_limit_reached": "記憶範圍「{scope}」已達筆數上限（{max_entries} 筆），請先刪除舊項目再新增。",
+    "stored": "已成功儲存記憶 [{scope}]：{key} = {value}",
+    "updated": "已更新記憶 [{scope}]：{key} = {value}",
+    "empty": "目前在記憶範圍「{scope}」沒有任何紀錄。",
+    "invalid_query": "請提供有效的搜尋關鍵字（不可包含換行或控制字元，且上限 200 字元）。",
+    "not_found": "在記憶範圍「{scope}」找不到相符的記憶項目。",
+    "found_header": "在記憶範圍「{scope}」找到 {count} 筆最相關的記憶：",
+    "retrieve_header": "記憶範圍「{scope}」清單（顯示 {shown} / 共 {total} 筆）：",
+    "deleted": "已從記憶範圍「{scope}」刪除記憶：{key}",
+    "delete_not_found": "在記憶範圍「{scope}」找不到記憶項目：{key}",
+    "store_error": "記憶儲存操作失敗：{reason}"
   },
   "rhel_mcp": {
     "prompt_host": "請輸入 RHEL 主機 IP 或位址 (RHEL_HOST): ",

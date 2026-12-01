@@ -14,12 +14,14 @@
 servers:
   # 範例：本機檔案系統（stdio transport）
   # filesystem:
+  #   enabled: true
   #   transport: stdio
   #   command: npx
   #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
 
   # 範例：需要認證的 MCP server（inject 自動帶入 api_key）
   # mssql:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["C:\\path\\to\\server.py"]
@@ -28,11 +30,13 @@ servers:
 
   # 範例：遠端 SSE server
   # my-remote:
+  #   enabled: true
   #   transport: sse
   #   url: http://localhost:3001/sse
 
   # 範例：遠端 Streamable HTTP server（原生支援 MCP OAuth 2.1 自動瀏覽器授權或自訂 headers）
   # agensi:
+  #   enabled: true
   #   transport: Streamable HTTP
   #   url: https://mcp.agensi.io/mcp/auth
   #   # 選填：若伺服器改用靜態 Bearer Token 或自訂 Header，可透過 headers 或 env 設定
@@ -62,6 +66,7 @@ servers:
   # 瀏覽器操作（純 Python，用系統已裝的 Edge/Chrome，不需要 Node.js）
   # 進階：設 BROWSER_CDP_URL 可連既有瀏覽器保留登入狀態（先以 --remote-debugging-port=9222 啟動瀏覽器）
   # browser:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/browser_mcp.py"]
@@ -82,6 +87,7 @@ servers:
   # GitHub 整合（提供 PR/Issue 檢索更新、行內審查、Actions CI 診斷與儲存庫唯讀探索；GITHUB_TOKEN 留空時於執行期隱藏詢問）
   # （註：github_get_workflow_job_logs 會回傳外部 CI 原始日誌，預設不列入 safe_read_tools 以保留使用者互動確認；若於受信任專案啟用請搭配 GITHUB_ALLOWED_REPOS）
   # github:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/github_mcp.py"]
@@ -118,6 +124,7 @@ servers:
   # sqlite_switch_database 列入 safe_read_tools 時，僅工作區內路徑免確認；工作區外仍會詢問，UNC 網路路徑一律拒絕
   # （註：sqlite_check_integrity 涉及較重磁碟 I/O 掃描，預設不列入 safe_read_tools 以保留使用者互動確認）
   # sqlite:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/sqlite_mcp.py"]
@@ -139,6 +146,7 @@ servers:
   # 遠端 MySQL / MariaDB 資料庫唯讀檢索與維運診斷（需安裝 pymysql 或 mysql-connector-python；未設定項將於執行時動態詢問）
   # （註：mysql_check_table 涉及索引頁讀取鎖、mysql_inspect_processlist 可能含執行中 SQL 片段，預設不列入 safe_read_tools 以保留使用者互動確認）
   # mysql:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/mysql_mcp.py"]
@@ -167,6 +175,7 @@ servers:
   # 遠端 Microsoft SQL Server (MSSQL) 資料庫唯讀檢索與 DMV 診斷（需安裝 pymssql 或 pyodbc；未設定項將於執行時動態詢問）
   # （註：mssql_inspect_active_requests 可能包含執行中 SQL 片段，預設不列入 safe_read_tools 以保留使用者互動確認）
   # mssql:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/mssql_mcp.py"]
@@ -194,14 +203,23 @@ servers:
   #     MSSQL_ENCRYPT: "yes"                  # 選填：pyodbc TLS 加密（yes / no）
   #     MSSQL_TRUST_SERVER_CERTIFICATE: "yes" # 選填：正式環境建議設為 no 以驗證伺服器憑證
 
-  # 長期記憶與上下文管理 (預設存於 ~/.pocket-agent/memory.json)
+  # 長期記憶與上下文管理（預設依工作區隔離存於 <本工具之家目錄>/workspaces/<slug>/memory.json，跨專案偏好則存於 memory.json）
+  # （註：純按需工具呼叫、不自動注入系統提示詞；memory_store_fact、memory_delete_fact 與 memory_retrieve_context 預設不列入 safe_read_tools 以保留確認）
   # memory:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/memory_mcp.py"]
+  #   safe_read_tools:
+  #     - memory_search
+  #   env:
+  #     MEMORY_ENABLED: "true"               # 設為 "false" 可立即停用所有記憶讀寫（Opt-out）
+  #     MEMORY_WORKSPACE: ""                 # 選填：覆寫工作區識別路徑（留空預設使用當前工作目錄）
+  #     MEMORY_BASE_DIR: ""                  # 選填：覆寫記憶儲存根目錄（留空預設為本工具之家目錄）
 
   # 遠端 RHEL 主機唯讀探查與維運診斷（支援 SSH 金鑰與帳密雙軌驗證；env 內各項皆可預填、留空或省略，未設定項將於執行時在終端機動態詢問）
   # rhel_ops:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/rhel_mcp.py"]
@@ -237,6 +255,7 @@ servers:
   # 遠端 Windows 主機 RDP (Port 3389) 視覺控制與結構化唯讀巡檢
   # (僅限帳號密碼驗證；win_rdp_mouse_action 與 win_rdp_keyboard_action 不列入 safe_read_tools 以強制互動確認)
   # win_rdp:
+  #   enabled: true
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/win_rdp_mcp.py"]

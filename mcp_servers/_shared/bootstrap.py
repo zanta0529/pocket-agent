@@ -113,6 +113,13 @@ class McpConstants:
     github_job_log_max_download_bytes: int = 10 * 1024 * 1024
     github_job_log_default_tail_lines: int = 200
     github_job_log_max_tail_lines: int = 1000
+    memory_max_entries_per_scope: int = 200
+    memory_max_key_chars: int = 120
+    memory_max_value_chars: int = 1000
+    memory_default_top_k: int = 5
+    memory_max_top_k: int = 20
+    memory_max_retrieve_items: int = 50
+    memory_max_file_bytes: int = 512 * 1024
 
 
 def load_constants() -> McpConstants:
@@ -205,6 +212,13 @@ def load_constants() -> McpConstants:
             github_job_log_max_download_bytes=sys_const.GITHUB_JOB_LOG_MAX_DOWNLOAD_BYTES,
             github_job_log_default_tail_lines=sys_const.GITHUB_JOB_LOG_DEFAULT_TAIL_LINES,
             github_job_log_max_tail_lines=sys_const.GITHUB_JOB_LOG_MAX_TAIL_LINES,
+            memory_max_entries_per_scope=sys_const.MEMORY_MAX_ENTRIES_PER_SCOPE,
+            memory_max_key_chars=sys_const.MEMORY_MAX_KEY_CHARS,
+            memory_max_value_chars=sys_const.MEMORY_MAX_VALUE_CHARS,
+            memory_default_top_k=sys_const.MEMORY_DEFAULT_TOP_K,
+            memory_max_top_k=sys_const.MEMORY_MAX_TOP_K,
+            memory_max_retrieve_items=sys_const.MEMORY_MAX_RETRIEVE_ITEMS,
+            memory_max_file_bytes=sys_const.MEMORY_MAX_FILE_BYTES,
         )
     except ImportError:
         return McpConstants()

@@ -1764,3 +1764,75 @@ def test_github_get_workflow_job_logs_http_errors_and_sas_redaction(monkeypatch,
     assert out_500.startswith("[ERROR]")
     assert "SecretSasToken123" not in out_500
     assert "SecretSasToken123" not in (tmp_path / "agent.log").read_text(encoding="utf-8")
+
+
+def test_github_ci_tools_include_https_html_url_and_ignore_unsafe_urls(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test_pat_value_999")
+
+    cm_checks, _ = _mock_http_client(
+        json_data={
+            "total_count": 2,
+            "check_runs": [
+                {
+                    "id": 5101,
+                    "name": "pytest",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "html_url": "https://github.com/octocat/hello/runs/5101",
+                },
+                {
+                    "id": 5102,
+                    "name": "bad-link",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "html_url": "javascript:alert(1)",
+                },
+            ],
+        },
+    )
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_checks):
+        out_checks = asyncio.run(github_mcp.github_get_pr_checks("octocat", "hello", "abc1234"))
+    assert "連結：https://github.com/octocat/hello/runs/5101" in out_checks
+    assert "javascript:" not in out_checks
+
+    cm_runs, _ = _mock_http_client(
+        json_data={
+            "total_count": 1,
+            "workflow_runs": [
+                {
+                    "id": 9101,
+                    "run_number": 50,
+                    "display_title": "CI",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "head_branch": "main",
+                    "head_sha": "abc1234567",
+                    "event": "push",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "html_url": "https://github.com/octocat/hello/actions/runs/9101",
+                },
+            ],
+        },
+    )
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_runs):
+        out_runs = asyncio.run(github_mcp.github_list_workflow_runs("octocat", "hello"))
+    assert "連結：https://github.com/octocat/hello/actions/runs/9101" in out_runs
+
+    cm_jobs, _ = _mock_http_client(
+        json_data={
+            "total_count": 1,
+            "jobs": [
+                {
+                    "id": 3101,
+                    "name": "build",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "html_url": "https://github.com/octocat/hello/actions/runs/9101/job/3101",
+                    "steps": [],
+                },
+            ],
+        },
+    )
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_jobs):
+        out_jobs = asyncio.run(github_mcp.github_get_workflow_run_jobs("octocat", "hello", 9101))
+    assert "連結：https://github.com/octocat/hello/actions/runs/9101/job/3101" in out_jobs

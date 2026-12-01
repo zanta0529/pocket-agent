@@ -14,6 +14,18 @@ from mcp_servers.github import helpers, security
 _MAX_CHECK_SUMMARY_CHARS = 300
 _LOG_MATCH_CONTEXT_LINES = 5
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _safe_https_url(raw: Any) -> str:
+    """僅接受不含空白與控制字元的 HTTPS 連結，其餘回傳空字串。"""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip()
+    if not cleaned.startswith("https://") or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return ""
+    return cleaned
+
+
 _CI_ERROR_LINE_RE = re.compile(
     r"(?:##\[error\]|\b(?:FAILED|ERROR|AssertionError|FAILURES)\b"
     r"|Traceback \(most recent call last\)|Exception:|Process completed with exit code [1-9]\d*|fatal:)",
@@ -78,6 +90,8 @@ async def github_get_pr_checks(
             if isinstance(out_obj, dict) and out_obj.get("title"):
                 line += f" — {str(out_obj['title']).strip()}"
             lines.append(line)
+            if html_url := _safe_https_url(run.get("html_url")):
+                lines.append(f"  連結：{html_url}")
             if isinstance(out_obj, dict) and isinstance(out_obj.get("summary"), str) and out_obj["summary"].strip():
                 clipped_summary = security.GITHUB_REDACTION.clip_text(
                     " ".join(out_obj["summary"].split()),
@@ -253,6 +267,8 @@ async def github_list_workflow_runs(
             lines.append(
                 f"#{run_num} [{state_str}] {name} (id={run_id}) | {head_branch}@{head_sha} | {run_event} | {created_at}"
             )
+            if html_url := _safe_https_url(run.get("html_url")):
+                lines.append(f"  連結：{html_url}")
 
         output, was_truncated = security.GITHUB_REDACTION.sanitize_and_truncate(
             "\n".join(lines),
@@ -331,6 +347,8 @@ async def github_get_workflow_run_jobs(
             job_conclusion = job.get("conclusion")
             state_str = f"{job_status}/{job_conclusion}" if job_conclusion else job_status
             job_lines = [f"Job: {job_name} [{state_str}] (id={job_id})"]
+            if html_url := _safe_https_url(job.get("html_url")):
+                job_lines.append(f"  連結：{html_url}")
             steps = job.get("steps")
             if isinstance(steps, list):
                 for step in steps:

@@ -630,3 +630,29 @@ def test_parallel_subagents_handles_cancelled_error() -> None:
             assert "子代理 2 成功完成" in res
 
     asyncio.run(_test())
+
+
+def test_verifier_subagent_definition_and_readonly_background_filtering() -> None:
+    from pocket_agent.core.subagents import get_subagent
+
+    verifier = get_subagent("verifier")
+    assert verifier is not None
+    allowed = verifier["allowed_tools"]
+    assert "read_file" in allowed
+    assert "mcp__github__github_get_pr_checks" in allowed
+    assert "mcp__github__github_get_workflow_job_logs" in allowed
+    for forbidden in ("write_to_file", "replace_file_content", "run_command", "ask_question"):
+        assert forbidden not in allowed
+
+    mock_mcp = MagicMock()
+    mock_mcp.openai_tools.return_value = [
+        {"type": "function", "name": "mcp__github__github_get_pr", "_is_safe_read": True},
+        {"type": "function", "name": "mcp__github__github_get_pr_checks", "_is_safe_read": True},
+        {"type": "function", "name": "mcp__github__github_get_workflow_job_logs", "_is_safe_read": False},
+    ]
+    agent = Agent(client=MagicMock(), mcp=mock_mcp, model="gpt-test")
+    bg_tools = agent.resolve_readonly_subagent_tools(allowed)
+    assert "read_file" in bg_tools
+    assert "mcp__github__github_get_pr" in bg_tools
+    assert "mcp__github__github_get_pr_checks" in bg_tools
+    assert "mcp__github__github_get_workflow_job_logs" not in bg_tools

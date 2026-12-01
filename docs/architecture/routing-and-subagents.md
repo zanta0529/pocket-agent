@@ -54,6 +54,7 @@ flowchart TD
 - **內建子代理分工**：
   - `researcher`（`subagents/researcher.md`）：專職跨網路與本機的深度調研與架構分析（含 `write_scratch_note` 與 `require_save_prompt`）。
   - `finder`（`subagents/finder.md`）：純本機唯讀極速定位專家（`search_files` 跨 CWD ＋ `/add-dir`、檔名模糊搜尋、純文字檔全文檢索，`max_tool_rounds: 6`，無 `require_save_prompt`）。
+  - `verifier`（`subagents/verifier.md`）：唯讀驗證摘要專家（核對本機改動與 GitHub PR 同一個 `Head SHA` 的 Checks／Runs／Logs 證據，嚴格區分通過、失敗、未驗證與舊提交結果，不改檔亦不代跑測試）。
 
 ---
 
