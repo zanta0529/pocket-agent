@@ -9,10 +9,14 @@ from typing import Any
 from prompt_toolkit.formatted_text import FormattedText
 from rich.cells import cell_len
 from rich.console import Console
-from rich.markdown import Markdown
 from rich.text import Text
 
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
+from pocket_agent.frontend.cli.markdown_stream import (
+    StreamTextStrategy,
+    create_cli_renderable,
+    create_stream_text_strategy,
+)
 from pocket_agent.frontend.cli.state import CliState
 from pocket_agent.system.constants import DEFAULT_CONTEXT_WINDOW
 from pocket_agent.system.paths import format_display_path
@@ -385,7 +389,13 @@ def reset_live_render_shape(status: object) -> None:
 
 
 class CliRenderer:
-    def __init__(self, console: Console):
+    def __init__(
+        self,
+        console: Console,
+        *,
+        render_markdown: bool = True,
+        text_strategy: StreamTextStrategy | None = None,
+    ):
         self.console = console
         # 串流狀態旗標：追蹤本輪是否已開始串流輸出
         self._stream_header_printed: bool = False
@@ -397,9 +407,9 @@ class CliRenderer:
         self._state: CliState | None = None
         self._thinking_buffer: str = ""
         self._pending_tools: dict[str, dict] = {}
-        self._text_buffer: list[str] = []
-        self._text_buffer_len: int = 0
-        self._last_text_flush: float = 0.0
+        self._text_strategy: StreamTextStrategy = text_strategy or create_stream_text_strategy(
+            render_markdown=render_markdown,
+        )
         self._last_thinking_update: float = 0.0
         self._auto_multi_status: bool = False
 
@@ -419,26 +429,16 @@ class CliRenderer:
             pass
 
     def _flush_text_buffer(self) -> None:
-        """將累積的串流文字微批次輸出至終端機，降低逐字重繪背壓。"""
-        if not self._text_buffer:
-            return
-        text_str = "".join(self._text_buffer)
-        self._text_buffer.clear()
-        self._text_buffer_len = 0
-        self._last_text_flush = monotonic()
-        self.console.print(text_str, end="", highlight=False, markup=False)
-        self._stream_has_content = True
+        """將串流策略中尚未輸出的文字緩衝送往終端機渲染。"""
+        if self._text_strategy.flush(self.console):
+            self._stream_has_content = True
 
     def _ensure_newline(self) -> None:
-        """若文字串流游標未換行，補一個換行確保後續輸出從行首開始。
-
-        text 事件以 end="" 輸出，游標停在行尾；tool_start、tool_done、
-        read 等事件若緊接其後，不補換行會造成輸出黏在回應文字後方。
-        """
+        """若文字串流游標未換行，補一個換行確保後續輸出從行首開始。"""
         self._flush_text_buffer()
-        if self._stream_has_content:
+        if self._stream_has_content and self._text_strategy.needs_trailing_newline:
             self.console.print()
-            self._stream_has_content = False
+        self._stream_has_content = False
 
     def _extract_tool_target(self, name: str, args_raw: str, max_width: int | None = None) -> str:
         """從工具的 JSON arguments 字串萃取核心目標，並進行路徑相對化與中段智慧截斷。"""
@@ -590,17 +590,18 @@ class CliRenderer:
         self._flush_text_buffer()
         if not streamed or (streamed and not self._stream_has_content and reply):
             # 非串流模式（fallback）或沒有產生任何文字（例如純後補產出）：印標頭 + 完整 Markdown 回答
-            if self._stream_has_content:
+            if self._stream_has_content and self._text_strategy.needs_trailing_newline:
                 self.console.print()
             self.console.print()
             self.message("● Pocket Agent", "bold #B8860B")
-            self.console.print(Markdown(reply))
+            self.console.print(create_cli_renderable(reply))
         else:
-            # 串流模式且有印出文字：內容已逐字印出，確保換行後只印 footer
-            if self._stream_has_content:
-                self.console.print()  # 確保 footer 從新行開始
+            # 串流模式且有印出文字：若策略未自帶換行則補印換行，確保 footer 從新行開始
+            if self._stream_has_content and self._text_strategy.needs_trailing_newline:
+                self.console.print()
 
         # 重置串流狀態
+        self._text_strategy.reset()
         self._stream_header_printed = False
         self._round_text_printed = False
         self._stream_has_content = False
@@ -650,9 +651,10 @@ class CliRenderer:
 
     def _on_round_start(self, _data: object) -> None:
         self._flush_text_buffer()
-        # 工具呼叫後重跑：若已串流了文字，換行確認，再開始新輪
-        if self._stream_has_content:
+        # 工具呼叫後重跑：若策略未自帶換行，補印換行再開始新輪
+        if self._stream_has_content and self._text_strategy.needs_trailing_newline:
             self.console.print()
+        self._text_strategy.reset()
         # 不重置 self._stream_header_printed，讓主標頭保留
         self._round_text_printed = False
         self._stream_has_content = False
@@ -677,13 +679,7 @@ class CliRenderer:
             self.console.print()
             self._round_text_printed = True
 
-        text_str = str(data)
-        self._text_buffer.append(text_str)
-        self._text_buffer_len += len(text_str)
-        now = monotonic()
-        if is_first_token or "\n" in text_str or self._text_buffer_len >= 16 or (now - self._last_text_flush) >= 0.04:
-            self._flush_text_buffer()
-        else:
+        if self._text_strategy.write(str(data), self.console, is_first_chunk=is_first_token):
             self._stream_has_content = True
 
     def _on_parallel_subagents_start(self, data: object) -> None:

@@ -458,6 +458,7 @@ async def conversation(
 
         agent.request_stop()
         renderer._stop_status()
+        renderer._flush_text_buffer()
         renderer.message(t("cli.stopping"), "yellow")
 
     from pocket_agent.core.subagents import BackgroundSubagentManager

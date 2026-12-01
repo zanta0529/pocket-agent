@@ -5,7 +5,13 @@ import pytest
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from rich.cells import cell_len
 from rich.console import Console
+from rich.syntax import Syntax
 
+from pocket_agent.frontend.cli.markdown_stream import (
+    CliMarkdown,
+    StreamingMarkdownBuffer,
+    create_cli_renderable,
+)
 from pocket_agent.frontend.cli.render import (
     CliRenderer,
     format_display_path,
@@ -133,6 +139,7 @@ def test_stream_round_start_resets_state():
     assert renderer._round_text_printed is False
     assert renderer._stream_has_content is False
     renderer.event("text", "second round")
+    renderer._flush_text_buffer()
     output = stream.getvalue()
     assert output.count("● Pocket Agent") == 1
     assert "second round" in output
@@ -374,6 +381,8 @@ def test_post_tool_stream_text_renders_in_normal_style_without_dim_quote():
     reply_start = streamed_output.index("已完成沙盒報告寫入。")
     reply_segment = streamed_output[reply_start:]
     assert "項目" in reply_segment
+    assert "重點" in reply_segment
+    assert "**" not in reply_segment
     assert "\x1b[2m" not in reply_segment
 
     renderer.reply(final_body, seconds=0.2, tokens=12, streamed=True)
@@ -610,3 +619,157 @@ def test_renderer_unknown_event_noop_and_target_precedence():
     assert renderer._extract_tool_target("run_subagents_parallel", json.dumps({"tasks": [{"task": "audit"}]})) == (
         "audit"
     )
+
+
+def test_streaming_markdown_buffer_boundaries_fence_table_and_long_list():
+    from pocket_agent.frontend.cli.markdown_stream import StreamingMarkdownBuffer
+
+    buf = StreamingMarkdownBuffer(max_block_lines=4)
+
+    # 段落未遇空行前不切出，遇空行立刻切出
+    assert buf.feed("First paragraph") == []
+    assert buf.feed("\n\n") == ["First paragraph"]
+
+    # 圍欄程式碼區塊即使內含空行也不會中途拆開，收尾圍欄到達才整塊輸出
+    assert buf.feed("```python\nx = 1\n\ny = 2\n") == []
+    assert buf.feed("```\n") == ["```python\nx = 1\n\ny = 2\n```"]
+
+    # ATX 標題會先切出前段文字並獨立輸出標題
+    assert buf.feed("Intro line\n## Next Section\n") == ["Intro line", "## Next Section"]
+
+    # Markdown 表格保留完整分隔線，遇空行一次輸出
+    assert buf.feed("| ColA | ColB |\n| --- | --- |\n| 1 | 2 |\n") == []
+    assert buf.feed("\n") == ["| ColA | ColB |\n| --- | --- |\n| 1 | 2 |"]
+
+    # 非表格且無空行之長清單達上限會自動切出，剩餘由 flush() 收尾
+    assert buf.feed("- a\n- b\n- c\n- d\n- e\n") == ["- a\n- b\n- c\n- d"]
+    assert buf.flush() == "- e"
+    assert buf.has_pending() is False
+
+
+@pytest.mark.parametrize("no_color", [False, True])
+def test_cli_renderer_streams_rendered_markdown_across_color_and_no_color(no_color):
+    set_locale("zh_TW")
+    stream = StringIO()
+    console_kwargs: dict[str, object] = {"file": stream, "width": 100}
+    if no_color:
+        console_kwargs["force_terminal"] = False
+        console_kwargs["no_color"] = True
+    else:
+        console_kwargs["force_terminal"] = True
+        console_kwargs["color_system"] = "truecolor"
+    renderer = CliRenderer(Console(**console_kwargs))  # type: ignore[arg-type]
+
+    chunks = [
+        "依截圖，**Private vulnerability reporting** 已啟用，",
+        "請確認 `.github/` 目錄。\n\n",
+        "詳見 [SECURITY.md](SECURITY.md)。",
+    ]
+    for ch in chunks:
+        renderer.event("text", ch)
+    renderer.reply("".join(chunks), seconds=0.5, tokens=42, streamed=True)
+
+    out = stream.getvalue()
+    assert "Private vulnerability reporting" in out
+    assert ".github/" in out
+    assert "SECURITY.md" in out
+    assert "**Private" not in out
+    assert "`.github/`" not in out
+    if no_color:
+        assert "\x1b" not in out
+    else:
+        assert "\x1b[" in out
+
+
+def test_cli_renderer_flushes_markdown_before_tool_start_and_formats_compact_headings():
+    stream = StringIO()
+    renderer = CliRenderer(Console(file=stream, force_terminal=True, color_system="truecolor", width=80))
+
+    renderer.event("text", "# 一級標題\n\n準備建立 **SECURITY.md**。\n")
+    renderer.event("tool_start", {"name": "write_to_file", "arguments": '{"path": "SECURITY.md"}', "call_id": "t1"})
+    renderer.event("tool_done", {"name": "write_to_file", "ok": True, "call_id": "t1"})
+
+    out = stream.getvalue()
+    assert "Write" in out
+    markdown_segment = out.split("Write", 1)[0]
+    assert "一級標題" in markdown_segment
+    assert "SECURITY.md" in markdown_segment
+    assert "**SECURITY.md**" not in markdown_segment
+    assert "┏" not in markdown_segment and "╭" not in markdown_segment
+    assert "\x1b[2m" not in markdown_segment
+
+
+def test_cli_renderer_plain_text_fallback_strategy():
+    stream = StringIO()
+    renderer = CliRenderer(
+        Console(file=stream, force_terminal=False, no_color=True, width=80),
+        render_markdown=False,
+    )
+    renderer.event("text", "**raw markdown**")
+    out = stream.getvalue()
+    assert "**raw markdown**" in out
+
+
+def test_create_cli_renderable_and_buffer_preserve_multiline_raw_json():
+    payload = {f"key_{idx}": f'val_{idx}_"quoted"\\nline' for idx in range(25)}
+    raw_json = json.dumps(payload, indent=2)
+    assert len(raw_json.splitlines()) > 20
+
+    buf = StreamingMarkdownBuffer(max_block_lines=20)
+    assert buf.feed(raw_json) == []
+    flushed = buf.flush()
+    assert flushed == raw_json
+
+    renderable = create_cli_renderable(flushed)
+    assert isinstance(renderable, Syntax)
+
+    stream = StringIO()
+    Console(file=stream, force_terminal=False, no_color=True, width=120).print(renderable)
+    rendered = stream.getvalue()
+    assert "\x1b" not in rendered
+    assert '"key_0"' in rendered
+    assert '"key_24"' in rendered
+    assert '\\"quoted\\"' in rendered
+    assert "\\\\nline" in rendered
+
+
+def test_create_cli_renderable_handles_html_block_and_ignores_isolated_tag_prose():
+    html_text = '<div class="card">\n  <p>Hello HTML</p>\n</div>'
+    html_renderable = create_cli_renderable(html_text)
+    assert isinstance(html_renderable, Syntax)
+
+    html_stream = StringIO()
+    Console(file=html_stream, force_terminal=False, no_color=True, width=80).print(html_renderable)
+    html_out = html_stream.getvalue()
+    assert '<div class="card">' in html_out
+    assert "<p>Hello HTML</p>" in html_out
+
+    prose_text = "<tag>[red] not an html block"
+    prose_renderable = create_cli_renderable(prose_text)
+    assert isinstance(prose_renderable, CliMarkdown)
+
+    prose_stream = StringIO()
+    Console(file=prose_stream, force_terminal=False, no_color=True, width=80).print(prose_renderable)
+    prose_out = prose_stream.getvalue()
+    assert "<tag>" in prose_out
+    assert "[red]" in prose_out
+
+
+def test_cli_markdown_preserves_mixed_html_and_renders_markdown():
+    mixed = (
+        "## Title\n\n"
+        '<div class="box">block html</div>\n\n'
+        "Inline <span>preserved</span> and <kbd>Ctrl</kbd> with **bold** text."
+    )
+    renderable = create_cli_renderable(mixed)
+    assert isinstance(renderable, CliMarkdown)
+
+    stream = StringIO()
+    Console(file=stream, force_terminal=False, no_color=True, width=100).print(renderable)
+    out = stream.getvalue()
+    assert "Title" in out
+    assert '<div class="box">block html</div>' in out
+    assert "<span>" in out
+    assert "</span>" in out
+    assert "Ctrl" in out
+    assert "bold" in out
