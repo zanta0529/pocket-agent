@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from rich.text import Text
 
+from pocket_agent.core.instructions import extract_goal_display_text
 from pocket_agent.core.tool_registry import classify_tool_result
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.frontend.cli.markdown_stream import create_cli_renderable
@@ -106,7 +107,9 @@ class _UserMessageRenderer(_HistoryItemRenderer):
     @staticmethod
     def _format_user_content(content: Any) -> str:
         if isinstance(content, str):
-            return content.strip()
+            raw = content.strip()
+            goal_display = extract_goal_display_text(raw)
+            return goal_display if goal_display is not None else raw
         if not isinstance(content, list):
             return str(content or "").strip()
 
@@ -125,7 +128,8 @@ class _UserMessageRenderer(_HistoryItemRenderer):
             if part_type in ("input_text", "text"):
                 text_val = str(part.get("text") or "").strip()
                 if not has_primary_text:
-                    user_text = text_val
+                    goal_display = extract_goal_display_text(text_val)
+                    user_text = goal_display if goal_display is not None else text_val
                     has_primary_text = True
                 elif text_val:
                     title_match = _ATTACHMENT_TITLE_RE.match(text_val)

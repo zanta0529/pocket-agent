@@ -4,6 +4,7 @@ from rich.cells import cell_len
 from rich.markdown import Markdown
 from rich.text import Text
 
+from pocket_agent.core.instructions import build_goal_prompt
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.frontend.cli.commands.core import CliCommand, CommandContext, CommandResult
 from pocket_agent.frontend.cli.input import file_argument, get_builtin_commands, is_image_command_supported
@@ -741,15 +742,11 @@ class HelpCommand(CliCommand):
 
 class GoalCommand(CliCommand):
     async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
-        if not args:
+        goal_text = args.strip()
+        if not goal_text:
             raise ValueError(t("misc_cmd.goal_usage"))
-        goal_prompt = (
-            f"[System] 使用者啟動了 /goal 指令。這是一個長期且可能包含多個步驟的目標。\n"
-            f"請你獨立作業，持續使用工具直到達成目標為止。期間若遇到錯誤，請自行嘗試修復，"
-            f"除非遇到需要人類授權或完全無法繞過的阻礙，否則請不要提早結束你的回應。\n\n"
-            f"終極目標：\n{args}"
-        )
-        return CommandResult("chat", goal_prompt, display_text=f"/goal {args}")
+        goal_prompt = build_goal_prompt(goal_text)
+        return CommandResult("chat", goal_prompt, display_text=f"/goal {goal_text}")
 
 
 class ImageCommand(CliCommand):

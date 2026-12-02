@@ -773,3 +773,42 @@ def test_cli_markdown_preserves_mixed_html_and_renders_markdown():
     assert "</span>" in out
     assert "Ctrl" in out
     assert "bold" in out
+
+
+def test_render_history_restores_goal_prompt_plain_legacy_and_multimodal():
+    """歷史回放應將新版、舊版與多模態 /goal 提示詞還原為 `/goal <目標>`，並保留附件與圖片標籤。"""
+    from pocket_agent.core.instructions import build_goal_prompt
+    from pocket_agent.system.constants import GOAL_PROMPT_PREFIX
+
+    legacy_prompt = f"{GOAL_PROMPT_PREFIX}這是一個長期且可能包含多個步驟的目標。\n舊說明\n\n終極目標：\n舊版目標"
+    history = [
+        {"role": "user", "content": build_goal_prompt("整理斜線指令清單")},
+        {"role": "user", "content": legacy_prompt},
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": build_goal_prompt("檢查規格與截圖")},
+                {"type": "input_text", "text": "[spec.md]\nlong spec"},
+                {"type": "input_image", "image_url": "data:image/png;base64,SECRET"},
+            ],
+        },
+        {"role": "assistant", "content": "已完成檢查。"},
+    ]
+
+    for locale, att_tag, img_tag in (
+        ("zh_TW", "[附件：spec.md]", "[圖片 × 1]"),
+        ("en_US", "[Attachment: spec.md]", "[Image × 1]"),
+    ):
+        set_locale(locale)
+        stream = StringIO()
+        renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=120))
+        renderer.render_history(history)
+        out = stream.getvalue()
+
+        assert "/goal 整理斜線指令清單" in out
+        assert "/goal 舊版目標" in out
+        assert "/goal 檢查規格與截圖" in out
+        assert GOAL_PROMPT_PREFIX not in out
+        assert att_tag in out
+        assert img_tag in out
+        assert "long spec" not in out
