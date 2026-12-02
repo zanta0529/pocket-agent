@@ -556,13 +556,98 @@ def test_wizard_step_model_resets_auto_route_enabled(tmp_path, monkeypatch):
 
     with (
         patch("pocket_agent.system.auth.fetch_available_models", return_value=["openrouter/free"]),
-        patch("pocket_agent.system.wizard.Prompt.ask", return_value="1"),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["2", "2"]),
     ):
         wizard._step_model("openrouter")
 
     assert isolated.get("active_model") == "openrouter/free"
     assert isolated.get("auto_route.enabled") is False
+    assert isolated.get("system.reasoning_effort") == "high"
     assert load_auto_route_profile(PROVIDER_OPENAI) is not None
+
+
+def test_wizard_step_model_single_model_skips_reasoning_when_unsupported(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system import wizard
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["qwen3:8b"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["2"]) as ask_mock,
+    ):
+        wizard._step_model("ollama")
+
+    assert ask_mock.call_count == 1
+    assert isolated.get("active_model") == "qwen3:8b"
+    assert isolated.get("auto_route.enabled") is False
+
+
+def test_wizard_step_model_auto_route_configure_and_reuse(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system import wizard
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    # 第一次設定 Auto-Route：
+    # 1(Auto-Route) -> 1(planner:gpt-6.2-astra) -> 2(high) -> 2(executor:gpt-6.2-sol) -> 3(medium)
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["gpt-6.2-astra", "gpt-6.2-sol"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["1", "1", "2", "2", "3"]),
+    ):
+        wizard._step_model(PROVIDER_OPENAI)
+
+    assert isolated.get("auto_route.enabled") is True
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+    saved = load_auto_route_profile(PROVIDER_OPENAI)
+    assert saved is not None
+    assert saved.planner == RoleModelConfig("gpt-6.2-astra", "high")
+    assert saved.executor == RoleModelConfig("gpt-6.2-sol", "medium")
+
+    # 再次執行精靈並選擇 1(Auto-Route) -> 1(沿用既有設定)
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["gpt-6.2-astra", "gpt-6.2-sol"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["1", "1"]),
+    ):
+        wizard._step_model(PROVIDER_OPENAI)
+
+    assert isolated.get("auto_route.enabled") is True
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+
+
+def test_single_model_reasoning_command_persists_to_config(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    agent = Agent(
+        client=MagicMock(),
+        mcp=_make_dummy_mcp(),
+        model="gpt-6.2-astra",
+        provider=PROVIDER_OPENAI,
+    )
+    state = CliState(PROVIDER_OPENAI, "gpt-6.2-astra")
+    handler = CommandHandler(agent, state, Mock(), Mock(), [])
+
+    asyncio.run(handler.dispatch("/reasoning high"))
+    assert agent.reasoning_effort == "high"
+    assert state.reasoning_effort == "high"
+    assert isolated.get("system.reasoning_effort") == "high"
 
 
 def test_startup_model_state_self_heals_stale_active_model_for_auto_route(tmp_path, monkeypatch):
@@ -598,4 +683,3 @@ def test_startup_model_state_self_heals_stale_active_model_for_auto_route(tmp_pa
     assert resolved_ar == cfg
     assert isolated.get("active_model") == "gpt-6.2-astra"
     renderer.message.assert_not_called()
-

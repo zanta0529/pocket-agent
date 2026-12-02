@@ -115,8 +115,9 @@ The interactive wizard guides you through five steps (defaults to English if `lo
    - **Cloud Inference (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**: Enter your API Key (protected via OS Keyring or JWE encrypted vault; Cerebras also allows customizing its Base URL).
    - **Local Models (Ollama)**: Connects to `http://localhost:11434` by default, supporting offline execution.
    - **OpenAI-Compatible (Local / Gateway)**: Connect to LM Studio, vLLM, llama.cpp, or an internal enterprise AI gateway (custom Base URL with optional API Key; include `/v1` in the URL when required. For unauthenticated Ollama, prefer **Ollama (Local)** for automatic context-window detection).
-3. **Select Default Model**:
-   - Attempts to fetch available models dynamically from the provider, with support for custom model names.
+3. **Select Default Model, Auto-Route & Reasoning Effort**:
+   - Item 1 offers **Auto-Route** (configure separate `Planner` and `Executor` models and reasoning efforts within the same provider), followed by dynamically fetched models and custom model entry.
+   - When choosing a single model on a provider that supports reasoning parameters, the wizard also prompts for the default reasoning effort (`auto` / `high` / `medium` / `low` / `none`).
 4. **Optional External MCP Tools**:
    - Prompts whether to configure external Stdio / SSE / Streamable HTTP MCP servers (can be skipped and configured later).
 5. **Launch Agent**:
@@ -156,8 +157,8 @@ Type any of the following `/` commands at the prompt:
 
 #### 🤖 Model & Session Management
 
-- `/model`: Open an interactive selector to switch providers and models (`openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`).
-- `/reasoning [auto|high|medium|low|none]` (or `/effort`): Adjust LLM reasoning effort on the fly (defaults to `auto`; opens an interactive menu when called without arguments).
+- `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
+- `/reasoning [planner|executor] [auto|high|medium|low|none]` (or `/effort`): Adjust and persist LLM reasoning effort on the fly (defaults to `auto`; in Auto-Route mode, adjusts `planner` or `executor` independently; opens an interactive menu when called without arguments).
 - `/session`: Open a paginated interactive session manager to browse, load (replaying conversation history), or delete saved conversations.
 - `/prune [<days> | --keep <count>]` (or `/session prune`): Clean up expired or excess session history (defaults to older than 30 days or keeping latest 20; protects active session and requires confirmation).
 - `/new`: Start a clean new conversation (auto-saves the previous session and resets context, attachments, and counters).
@@ -271,7 +272,7 @@ flowchart TB
 
 - **OpenAI Core / OpenRouter Compatible**: Native support for ChatGPT Plus/Pro protocols and OpenRouter, with full Function Calling and reasoning integration.
 - **Ollama Chat Completions**: Adapter pattern with a built-in `<think>` tag state-machine parser so local reasoning models (e.g., DeepSeek-R1) stream thoughts cleanly with accurate token accounting.
-- **Dynamic Switching**: Switch providers and models mid-session in seconds using `/model`.
+- **Dynamic Switching & Auto-Route**: Switch and persist providers, single models, or same-provider **Auto-Route (Planner / Executor)** mid-session in seconds using `/model`.
 
 ### 2. Native Document Generation
 

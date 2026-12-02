@@ -128,17 +128,156 @@ def _step_login(provider: str) -> None:
         strategy_cls.setup_wizard(config)
 
 
+def _provider_supports_reasoning(provider: str) -> bool:
+    from pocket_agent.engines.factory import ENGINE_MAP
+
+    engine_cls = ENGINE_MAP.get(provider.lower())
+    return bool(getattr(engine_cls, "supports_reasoning_effort", False))
+
+
+def _prompt_valid_model_name(prompt_key: str) -> str:
+    while True:
+        val = Prompt.ask(t(prompt_key)).strip()
+        if val and not any(ch.isspace() for ch in val):
+            return val
+        console.print(f"[red]{t('system_cmd.auto_route_invalid_model')}[/red]")
+
+
+def _wizard_pick_single_model(
+    fetched: list[str],
+    *,
+    current: str = "",
+    prompt_title: str | None = None,
+) -> str:
+    if prompt_title:
+        console.print(f"\n[bold cyan]{prompt_title}[/bold cyan]")
+
+    if not fetched:
+        console.print(f"[yellow]{t('wizard.model_unavailable')}[/yellow]")
+        return _prompt_valid_model_name("wizard.model_name_prompt")
+
+    for i, name in enumerate(fetched, 1):
+        tag = f" [green]{t('wizard.current_tag')}[/green]" if name == current else ""
+        console.print(f"  [cyan]{i}[/cyan]. [bold]{name}[/bold]  {t('wizard.model_from_remote')}{tag}")
+    custom_idx = len(fetched) + 1
+    console.print(f"  [cyan]{custom_idx}[/cyan]. {t('wizard.model_custom')}")
+    console.print()
+
+    default_choice = str(fetched.index(current) + 1) if current in fetched else "1"
+    choice = Prompt.ask(
+        t("wizard.choose_prompt"),
+        choices=[str(i) for i in range(1, custom_idx + 1)],
+        default=default_choice,
+    )
+    if int(choice) == custom_idx:
+        return _prompt_valid_model_name("wizard.model_input_prompt")
+    return fetched[int(choice) - 1]
+
+
+def _wizard_pick_reasoning(
+    *,
+    current_effort: str,
+    default_effort: str,
+    role_label: str | None = None,
+) -> str:
+    from pocket_agent.system.constants import VALID_REASONING_EFFORTS
+
+    title = t("wizard.reasoning_role_title", role=role_label) if role_label else t("wizard.reasoning_title")
+    console.print(f"\n[bold cyan]{title}[/bold cyan]")
+    for i, lvl in enumerate(VALID_REASONING_EFFORTS, 1):
+        tag = f" [green]{t('wizard.current_tag')}[/green]" if lvl == current_effort else ""
+        console.print(f"  [cyan]{i}[/cyan]. {t(f'system_cmd.reasoning_{lvl}')}{tag}")
+    console.print()
+
+    default_idx = (
+        str(VALID_REASONING_EFFORTS.index(default_effort) + 1) if default_effort in VALID_REASONING_EFFORTS else "1"
+    )
+    choice = Prompt.ask(
+        t("wizard.choose_prompt"),
+        choices=[str(i) for i in range(1, len(VALID_REASONING_EFFORTS) + 1)],
+        default=default_idx,
+    )
+    return VALID_REASONING_EFFORTS[int(choice) - 1]
+
+
+def _wizard_configure_auto_route(provider: str, fetched: list[str]):
+    from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig, load_auto_route_profile
+    from pocket_agent.system.constants import DEFAULT_AUTO_ROUTE_MAX_REPLANS, PROVIDER_OLLAMA
+
+    existing = load_auto_route_profile(provider)
+    if existing is not None:
+        console.print()
+        keep_msg = t(
+            "wizard.auto_route_keep_existing",
+            planner=existing.planner.model,
+            planner_effort=existing.planner.reasoning_effort.capitalize(),
+            executor=existing.executor.model,
+            executor_effort=existing.executor.reasoning_effort.capitalize(),
+        )
+        console.print(f"  [cyan]1[/cyan]. {keep_msg}")
+        console.print(f"  [cyan]2[/cyan]. {t('wizard.auto_route_reconfigure')}")
+        console.print()
+        pick = Prompt.ask(t("wizard.choose_prompt"), choices=["1", "2"], default="1")
+        if pick == "1":
+            return existing
+
+    supports_reasoning = _provider_supports_reasoning(provider)
+    if not supports_reasoning:
+        console.print(f"[dim]{t('wizard.reasoning_unsupported', provider=provider)}[/dim]")
+
+    planner_model = _wizard_pick_single_model(
+        fetched,
+        current=existing.planner.model if existing else "",
+        prompt_title=t("wizard.auto_route_planner_model"),
+    )
+    if supports_reasoning:
+        p_def = existing.planner.reasoning_effort if existing else "high"
+        planner_effort = _wizard_pick_reasoning(current_effort=p_def, default_effort=p_def, role_label="Planner")
+    else:
+        planner_effort = "auto"
+
+    executor_model = _wizard_pick_single_model(
+        fetched,
+        current=existing.executor.model if existing else "",
+        prompt_title=t("wizard.auto_route_executor_model"),
+    )
+    if supports_reasoning:
+        e_def = existing.executor.reasoning_effort if existing else "medium"
+        executor_effort = _wizard_pick_reasoning(current_effort=e_def, default_effort=e_def, role_label="Executor")
+    else:
+        executor_effort = "auto"
+
+    if provider == PROVIDER_OLLAMA and planner_model != executor_model:
+        console.print(f"[yellow]{t('system_cmd.auto_route_ollama_vram_hint')}[/yellow]")
+
+    return AutoRouteConfig(
+        provider=provider,
+        planner=RoleModelConfig(model=planner_model, reasoning_effort=planner_effort),
+        executor=RoleModelConfig(model=executor_model, reasoning_effort=executor_effort),
+        max_replans=existing.max_replans if existing else DEFAULT_AUTO_ROUTE_MAX_REPLANS,
+    )
+
+
 def _step_model(provider: str) -> None:
+    from pocket_agent.core.routing import (
+        is_auto_route_enabled,
+        load_auto_route_profile,
+        save_auto_route_profile,
+        set_auto_route_enabled,
+    )
     from pocket_agent.system.config import config
+    from pocket_agent.system.constants import VALID_REASONING_EFFORTS
 
     console.print(Rule(t("wizard.step_model_title")))
     console.print()
 
     current = config.get("active_model", "gpt-4o")
+    existing_ar = load_auto_route_profile(provider)
+    ar_active = is_auto_route_enabled() and existing_ar is not None
     console.print(f"[dim]{t('wizard.model_current', model=current)}[/dim]\n")
 
     # 嘗試動態取得遠端/本地可用模型
-    fetched = []
+    fetched: list[str] = []
     try:
         from pocket_agent.system.auth import fetch_available_models
 
@@ -146,36 +285,79 @@ def _step_model(provider: str) -> None:
     except Exception:
         pass
 
-    if fetched:
-        provider_models = [(m, t("wizard.model_from_remote")) for m in fetched]
+    if existing_ar is not None:
+        ar_label = t(
+            "wizard.model_auto_route_configured",
+            planner=existing_ar.planner.model,
+            planner_effort=existing_ar.planner.reasoning_effort.capitalize(),
+            executor=existing_ar.executor.model,
+            executor_effort=existing_ar.executor.reasoning_effort.capitalize(),
+        )
     else:
-        provider_models = []
+        ar_label = t("wizard.model_auto_route_option")
+    ar_tag = f" [green]{t('wizard.current_tag')}[/green]" if ar_active else ""
+    console.print(f"  [cyan]1[/cyan]. [bold]{ar_label}[/bold]{ar_tag}")
 
-    if not provider_models:
+    if not fetched:
         console.print(f"[yellow]{t('wizard.model_unavailable')}[/yellow]")
-        model = Prompt.ask(t("wizard.model_name_prompt")).strip()
-    else:
-        for i, (name, desc) in enumerate(provider_models, 1):
-            tag = f" [green]{t('wizard.current_tag')}[/green]" if name == current else ""
-            console.print(f"  [cyan]{i}[/cyan]. [bold]{name}[/bold]  {desc}{tag}")
-        console.print(f"  [cyan]{len(provider_models) + 1}[/cyan]. {t('wizard.model_custom')}")
+        custom_idx = 2
+        console.print(f"  [cyan]{custom_idx}[/cyan]. {t('wizard.model_custom')}")
         console.print()
+        choice = Prompt.ask(t("wizard.choose_prompt"), choices=["1", "2"], default="1" if ar_active else "2")
+    else:
+        for idx, name in enumerate(fetched, 2):
+            tag = f" [green]{t('wizard.current_tag')}[/green]" if (not ar_active and name == current) else ""
+            console.print(f"  [cyan]{idx}[/cyan]. [bold]{name}[/bold]  {t('wizard.model_from_remote')}{tag}")
+        custom_idx = len(fetched) + 2
+        console.print(f"  [cyan]{custom_idx}[/cyan]. {t('wizard.model_custom')}")
+        console.print()
+
+        if ar_active:
+            default_idx = "1"
+        elif current in fetched:
+            default_idx = str(fetched.index(current) + 2)
+        else:
+            default_idx = "2"
 
         choice = Prompt.ask(
             t("wizard.choose_prompt"),
-            choices=[str(i) for i in range(1, len(provider_models) + 2)],
-            default="1",
+            choices=[str(i) for i in range(1, custom_idx + 1)],
+            default=default_idx,
         )
-        if int(choice) == len(provider_models) + 1:
-            model = Prompt.ask(t("wizard.model_input_prompt")).strip()
-        else:
-            model = provider_models[int(choice) - 1][0]
 
-    from pocket_agent.core.routing import set_auto_route_enabled
+    if choice == "1":
+        cfg = _wizard_configure_auto_route(provider, fetched)
+        save_auto_route_profile(cfg)
+        set_auto_route_enabled(True)
+        config.set("active_model", cfg.planner.model)
+        ar_msg = t(
+            "wizard.auto_route_configured",
+            planner=cfg.planner.model,
+            planner_effort=cfg.planner.reasoning_effort.capitalize(),
+            executor=cfg.executor.model,
+            executor_effort=cfg.executor.reasoning_effort.capitalize(),
+        )
+        console.print(f"[green]{ar_msg}[/green]\n")
+        return
+
+    if not fetched or int(choice) == custom_idx:
+        prompt_key = "wizard.model_name_prompt" if not fetched else "wizard.model_input_prompt"
+        model = _prompt_valid_model_name(prompt_key)
+    else:
+        model = fetched[int(choice) - 2]
 
     config.set("active_model", model)
     set_auto_route_enabled(False)
-    console.print(f"[green]{t('wizard.model_configured', model=model)}[/green]\n")
+    console.print(f"[green]{t('wizard.model_configured', model=model)}[/green]")
+
+    if _provider_supports_reasoning(provider):
+        cur_eff = str(config.get("system.reasoning_effort", "auto") or "auto").strip().lower()
+        default_eff = cur_eff if cur_eff in VALID_REASONING_EFFORTS else "auto"
+        effort = _wizard_pick_reasoning(current_effort=default_eff, default_effort=default_eff)
+        config.set("system.reasoning_effort", effort)
+        console.print(f"[green]{t('wizard.reasoning_configured', level=effort.capitalize())}[/green]\n")
+    else:
+        console.print(f"[dim]{t('wizard.reasoning_unsupported', provider=provider)}[/dim]\n")
 
 
 def _step_mcp() -> None:

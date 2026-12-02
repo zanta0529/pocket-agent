@@ -496,8 +496,11 @@ class ReasoningCommand(CliCommand):
                 raise ValueError(t("system_cmd.reasoning_usage", efforts="|".join(VALID_REASONING_EFFORTS)))
             level = raw
 
+        from pocket_agent.system.config import config
+
         ctx.agent.reasoning_effort = level
         ctx.state.reasoning_effort = level
+        config.set("system.reasoning_effort", level)
         ctx.renderer.message(t("system_cmd.reasoning_set", level=level.capitalize()), "green")
         return CommandResult()
 
