@@ -16,6 +16,7 @@ language: 'zh-TW'
 | --- | --- | --- | --- |
 | Housekeeping | CLI 背景作業 | 啟動時檢查是否啟用及是否已過冷卻期；`/clean` 可手動執行 | [CLI 啟動流程](../../src/pocket_agent/frontend/cli/main.py)、[Housekeeper](../../src/pocket_agent/system/housekeeping.py) |
 | Portable 自動更新準備 | CLI 背景作業 | Windows Portable 啟動且 `system.auto_update` 啟用 | [CLI 啟動流程](../../src/pocket_agent/frontend/cli/main.py)、[UpdateManager](../../src/pocket_agent/system/updater.py) |
+| 會話內背景排程 (`/schedule`) | CLI 會話內排程 | 使用者以 `/schedule` 或代理呼叫 `schedule_task` 建立；CLI 結束時收斂 | [排程核心](../../src/pocket_agent/core/scheduler.py)、[排程指令](../../src/pocket_agent/frontend/cli/commands/schedule.py) |
 | 會話修剪 | 手動維護 | `/prune` 選擇條件並確認 | [會話指令](../../src/pocket_agent/frontend/cli/commands/session.py) |
 | MCP 連線參數解析 | 隨工具呼叫處理 | 已設定的 MCP 工具有連線參數需求 | [MCPManager](../../src/pocket_agent/extensions/mcp.py) |
 | CI／發布 | GitHub 事件 | CI 支援手動觸發及 `main`、`dev` 的 push／PR；發布由 `v*` tag 的 push 觸發 | [CI](../../.github/workflows/standard-ci.yml)、[發布](../../.github/workflows/release.yml) |
@@ -54,6 +55,12 @@ RHEL 的 cron／systemd timer 探查屬於[遠端唯讀工具](../../mcp_servers
 連線參數解析屬於 [MCPManager](../../src/pocket_agent/extensions/mcp.py) 的工具呼叫流程；依伺服器設定與前端回呼處理，不應解讀為對 SSH、RDP 或資料庫定時探測。設定與權限見 [MCP 架構](mcp-architecture.md)。
 
 > **架構師風險評估**：沒有背景健康指標可用來證明服務可用。排障時應以該次工具結果與允許查閱的日誌為準，不能將失敗視為可以無條件重送操作。
+
+### 2.5 會話內背景排程（`/schedule`）
+
+- [ScheduleManager](../../src/pocket_agent/core/scheduler.py) 掛載於主 `Agent.scheduler`，於單一 `asyncio` 事件迴圈以獨立 `CancellationScope` 執行單次計時（`once`）與純標準庫 5 欄位 `CronSchedule` 週期排程（預設附帶隨機抖動，可用 `exact_timing` 關閉）。
+- 支援兩種執行策略：`NotifyOnlyStrategy`（0 Token 純提醒）與 `ReadonlySubagentStrategy`（委派 `BackgroundSubagentManager` 啟動唯讀子代理，並具備前次未完成自動略過之防重疊保護）。
+- 安全邊界：僅於 CLI 執行期間有效（`Agent.shutdown()` 時統一取消收斂），不寫入工作區檔案亦不跨重啟常駐；活躍數量、單次秒數與 Cron 最大執行次數皆受 [預設常數](../../src/pocket_agent/system/constants.py) 限制。
 
 ## 3. 監控與可觀測性
 

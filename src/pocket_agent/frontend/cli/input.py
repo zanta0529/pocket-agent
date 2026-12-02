@@ -48,6 +48,7 @@ BUILTIN_COMMAND_NAMES = (
     "rename",
     "rm-dir",
     "rm-file",
+    "schedule",
     "session",
     "skills",
     "subagent",

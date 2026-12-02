@@ -9,10 +9,12 @@ import inspect
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from pocket_agent.core.cancellation import run_sync
+from pocket_agent.core.scheduler import is_schedule_tool
 from pocket_agent.core.subagents import (
     build_subagent_labels,
     get_subagent,
@@ -389,6 +391,120 @@ class BackgroundSubagentToolHandler(ToolHandler):
         return ToolExecutionResult(output=f"背景工作 `{job.job_id}`（{job.subagent_name}）已取消。{extra}")
 
 
+class ScheduleToolHandler(ToolHandler):
+    """建立與管理會話內背景排程（單次計時或 Cron）。"""
+
+    def matches(self, name: str) -> bool:
+        return is_schedule_tool(name)
+
+    @staticmethod
+    def _coerce_opt_int(val: Any) -> int | None:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, int):
+            return val
+        if isinstance(val, str) and val.strip().lstrip("-").isdigit():
+            return int(val.strip())
+        raise ValueError(f"預期為整數參數，收到：{val!r}")
+
+    @staticmethod
+    def _format_next_run(next_run_at: float | None) -> str:
+        if next_run_at is None:
+            return "—"
+        return datetime.fromtimestamp(next_run_at).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+    async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        if name == "schedule_task":
+            prompt = str(args.get("prompt") or "").strip()
+            dur = self._coerce_opt_int(args.get("duration_seconds"))
+            cron_expr = str(args.get("cron_expression") or "").strip() or None
+            mode = str(args.get("mode") or "notify").strip().lower()
+            sub_name = str(args.get("subagent_name") or "").strip() or None
+            max_iter = self._coerce_opt_int(args.get("max_iterations"))
+            exact_timing = bool(args.get("exact_timing", False))
+            cancel_on_job_id = str(args.get("cancel_on_job_id") or "").strip() or None
+
+            job = agent.create_schedule(
+                prompt=prompt,
+                duration_seconds=dur,
+                cron_expression=cron_expr,
+                mode=mode,
+                subagent_name=sub_name,
+                max_iterations=max_iter,
+                exact_timing=exact_timing,
+                cancel_on_job_id=cancel_on_job_id,
+            )
+            mode_desc = f"背景唯讀子代理 `{job.subagent_name}`" if job.mode == "subagent" else "純提醒（0 Token）"
+            kind_desc = (
+                f"單次計時 {job.duration_seconds}s"
+                if job.kind == "once"
+                else f"Cron `{job.cron_expression}`（最多 {job.max_iterations} 次）"
+            )
+            next_str = self._format_next_run(job.next_run_at)
+            return ToolExecutionResult(
+                output=(
+                    f"已建立會話內背景排程 `{job.schedule_id}`。\n"
+                    f"- 類型：{kind_desc}\n"
+                    f"- 模式：{mode_desc}\n"
+                    f"- 下次觸發：{next_str}\n"
+                    "- 注意：此排程僅於本次 CLI 開啟期間有效，關閉程式後將自動停止。"
+                )
+            )
+
+        # manage_schedule
+        action = str(args.get("action") or "list").strip().lower()
+        schedule_id = str(args.get("schedule_id") or "").strip()
+
+        if action == "list":
+            items = agent.list_schedules()
+            if not items:
+                return ToolExecutionResult(output="目前沒有任何會話內排程。")
+            lines = ["目前會話內排程清單："]
+            for s in items:
+                mode_tag = f"subagent:{s.subagent_name}" if s.mode == "subagent" else "notify"
+                next_str = self._format_next_run(s.next_run_at)
+                lines.append(
+                    f"- `{s.schedule_id}` [{s.status}] ({s.kind}/{mode_tag}, "
+                    f"{s.run_count}/{s.max_iterations}, 下次: {next_str}) — {s.prompt}"
+                )
+            return ToolExecutionResult(output="\n".join(lines))
+
+        if action == "cancel_all":
+            count = await agent.cancel_all_schedules()
+            return ToolExecutionResult(output=f"已取消 {count} 個進行中的排程。")
+
+        if not schedule_id:
+            return ToolExecutionResult(output=f"[ERROR] 操作 `{action}` 需要提供 schedule_id。")
+
+        if action == "status":
+            s = agent.get_schedule(schedule_id)
+            if s is None:
+                return ToolExecutionResult(output=f"[ERROR] 找不到排程 `{schedule_id}`。")
+            next_str = self._format_next_run(s.next_run_at)
+            return ToolExecutionResult(
+                output=(
+                    f"排程 `{s.schedule_id}`：狀態 `{s.status}`、類型 `{s.kind}`、模式 `{s.mode}`、"
+                    f"已執行 {s.run_count}/{s.max_iterations} 次、下次觸發 {next_str}。"
+                )
+            )
+        if action == "pause":
+            ok = agent.pause_schedule(schedule_id)
+            if ok:
+                return ToolExecutionResult(output=f"已暫停排程 `{schedule_id}`。")
+            return ToolExecutionResult(output=f"[ERROR] 無法暫停排程 `{schedule_id}`（可能非活躍中或不存在）。")
+        if action == "resume":
+            ok = agent.resume_schedule(schedule_id)
+            if ok:
+                return ToolExecutionResult(output=f"已恢復排程 `{schedule_id}`。")
+            return ToolExecutionResult(output=f"[ERROR] 無法恢復排程 `{schedule_id}`（可能非暫停中或不存在）。")
+        if action == "cancel":
+            ok = await agent.cancel_schedule(schedule_id)
+            if ok:
+                return ToolExecutionResult(output=f"已取消排程 `{schedule_id}`。")
+            return ToolExecutionResult(output=f"[ERROR] 無法取消排程 `{schedule_id}`（可能已結束或不存在）。")
+        return ToolExecutionResult(output=f"[ERROR] 不支援的 manage_schedule action：{action}")
+
+
 class ShellToolHandler(ToolHandler):
     def matches(self, name: str) -> bool:
         return is_shell_tool(name)
@@ -601,6 +717,7 @@ default_tool_registry = ToolRegistry(
         AskQuestionToolHandler(),
         SubagentToolHandler(),
         BackgroundSubagentToolHandler(),
+        ScheduleToolHandler(),
         ShellToolHandler(),
         ScratchToolHandler(),
         FsToolHandler(),

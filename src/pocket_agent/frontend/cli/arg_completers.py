@@ -43,6 +43,17 @@ _MCP_SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("toggle", "arg_comp.mcp_sub_toggle"),
 )
 
+_SCHEDULE_SUBCOMMANDS: tuple[tuple[str, str], ...] = (
+    ("in", "arg_comp.schedule_sub_in"),
+    ("every", "arg_comp.schedule_sub_every"),
+    ("list", "arg_comp.schedule_sub_list"),
+    ("all", "arg_comp.schedule_sub_all"),
+    ("pause", "arg_comp.schedule_sub_pause"),
+    ("resume", "arg_comp.schedule_sub_resume"),
+    ("cancel", "arg_comp.schedule_sub_cancel"),
+    ("clear", "arg_comp.schedule_sub_clear"),
+)
+
 
 @dataclass(frozen=True)
 class ArgCompletionContext:
@@ -187,6 +198,55 @@ class JobsTargetArgCompleter(ArgCompleterStrategy):
             )
 
 
+class ScheduleTargetArgCompleter(ArgCompleterStrategy):
+    """會話內排程目標 ID 動態補全策略（供 pause / resume / cancel 共用）。"""
+
+    def __init__(
+        self,
+        predicate: Callable[[Any], bool],
+        *,
+        all_i18n_key: str | None = None,
+    ) -> None:
+        self._predicate = predicate
+        self._all_i18n_key = all_i18n_key
+
+    def complete(self, rest: str, ctx: ArgCompletionContext) -> Iterator[Completion]:
+        if " " in rest or ctx.agent is None:
+            return
+        if not callable(getattr(type(ctx.agent), "list_schedules", None)):
+            return
+
+        candidates = [s for s in ctx.agent.list_schedules() if self._predicate(s)]
+        from pocket_agent.frontend.cli.commands.schedule import (
+            _format_mode_label,
+            _schedule_status_meta,
+            _summarize_schedule_prompt,
+        )
+
+        arg_low = rest.lower()
+        for item in candidates:
+            if arg_low and arg_low not in item.schedule_id.lower() and arg_low not in item.prompt.lower():
+                continue
+            icon, status_label = _schedule_status_meta(item.status)
+            mode_label = _format_mode_label(item)
+            snippet = _summarize_schedule_prompt(getattr(item, "prompt", ""))
+            note = f' — "{snippet}"' if snippet else ""
+            yield Completion(
+                item.schedule_id,
+                start_position=-len(rest),
+                display=plain(f"{icon} {item.schedule_id} [{mode_label}]"),
+                display_meta=plain(f"{status_label}{note}"),
+            )
+
+        if self._all_i18n_key and len(candidates) > 1 and "all".startswith(arg_low):
+            yield Completion(
+                "all",
+                start_position=-len(rest),
+                display=plain("all"),
+                display_meta=plain(t(self._all_i18n_key, count=len(candidates))),
+            )
+
+
 class ArgCompleterRegistry:
     """斜線指令參數補全策略註冊表。"""
 
@@ -320,6 +380,18 @@ def _build_default_registry() -> ArgCompleterRegistry:
         },
     )
     registry.register("jobs", jobs_strategy)
+    schedule_strategy = TwoStageArgCompleter(
+        ChoiceArgCompleter(_i18n_choices(_SCHEDULE_SUBCOMMANDS)),
+        {
+            "pause": ScheduleTargetArgCompleter(lambda s: s.status == "active"),
+            "resume": ScheduleTargetArgCompleter(lambda s: s.status == "paused"),
+            "cancel": ScheduleTargetArgCompleter(
+                lambda s: s.status in ("active", "paused"),
+                all_i18n_key="arg_comp.schedule_all_cancel",
+            ),
+        },
+    )
+    registry.register("schedule", schedule_strategy)
     registry.register("bg", ChoiceArgCompleter(lambda ctx: _subagent_items(ctx, readonly_only=True)))
     registry.register("subagent", ChoiceArgCompleter(lambda ctx: _subagent_items(ctx, readonly_only=False)))
     registry.register("reasoning", ReasoningArgCompleter(), aliases=("effort",))

@@ -1,0 +1,429 @@
+"""Tests for session-scoped background scheduling (/schedule & ScheduleManager)."""
+
+import asyncio
+from datetime import datetime, timezone
+from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+from prompt_toolkit.formatted_text import fragment_list_to_text
+from rich.cells import cell_len
+from rich.console import Console
+
+from pocket_agent.core import scheduler as sched_mod
+from pocket_agent.core.agent import Agent
+from pocket_agent.core.scheduler import (
+    CronSchedule,
+    parse_duration_seconds,
+)
+from pocket_agent.core.tool_registry import default_tool_registry
+from pocket_agent.frontend.cli.arg_completers import complete_slash_command_args
+from pocket_agent.frontend.cli.commands import CommandHandler
+from pocket_agent.frontend.cli.render import CliRenderer, toolbar
+from pocket_agent.frontend.cli.state import CliState
+
+
+def _make_agent() -> Agent:
+    mock_mcp = Mock()
+    mock_mcp.openai_tools.return_value = []
+    return Agent(client=Mock(), mcp=mock_mcp, model="m", provider="openai")
+
+
+def _make_renderer() -> CliRenderer:
+    return CliRenderer(Console(file=StringIO(), force_terminal=False, no_color=True, width=120))
+
+
+# ── 1. Duration parsing ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        ("30", 30),
+        ("30s", 30),
+        ("5m", 300),
+        ("2h", 7200),
+        ("1d", 86400),
+        ("1h30m", 5400),
+        ("2m30s", 150),
+        ("1D2H3M4S", 86400 + 7200 + 180 + 4),
+    ],
+)
+def test_parse_duration_seconds_valid(expr: str, expected: int) -> None:
+    assert parse_duration_seconds(expr) == expected
+
+
+@pytest.mark.parametrize("expr", ["", "0", "0s", "-5m", "5w", "abc", "10m extra", "m5"])
+def test_parse_duration_seconds_invalid(expr: str) -> None:
+    with pytest.raises(ValueError):
+        parse_duration_seconds(expr)
+
+
+# ── 2. CronSchedule parsing & next_after ─────────────────────────────────────
+
+
+def test_cron_schedule_fields_and_sunday_normalization() -> None:
+    cron = CronSchedule.parse("0,30 9-17/4 * * 0,7")
+    assert cron.minutes == frozenset({0, 30})
+    assert cron.hours == frozenset({9, 13, 17})
+    assert cron.days_of_week == frozenset({0})
+
+    # 2026-12-05 is Saturday -> next Sunday is 2026-12-06
+    base = datetime(2026, 12, 5, 18, 0, tzinfo=timezone.utc)
+    nxt = cron.next_after(base)
+    assert nxt == datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc)
+
+
+def test_cron_schedule_dom_dow_posix_union() -> None:
+    # 15th of month OR Monday (1)
+    cron = CronSchedule.parse("0 12 15 * 1")
+    # 2026-12-13 is Sunday -> 2026-12-14 is Monday (matches DOW=1)
+    base = datetime(2026, 12, 13, 13, 0, tzinfo=timezone.utc)
+    assert cron.next_after(base) == datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+
+
+def test_cron_schedule_leap_year_feb_29() -> None:
+    cron = CronSchedule.parse("0 0 29 2 *")
+    base = datetime(2026, 3, 1, 0, 0, tzinfo=timezone.utc)
+    assert cron.next_after(base) == datetime(2028, 2, 29, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "",
+        "* * * *",
+        "* * * * * *",
+        "60 * * * *",
+        "* 24 * * *",
+        "* * 0 * *",
+        "* * * 13 *",
+        "* * * * 8",
+        "*/0 * * * *",
+        "10-5 * * * *",
+        "abc * * * *",
+        "0 0 31 2 *",
+    ],
+)
+def test_cron_schedule_invalid_fail_closed(expr: str) -> None:
+    with pytest.raises(ValueError):
+        cron = CronSchedule.parse(expr)
+        cron.next_after(datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc))
+
+
+# ── 3. ScheduleManager lifecycle & strategies ────────────────────────────────
+
+
+def test_schedule_manager_oneshot_notify(monkeypatch) -> None:
+    monkeypatch.setattr(sched_mod, "SCHEDULE_MIN_DURATION_SEC", 0)
+
+    async def _run() -> None:
+        agent = _make_agent()
+        events = []
+        done = asyncio.Event()
+
+        def _on_trig(ev) -> None:
+            events.append(ev)
+            done.set()
+
+        assert agent.scheduler is not None
+        agent.scheduler.on_triggered = _on_trig
+
+        job = agent.create_schedule(prompt="喝水提醒", duration_seconds=0, mode="notify")
+        await asyncio.wait_for(done.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)
+
+        assert len(events) == 1
+        assert events[0].schedule_id == job.schedule_id
+        assert events[0].mode == "notify"
+        assert job.status == "completed"
+        assert job.run_count == 1
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_schedule_manager_cron_max_iterations(monkeypatch) -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.scheduler is not None
+        monkeypatch.setattr(agent.scheduler, "_compute_next_cron_delay", lambda _j: 0.02)
+
+        events = []
+        done = asyncio.Event()
+
+        def _on_trig(ev) -> None:
+            events.append(ev)
+            if len(events) >= 2:
+                done.set()
+
+        agent.scheduler.on_triggered = _on_trig
+        job = agent.create_schedule(
+            prompt="週期檢查",
+            cron_expression="*/5 * * * *",
+            mode="notify",
+            max_iterations=2,
+            exact_timing=True,
+        )
+        await asyncio.wait_for(done.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)
+
+        assert len(events) == 2
+        assert job.status == "completed"
+        assert job.run_count == 2
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_schedule_manager_pause_resume_cancel_and_shutdown() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        job = agent.create_schedule(prompt="稍後提醒", duration_seconds=60, mode="notify")
+        assert agent.schedule_counts() == (1, 0)
+
+        assert agent.pause_schedule(job.schedule_id) is True
+        assert job.status == "paused"
+        assert agent.schedule_counts() == (0, 1)
+
+        assert agent.resume_schedule(job.schedule_id) is True
+        assert job.status == "active"
+        assert agent.schedule_counts() == (1, 0)
+
+        assert await agent.cancel_schedule(job.schedule_id) is True
+        assert job.status == "cancelled"
+        assert agent.schedule_counts() == (0, 0)
+
+        job2 = agent.create_schedule(prompt="另一筆", duration_seconds=60, mode="notify")
+        await agent.shutdown(timeout=1.0)
+        assert job2.status == "cancelled"
+
+    asyncio.run(_run())
+
+
+def test_schedule_manager_subagent_and_non_overlap(monkeypatch) -> None:
+    monkeypatch.setattr(sched_mod, "SCHEDULE_MIN_DURATION_SEC", 0)
+
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.scheduler is not None
+        monkeypatch.setattr(agent.scheduler, "_compute_next_cron_delay", lambda _j: 0.02)
+
+        sub_cfg = {"name": "verifier", "allowed_tools": ["read_file"], "prompt": "check"}
+        running_job = SimpleNamespace(job_id="bg-111111", status="running")
+        start_calls: list[tuple[str, str]] = []
+
+        def _fake_start(name: str, task: str):
+            start_calls.append((name, task))
+            return running_job
+
+        monkeypatch.setattr(agent, "start_background_subagent", _fake_start)
+        monkeypatch.setattr(agent, "get_background_job", lambda jid: running_job if jid == "bg-111111" else None)
+
+        events = []
+        done = asyncio.Event()
+
+        def _on_trig(ev) -> None:
+            events.append(ev)
+            if len(events) >= 2:
+                done.set()
+
+        agent.scheduler.on_triggered = _on_trig
+
+        with patch("pocket_agent.core.scheduler.get_subagent", return_value=sub_cfg):
+            job = agent.create_schedule(
+                prompt="檢查 CI",
+                cron_expression="*/5 * * * *",
+                mode="subagent",
+                subagent_name="verifier",
+                max_iterations=2,
+            )
+            await asyncio.wait_for(done.wait(), timeout=1.0)
+            await asyncio.sleep(0.05)
+
+        assert len(start_calls) == 1
+        assert len(events) == 2
+        assert events[0].skipped is False and events[0].job_id == "bg-111111"
+        assert events[1].skipped is True and events[1].skip_reason == "previous_run_still_running"
+        assert job.status == "completed"
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_schedule_manager_cancel_on_bg_job_finished_and_cap() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.scheduler is not None
+
+        watcher = agent.create_schedule(
+            prompt="bg timeout",
+            duration_seconds=60,
+            mode="notify",
+            cancel_on_job_id="bg-abc",
+        )
+        cancelled = agent.scheduler.notify_background_job_finished("bg-abc")
+        await asyncio.sleep(0.05)
+        assert cancelled == 1
+        assert watcher.status == "cancelled"
+
+        for idx in range(5):
+            agent.create_schedule(prompt=f"p{idx}", duration_seconds=60)
+        with pytest.raises(RuntimeError):
+            agent.create_schedule(prompt="overflow", duration_seconds=60)
+
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_schedule_manager_rejects_non_readonly_subagent() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        bad_cfg = {"name": "writer", "allowed_tools": ["write_to_file", "run_command"], "prompt": "x"}
+        with patch("pocket_agent.core.scheduler.get_subagent", return_value=bad_cfg):
+            with pytest.raises(ValueError):
+                agent.create_schedule(
+                    prompt="write",
+                    duration_seconds=30,
+                    mode="subagent",
+                    subagent_name="writer",
+                )
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+# ── 4. ToolRegistry integration ──────────────────────────────────────────────
+
+
+def test_schedule_tool_handler_create_and_manage() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        h_create = default_tool_registry.resolve("schedule_task")
+        res1 = await h_create.execute(
+            "schedule_task",
+            {"prompt": "測試工具排程", "duration_seconds": 30},
+            "c1",
+            agent,
+        )
+        assert "sch-" in res1.output
+
+        h_mgr = default_tool_registry.resolve("manage_schedule")
+        res_list = await h_mgr.execute("manage_schedule", {"action": "list"}, "c2", agent)
+        assert "測試工具排程" in res_list.output
+
+        res_cancel = await h_mgr.execute("manage_schedule", {"action": "cancel_all"}, "c3", agent)
+        assert "已取消 1 個" in res_cancel.output
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+# ── 5. CLI /schedule command & /new interactive prompt ───────────────────────
+
+
+def test_cli_schedule_structured_and_natural_language() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        state = CliState("openai", "m")
+        renderer = _make_renderer()
+        reader = SimpleNamespace(choose=AsyncMock(return_value=None))
+        handler = CommandHandler(agent, state, reader, renderer, [])
+
+        # Structured one-shot
+        r1 = await handler.dispatch("/schedule in 5m 記得休息")
+        assert r1.action == "handled"
+        assert state.active_schedules_count == 1
+
+        # Structured cron with --bg
+        sub_cfg = {"name": "verifier", "allowed_tools": ["read_file"], "prompt": "check"}
+        with patch("pocket_agent.core.scheduler.get_subagent", return_value=sub_cfg):
+            r2 = await handler.dispatch('/schedule every "*/10 * * * *" --bg verifier --max 3 --exact 巡檢 CI')
+        assert r2.action == "handled"
+        assert state.active_schedules_count == 2
+
+        # List & cancel all
+        r_list = await handler.dispatch("/schedule")
+        assert r_list.action == "handled"
+
+        r_cancel = await handler.dispatch("/schedule cancel all")
+        assert r_cancel.action == "handled"
+        assert state.active_schedules_count == 0
+
+        r_clear = await handler.dispatch("/schedule clear")
+        assert r_clear.action == "handled"
+        assert agent.list_schedules() == []
+
+        # Natural language fallback
+        r_nl = await handler.dispatch("/schedule 10 分鐘後提醒我開會")
+        assert r_nl.action == "chat"
+        assert "schedule_task" in r_nl.prompt
+        assert r_nl.display_text == "/schedule 10 分鐘後提醒我開會"
+
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_new_command_prompts_keep_or_stop_schedules() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        state = CliState("openai", "m")
+        renderer = _make_renderer()
+
+        # Keep schedules
+        agent.create_schedule(prompt="keep me", duration_seconds=60)
+        reader_keep = SimpleNamespace(choose=AsyncMock(return_value="保留並繼續執行（推薦）"))
+        handler_keep = CommandHandler(agent, state, reader_keep, renderer, [])
+        await handler_keep.dispatch("/new")
+        reader_keep.choose.assert_awaited_once()
+        assert len(agent.list_active_schedules()) == 1
+
+        # Stop schedules
+        reader_stop = SimpleNamespace(choose=AsyncMock(return_value="全部停止並取消排程"))
+        handler_stop = CommandHandler(agent, state, reader_stop, renderer, [])
+        await handler_stop.dispatch("/new")
+        reader_stop.choose.assert_awaited_once()
+        assert len(agent.list_active_schedules()) == 0
+        assert state.active_schedules_count == 0
+
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+# ── 6. Autocomplete & Toolbar rendering ──────────────────────────────────────
+
+
+def test_schedule_arg_completer() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        state = CliState("openai", "m")
+        job = agent.create_schedule(prompt="補全測試", duration_seconds=60)
+
+        sub_comps = [
+            c.text for c in complete_slash_command_args("/schedule ", state, agent, lambda *_a, **_kw: iter(()))
+        ]
+        assert {"in", "every", "list", "pause", "resume", "cancel", "clear"}.issubset(set(sub_comps))
+
+        cancel_comps = [
+            c.text for c in complete_slash_command_args("/schedule cancel ", state, agent, lambda *_a, **_kw: iter(()))
+        ]
+        assert job.schedule_id in cancel_comps
+
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("width", [0, 1, 5, 40, 60, 80, 120])
+def test_toolbar_renders_schedule_badge_within_width(width: int) -> None:
+    state = CliState("openai", "gpt-6-astra")
+    state.active_schedules_count = 2
+    state.next_schedule_time = "14:30:00"
+    rendered = fragment_list_to_text(toolbar(state, width))
+    assert cell_len(rendered) <= width
+    if width >= 80:
+        assert "2 排程" in rendered

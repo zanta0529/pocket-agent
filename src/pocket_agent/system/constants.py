@@ -248,6 +248,14 @@ DEFAULT_MAX_BACKGROUND_SUBAGENTS = 3  # 同時執行中之背景唯讀子代理�
 DEFAULT_MAX_BACKGROUND_JOB_HISTORY = 20  # 記憶體保留之已完成／失敗／取消背景工作紀錄上限
 DEFAULT_BG_CHECK_MAX_WAIT_SEC = 30  # check_background_subagent 單次最長阻塞等待秒數
 DEFAULT_BG_JOB_TASK_PREVIEW_CHARS = 36  # /jobs 與背景清單中單列任務描述摘要截斷字元上限
+DEFAULT_MAX_ACTIVE_SCHEDULES = 5  # 同時活躍／暫停中之會話排程數量上限
+DEFAULT_MAX_SCHEDULE_HISTORY = 20  # 記憶體保留之已結束排程紀錄上限
+SCHEDULE_MIN_DURATION_SEC = 5  # 單次延遲計時器最小秒數
+SCHEDULE_MAX_DURATION_SEC = 86400 * 7  # 單次延遲計時器最大秒數（7 天）
+SCHEDULE_CRON_DEFAULT_MAX_ITERATIONS = 10  # 週期 Cron 預設最大執行次數上限
+SCHEDULE_CRON_MAX_ITERATIONS = 100  # 週期 Cron 允許設定的最大執行次數硬上限
+SCHEDULE_CRON_JITTER_MAX_SEC = 5.0  # 非 exact_timing 週期排程最大隨機抖動秒數
+SCHEDULE_PROMPT_PREVIEW_CHARS = 36  # 排程清單單列內容摘要截斷字元上限
 CLI_MARKDOWN_STREAM_MAX_BLOCK_LINES = 20  # 段落級串流 Markdown 在非圍欄／非表格區無空行時之自動切段行數上限
 
 # Housekeeping 與日誌／暫存／備份生命週期管理常數

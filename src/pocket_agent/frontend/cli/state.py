@@ -34,6 +34,8 @@ class CliState:
     bg_jobs_running: int = 0
     bg_jobs_done: int = 0
     bg_job_summaries: list[dict[str, object]] = field(default_factory=list)
+    active_schedules_count: int = 0
+    next_schedule_time: str = ""
     auto_route_enabled: bool = False
     planner_model: str = ""
     planner_effort: str = "auto"

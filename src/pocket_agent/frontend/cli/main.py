@@ -237,6 +237,28 @@ def _sync_bg_state(agent: "Agent", state: "CliState", reader: "CliInput | None" 
         reader.invalidate()
 
 
+def _sync_schedule_state(agent: "Agent", state: "CliState", reader: "CliInput | None" = None) -> None:
+    """同步會話內排程計數與下次觸發時間至 CliState，並觸發輸入區重繪。"""
+    from datetime import datetime
+
+    from pocket_agent.core.scheduler import ScheduleManager
+
+    sched_mgr = getattr(agent, "scheduler", None)
+    if not isinstance(sched_mgr, ScheduleManager):
+        return
+    active, paused = sched_mgr.counts()
+    state.active_schedules_count = active + paused
+    nearest = sched_mgr.next_active_summary()
+    if nearest and nearest.get("next_run_at") is not None:
+        state.next_schedule_time = (
+            datetime.fromtimestamp(float(nearest["next_run_at"])).astimezone().strftime("%H:%M:%S")
+        )
+    else:
+        state.next_schedule_time = ""
+    if reader is not None and callable(getattr(reader, "invalidate", None)):
+        reader.invalidate()
+
+
 def _autosave_session(agent: "Agent", state: "CliState", renderer: "CliRenderer", silent: bool = False) -> bool:
     """對話結束或每輪完成時自動存檔（失敗不中斷流程，回傳是否成功落盤）。"""
     from pocket_agent.core.sessions import save_session
@@ -465,10 +487,12 @@ async def conversation(
         renderer._flush_text_buffer()
         renderer.message(t("cli.stopping"), "yellow")
 
+    from pocket_agent.core.scheduler import ScheduleManager
     from pocket_agent.core.subagents import BackgroundSubagentManager
 
     pending_bg_notices: list[tuple[str, str]] = []
     bg_mgr = getattr(agent, "background_jobs", None)
+    sched_mgr = getattr(agent, "scheduler", None)
     if isinstance(bg_mgr, BackgroundSubagentManager):
 
         def _on_bg_state_change() -> None:
@@ -476,6 +500,9 @@ async def conversation(
 
         def _on_bg_finished(job) -> None:
             from pocket_agent.system.i18n import t
+
+            if isinstance(sched_mgr, ScheduleManager):
+                sched_mgr.notify_background_job_finished(job.job_id)
 
             if job.status == "completed":
                 msg = t(
@@ -502,6 +529,49 @@ async def conversation(
 
         bg_mgr.on_state_change = _on_bg_state_change
         bg_mgr.on_job_finished = _on_bg_finished
+
+    if isinstance(sched_mgr, ScheduleManager):
+
+        def _on_sched_state_change() -> None:
+            _sync_schedule_state(agent, state, reader)
+
+        def _on_sched_triggered(event) -> None:
+            from pocket_agent.system.i18n import t
+
+            if event.mode == "subagent":
+                if event.skipped:
+                    msg = t(
+                        "schedule_cmd.toast_subagent_skipped",
+                        schedule_id=event.schedule_id,
+                        name=event.subagent_name or "",
+                        reason=event.error or event.skip_reason,
+                    )
+                    style = "yellow"
+                else:
+                    msg = t(
+                        "schedule_cmd.toast_subagent_started",
+                        schedule_id=event.schedule_id,
+                        name=event.subagent_name or "",
+                        job_id=event.job_id or "",
+                    )
+                    style = "bold cyan"
+            else:
+                msg = t(
+                    "schedule_cmd.toast_notify",
+                    schedule_id=event.schedule_id,
+                    prompt=event.prompt,
+                )
+                style = "bold yellow"
+
+            _sync_schedule_state(agent, state, reader)
+            notifier = getattr(reader, "notify_in_terminal", None)
+            if callable(notifier) and notifier(lambda: renderer.message(msg, style)):
+                return
+            pending_bg_notices.append((msg, style))
+
+        sched_mgr.on_state_change = _on_sched_state_change
+        sched_mgr.on_triggered = _on_sched_triggered
+        _sync_schedule_state(agent, state, reader)
 
     handler = CommandHandler(agent, state, reader, renderer, tools)
     agent.on_stream = renderer.event
@@ -564,6 +634,8 @@ async def conversation(
     finally:
         if isinstance(bg_mgr, BackgroundSubagentManager):
             bg_mgr.on_job_finished = None
+        if isinstance(sched_mgr, ScheduleManager):
+            sched_mgr.on_triggered = None
 
     # 對話結束，自動存檔
     return _autosave_session(agent, state, renderer)

@@ -50,6 +50,8 @@
     "phase_executor_banner": "↳ 交棒至 [Executor · {model} ({effort})]",
     "phase_replan_banner": "↻ [Re-plan {attempt}/{max_replans}] Executor 回報問題，交回 Planner ({model}) 修正…",
     "toolbar_update_ready": " · ✨ 新版 ({version}) 就緒",
+    "toolbar_schedules": " · ⏰ {count} 排程",
+    "toolbar_schedules_next": " · ⏰ {count} 排程 ({next_time})",
     "toolbar_bg_running": " · 背景 {running} 執行中",
     "toolbar_bg_done": " · 背景 {done} 待取回",
     "toolbar_bg_both": " · 背景 {running} 執行中/{done} 待取回",
@@ -204,6 +206,15 @@
     "reasoning_role_executor": "調整 Auto-Route Executor（執行）推理強度",
     "mcp_sub_enable": "於本次會話熱掛載指定 MCP 服務",
     "mcp_sub_disable": "於本次會話熱卸載指定 MCP 服務",
-    "mcp_sub_toggle": "互動式切換 MCP 服務啟用／停用狀態"
+    "mcp_sub_toggle": "互動式切換 MCP 服務啟用／停用狀態",
+    "schedule_sub_in": "建立單次延遲排程（/schedule in 5m [--bg <子代理>] <內容>）",
+    "schedule_sub_every": "建立 Cron 週期排程（/schedule every \"*/10 * * * *\" <內容>）",
+    "schedule_sub_list": "列出目前進行中的會話排程",
+    "schedule_sub_all": "列出完整排程歷史紀錄（含已結束）",
+    "schedule_sub_pause": "暫停指定進行中的排程",
+    "schedule_sub_resume": "恢復已暫停的排程",
+    "schedule_sub_cancel": "取消指定或全部進行中的排程",
+    "schedule_sub_clear": "清除所有已結束的排程紀錄",
+    "schedule_all_cancel": "取消全部 {count} 筆進行中排程"
   }
 }
