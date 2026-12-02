@@ -29,6 +29,8 @@
     "mcp_initializing": "Initializing MCP services...",
     "mcp_skipped": "No MCP servers configured, skipping initialization.",
     "mcp_all_disabled": "All {disabled} configured MCP server(s) are disabled, skipping initialization.",
+    "mcp_lazy_only": "{lazy} on-demand (lazy) MCP server(s) ready to activate during conversation.",
+    "mcp_lazy_hint": "{lazy} additional lazy MCP server(s) standing by on demand.",
     "mcp_disabled_hint": "Skipped {disabled} disabled MCP server(s).",
     "mcp_ready": "MCP ready: connected to {ready} server(s), loaded {tools} tool(s).",
     "mcp_ready_no_tools": "MCP connected to {ready} server(s), no tools available.",
@@ -198,6 +200,9 @@
     "attachments_sub_remove": "Remove a pending attachment by index",
     "prune_opt_keep": "Keep only latest N sessions (e.g. --keep 20)",
     "reasoning_role_planner": "Set Auto-Route Planner reasoning effort",
-    "reasoning_role_executor": "Set Auto-Route Executor reasoning effort"
+    "reasoning_role_executor": "Set Auto-Route Executor reasoning effort",
+    "mcp_sub_enable": "Hot-mount an inactive MCP server for this session",
+    "mcp_sub_disable": "Hot-unload an active MCP server for this session",
+    "mcp_sub_toggle": "Interactively toggle MCP servers on/off"
   }
 }

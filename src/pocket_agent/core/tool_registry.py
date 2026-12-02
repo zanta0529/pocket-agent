@@ -26,6 +26,7 @@ from pocket_agent.system.constants import (
     AUTO_ROUTE_REPORT_TOOL,
     DEFAULT_BG_JOB_TASK_PREVIEW_CHARS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
+    MCP_ACTIVATE_TOOL,
     TOOL_NOT_FOUND_PREFIX,
     TOOL_OVERWRITE_REQUIRED_PREFIX,
     TOOL_TARGET_NOT_FOUND_PREFIX,
@@ -86,6 +87,7 @@ class ToolExecutionResult:
     short_circuit: bool = False
     ok_override: bool | None = None
     stop_loop: bool = False
+    refresh_tools: bool = False
 
 
 class ToolHandler(ABC):
@@ -150,6 +152,38 @@ class ReportToPlannerHandler(ToolHandler):
             "evidence": str(args.get("evidence") or "").strip(),
         }
         return ToolExecutionResult(output="[AUTO_ROUTE] 已內部回報給 Planner 重新規劃。", stop_loop=True)
+
+
+class ActivateMcpServerHandler(ToolHandler):
+    """按需熱掛載 Lazy MCP 伺服器之內建控制工具轉接器。"""
+
+    def matches(self, name: str) -> bool:
+        return name == MCP_ACTIVATE_TOOL
+
+    async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        server_name = str(args.get("server_name") or "").strip()
+        if not server_name:
+            return ToolExecutionResult(output="[ERROR] server_name 參數不可為空。")
+        mcp_mgr = getattr(agent, "mcp", None)
+        if mcp_mgr is None or not callable(getattr(mcp_mgr, "enable_server", None)):
+            return ToolExecutionResult(output="[ERROR] 目前環境不支援動態啟用 MCP 服務。")
+        ok, detail, count = await mcp_mgr.enable_server(server_name, allow_disabled=False)
+        if not ok:
+            return ToolExecutionResult(output=f"[ERROR] {detail}")
+        grouped = mcp_mgr.get_grouped_tools() if hasattr(mcp_mgr, "get_grouped_tools") else {}
+        tool_entries = grouped.get(detail, []) if isinstance(grouped, dict) else []
+        tool_names = [
+            str(item.get("name") or "") for item in tool_entries if isinstance(item, dict) and item.get("name")
+        ]
+        preview = ", ".join(tool_names[:15])
+        if len(tool_names) > 15:
+            preview += f", ... (共 {len(tool_names)} 個)"
+        elif not preview:
+            preview = f"共 {count} 個工具"
+        return ToolExecutionResult(
+            output=f"[SUCCESS] 已啟用 MCP 服務 '{detail}'，載入 {count} 個工具：{preview}。現在可以直接呼叫這些工具。",
+            refresh_tools=True,
+        )
 
 
 class SkillToolHandler(ToolHandler):
@@ -561,6 +595,7 @@ default_tool_registry = ToolRegistry(
     handlers=[
         HandoffToExecutorHandler(),
         ReportToPlannerHandler(),
+        ActivateMcpServerHandler(),
         SkillToolHandler(),
         ParallelSubagentsToolHandler(),
         AskQuestionToolHandler(),

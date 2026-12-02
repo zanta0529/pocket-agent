@@ -37,13 +37,16 @@ flowchart TD
 
 ## 核心機制解析
 
-### 0. 啟動開關與防呆機制 (`enabled`)
+### 0. 啟動開關、Lazy 按需啟用與熱掛載機制 (`enabled` & `/mcp`)
 
-在 `mcp_config.yaml` 的各伺服器設定區塊中可選填 `enabled: true/false`（省略時預設為 `true`）：
+在 `mcp_config.yaml` 的各伺服器設定區塊中可選填三態 `enabled` 欄位（省略時預設為 `true`）與選填 `description` 欄位：
 
-- 設為 `false` 時，`MCPManager.start()` 會在連線階段前略過該伺服器，不啟動本機子行程或建立遠端連線，也不會將其工具註冊至 LLM Context，同時保留完整的設定內容。
-- 若顯式設定為非布林值（例如字串 `"false"`、`0` 或 `null`），`is_mcp_server_enabled()` 會寫入警告日誌並預設視為停用，防止因 YAML 型別誤寫而意外啟用伺服器。
-- 啟動完成後，CLI 會依 `MCPStartupResult.disabled_servers` 顯示已略過的停用伺服器數量，`setup` 精靈亦會在設定清單中標記停用狀態。
+- **`enabled: true`（預設）**：`MCPManager.start()` 立即建立連線並將完整 Tool Schema 送入 LLM 上下文。
+- **`enabled: lazy`（按需熱掛載）**：啟動時略過連線與大量 Tool Schema（零啟動耗時、大幅節省 Token），僅在對話提示詞注入精簡服務清單（可透過 `description` 自訂用途描述）。對話中 AI 可自動呼叫 `activate_mcp_server(server_name)` 即時熱掛載並於下一輪直接使用（Auto-Route Planner 階段亦支援，且掛載後仍嚴格受 `safe_read_tools` 唯讀過濾限制）；所有工具仍 100% 遵循既有 `on_confirm` 與 `ALWAYS_CONFIRM_MCP_TOOLS` 閘道。
+- **`enabled: false`（停用）**：啟動時略過連線且不列入 AI 可按需啟用清單，AI 絕對不可自行激活；僅限使用者手動輸入 `/mcp enable <server>` 於當次會話臨時啟用。
+- **防呆回退**：若誤填為無效值（例如字串 `"false"`、`0` 或 `null`），`resolve_mcp_server_mode()` 會寫入警告日誌並預設視為停用（fail-closed）。
+- **免重啟熱切換**：使用者隨時可在對話中執行 `/mcp enable [server]`、`/mcp disable [server]` 或 `/mcp toggle` 即時掛載或卸載（釋放 Schema Token），無需儲存會話或重啟程式。
+- 啟動完成後，CLI 會依 `MCPStartupResult` 的 `lazy_servers` 與 `disabled_servers` 顯示待命與略過數量，`setup` 精靈亦會在清單標記對應狀態。
 
 ### 1. 自動注入與 Schema 抹除機制 (Security Inject)
 

@@ -246,9 +246,10 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 
 外部與內建 MCP 伺服器的掛載與權限設定獨立存放於 `mcp_config.yaml`（範本見 `mcp_config.example.yaml`）。您可在各 `servers.<name>` 區塊中使用 `enabled` 屬性彈性切換程式啟動時是否載入該伺服器：
 
-| 鍵值 (Key)               | 型別      | 預設值 | 說明                                                                                                 |
-| :----------------------- | :-------- | :----- | :--------------------------------------------------------------------------------------------------- |
-| `servers.<name>.enabled` | `boolean` | `true` | 啟動時是否連線並載入此 MCP 伺服器。設為 `false` 可暫時停用並保留設定；誤填非布林值時會記錄警告並預設停用。 |
+| 鍵值 (Key)                   | 型別                    | 預設值 | 說明                                                                                                 |
+| :--------------------------- | :---------------------- | :----- | :--------------------------------------------------------------------------------------------------- |
+| `servers.<name>.enabled`     | `boolean \| "lazy"`     | `true` | `true`（省略預設）：啟動立即連線並載入 Schema；`"lazy"`：啟動略過連線，於對話中由 AI 按需呼叫 `activate_mcp_server` 或手動 `/mcp enable` 熱掛載；`false`：停用（AI 不可自行啟用，僅限人類 `/mcp enable`）。誤填無效值時記錄警告並停用。 |
+| `servers.<name>.description` | `string`                | `""`   | 選填簡短說明；設為 `enabled: lazy` 時注入系統提示詞目錄，協助 AI 判斷啟用時機（隨附伺服器另有內建預設說明）。 |
 
 ```yaml
 servers:
@@ -258,8 +259,15 @@ servers:
     command: python
     args: ['mcp_servers/sqlite_mcp.py']
 
+  mysql:
+    enabled: lazy # 啟動不連線不佔 Schema Token，對話需要時按需自動熱掛載
+    description: 'MySQL 唯讀查詢與健康診斷'
+    transport: stdio
+    command: python
+    args: ['mcp_servers/mysql_mcp.py']
+
   github:
-    enabled: false # 啟動時略過載入，保留 env 與 safe_read_tools 設定
+    enabled: false # 停用；AI 不可自行啟用，僅限人類手動 /mcp enable github 臨時開啟
     transport: stdio
     command: python
     args: ['mcp_servers/github_mcp.py']

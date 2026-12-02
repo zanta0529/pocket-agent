@@ -29,6 +29,8 @@
     "mcp_initializing": "正在初始化 MCP 服務…",
     "mcp_skipped": "未設定 MCP 服務，略過初始化。",
     "mcp_all_disabled": "已設定的 {disabled} 個 MCP 服務皆已停用，略過初始化。",
+    "mcp_lazy_only": "已設定 {lazy} 個按需啟用（Lazy）MCP 服務（對話時將依需求自動掛載）。",
+    "mcp_lazy_hint": "另有 {lazy} 個按需啟用（Lazy）MCP 服務待命中。",
     "mcp_disabled_hint": "已略過 {disabled} 個停用的 MCP 服務。",
     "mcp_ready": "MCP 已就緒：已連線 {ready} 個服務，載入 {tools} 個工具。",
     "mcp_ready_no_tools": "MCP 已連線 {ready} 個服務，目前無可用工具。",
@@ -198,6 +200,9 @@
     "attachments_sub_remove": "依編號移除單一待送附件",
     "prune_opt_keep": "僅保留最近 N 筆歷史對話（例如 --keep 20）",
     "reasoning_role_planner": "調整 Auto-Route Planner（規劃）推理強度",
-    "reasoning_role_executor": "調整 Auto-Route Executor（執行）推理強度"
+    "reasoning_role_executor": "調整 Auto-Route Executor（執行）推理強度",
+    "mcp_sub_enable": "於本次會話熱掛載指定 MCP 服務",
+    "mcp_sub_disable": "於本次會話熱卸載指定 MCP 服務",
+    "mcp_sub_toggle": "互動式切換 MCP 服務啟用／停用狀態"
   }
 }

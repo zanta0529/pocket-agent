@@ -754,8 +754,13 @@ class CliFrontend(FrontendStrategy):
             mcp = MCPManager()
             startup = await mcp.start(on_start=lambda count: renderer.message(t("cli.mcp_initializing")))
             disabled = getattr(startup, "disabled_servers", 0)
+            lazy_count = getattr(startup, "lazy_servers", 0)
             if startup.configured_servers == 0:
-                if disabled > 0:
+                if lazy_count > 0:
+                    renderer.message(t("cli.mcp_lazy_only", lazy=lazy_count), "cyan")
+                    if disabled > 0:
+                        renderer.message(t("cli.mcp_disabled_hint", disabled=disabled), "dim")
+                elif disabled > 0:
                     renderer.message(t("cli.mcp_all_disabled", disabled=disabled), "dim")
                 else:
                     renderer.message(t("cli.mcp_skipped"))
@@ -778,6 +783,8 @@ class CliFrontend(FrontendStrategy):
                 else:
                     renderer.message(t("cli.mcp_init_failed"), "red")
 
+                if lazy_count > 0:
+                    renderer.message(t("cli.mcp_lazy_hint", lazy=lazy_count), "dim")
                 if disabled > 0:
                     renderer.message(t("cli.mcp_disabled_hint", disabled=disabled), "dim")
 
