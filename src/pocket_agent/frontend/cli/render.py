@@ -426,12 +426,45 @@ def _extract_subagent_target(name_lower: str, parsed: dict[str, Any]) -> tuple[s
     return str(parsed.get("task", "")), False
 
 
+def _extract_schedule_target(name_lower: str, parsed: dict[str, Any]) -> tuple[str, bool] | None:
+    if name_lower == "schedule_task":
+        parts: list[str] = []
+        cron_val = str(parsed.get("cron_expression") or "").strip()
+        dur_val = parsed.get("duration_seconds")
+        if cron_val:
+            parts.append(f'cron="{cron_val}"')
+        elif dur_val is not None:
+            parts.append(f"in={dur_val}s")
+        mode = str(parsed.get("mode") or "").strip().lower()
+        sub_name = str(parsed.get("subagent_name") or "").strip()
+        if mode == "subagent" and sub_name:
+            parts.append(f"mode=subagent:{sub_name}")
+        elif mode:
+            parts.append(f"mode={mode}")
+        if parsed.get("max_iterations") is not None:
+            parts.append(f"max={parsed['max_iterations']}")
+        if parts:
+            return " ".join(parts), False
+        return str(parsed.get("prompt") or ""), False
+
+    if name_lower == "manage_schedule":
+        parts = []
+        if parsed.get("action"):
+            parts.append(f"action={parsed['action']}")
+        if parsed.get("schedule_id"):
+            parts.append(f"id={parsed['schedule_id']}")
+        return " ".join(parts), False
+
+    return None
+
+
 _TOOL_TARGET_EXTRACTORS: tuple[TargetExtractor, ...] = (
     _extract_github_target,
     _extract_shell_target,
     _extract_file_write_target,
     _extract_file_read_target,
     _extract_web_target,
+    _extract_schedule_target,
     _extract_subagent_target,
 )
 

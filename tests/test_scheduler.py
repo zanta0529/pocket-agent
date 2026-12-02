@@ -13,15 +13,18 @@ from rich.console import Console
 
 from pocket_agent.core import scheduler as sched_mod
 from pocket_agent.core.agent import Agent
+from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig
 from pocket_agent.core.scheduler import (
     CronSchedule,
     parse_duration_seconds,
 )
 from pocket_agent.core.tool_registry import default_tool_registry
+from pocket_agent.engines.base import EventText, EventUsage
 from pocket_agent.frontend.cli.arg_completers import complete_slash_command_args
 from pocket_agent.frontend.cli.commands import CommandHandler
 from pocket_agent.frontend.cli.render import CliRenderer, toolbar
 from pocket_agent.frontend.cli.state import CliState
+from pocket_agent.system.constants import PROVIDER_GEMINI
 
 
 def _make_agent() -> Agent:
@@ -427,3 +430,120 @@ def test_toolbar_renders_schedule_badge_within_width(width: int) -> None:
     assert cell_len(rendered) <= width
     if width >= 80:
         assert "2 排程" in rendered
+
+
+def test_schedule_zero_duration_with_cron_and_distinct_errors() -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        h_create = default_tool_registry.resolve("schedule_task")
+
+        # duration_seconds=0 alongside cron_expression should normalize cleanly
+        res_ok = await h_create.execute(
+            "schedule_task",
+            {"prompt": "每分鐘檢查", "duration_seconds": 0, "cron_expression": "* * * * *"},
+            "c1",
+            agent,
+        )
+        assert "sch-" in res_ok.output
+
+        # Missing both should return actionable error echoing received keys
+        res_none = await h_create.execute(
+            "schedule_task",
+            {"prompt": "缺少時間參數", "interval": 60},
+            "c2",
+            agent,
+        )
+        assert "[ERROR]" in res_none.output
+        assert "interval" in res_none.output
+
+        # Providing both non-zero duration and cron should distinguish the conflict
+        with pytest.raises(ValueError, match="不可同時提供"):
+            agent.create_schedule(prompt="衝突", duration_seconds=30, cron_expression="* * * * *")
+
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_auto_route_planner_sees_schedule_tools() -> None:
+    class _PlannerOnlyEngine:
+        supports_image_generation = False
+        supports_reasoning_effort = True
+        provider_name = PROVIDER_GEMINI
+        model = "gemini-4-neon"
+
+        def __init__(self) -> None:
+            self.tool_names: list[str] = []
+
+        def context_window(self) -> int:
+            return 128_000
+
+        async def fetch_context_window(self) -> int:
+            return 128_000
+
+        def format_reasoning_param(self, reasoning_effort: str | None) -> str | None:
+            return reasoning_effort
+
+        def is_non_retryable_error(self, _exc: Exception) -> bool:
+            return False
+
+        def is_context_overflow(self, _exc: Exception) -> bool:
+            return False
+
+        def is_invalid_tool_call_error(self, _exc: Exception) -> bool:
+            return False
+
+        def connection_error_hint(self, _exc: Exception) -> str | None:
+            return None
+
+        async def stream_chat(self, input_items, instructions, tools, **_kwargs):
+            _ = (input_items, instructions)
+            self.tool_names = [t["name"] for t in tools]
+            yield EventText("Planner 可見排程工具")
+            yield EventUsage(total_tokens=10, input_tokens=5)
+
+    mock_mcp = Mock()
+    mock_mcp.openai_tools.return_value = []
+    planner_eng = _PlannerOnlyEngine()
+    agent = Agent(client=Mock(), mcp=mock_mcp, model="gemini-4-neon", provider=PROVIDER_GEMINI)
+    agent._model_engines[(PROVIDER_GEMINI, id(agent.client), "gemini-4-neon")] = planner_eng
+    agent._engine_cache = ((PROVIDER_GEMINI, id(agent.client), "gemini-4-neon"), planner_eng)
+    agent.set_auto_route(
+        AutoRouteConfig(
+            provider=PROVIDER_GEMINI,
+            planner=RoleModelConfig("gemini-4-neon", "high"),
+            executor=RoleModelConfig("gemini-4-hydrogen", "medium"),
+        )
+    )
+
+    asyncio.run(agent.chat("請每分鐘幫我查一次 PR"))
+    assert "schedule_task" in planner_eng.tool_names
+    assert "manage_schedule" in planner_eng.tool_names
+    assert "write_to_file" not in planner_eng.tool_names
+
+
+def test_render_schedule_tool_target_summary() -> None:
+    stream = StringIO()
+    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=120))
+    renderer.event(
+        "tool_start",
+        {
+            "name": "schedule_task",
+            "arguments": '{"cron_expression": "* * * * *", "mode": "subagent", "subagent_name": "verifier"}',
+            "is_safe_read": False,
+        },
+    )
+    renderer.event("tool_done", {"name": "schedule_task", "ok": True})
+    renderer.event(
+        "tool_start",
+        {
+            "name": "manage_schedule",
+            "arguments": '{"action": "cancel", "schedule_id": "sch-123456"}',
+            "is_safe_read": False,
+        },
+    )
+    renderer.event("tool_done", {"name": "manage_schedule", "ok": True})
+    out = stream.getvalue()
+    assert 'cron="* * * * *"' in out
+    assert "mode=subagent:verifier" in out
+    assert "action=cancel id=sch-123456" in out
