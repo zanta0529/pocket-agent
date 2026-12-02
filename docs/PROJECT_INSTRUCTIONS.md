@@ -13,32 +13,34 @@
 
 ## 2. 目錄與責任邊界
 
-| 路徑                           | 用途與修改原則                                                                                                                                               |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/pocket_agent/main.py`     | 啟動入口、`--internal-mcp-server` 轉發與 Click 命令；保留 Windows asyncio 相容處理。                                                                         |
+| 路徑                           | 用途與修改原則                                                                                                                                                                          |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/pocket_agent/main.py`     | 啟動入口、`--internal-mcp-server` 轉發與 Click 命令；保留 Windows asyncio 相容處理。                                                                                                    |
 | `src/pocket_agent/core/`       | 核心業務邏輯：Agent 主迴圈、Auto-Route 雙模型路由（`routing`）、會話內背景排程（`scheduler`）、工具派發（`tool_registry`）、上下文／壓縮／落盤、會話、取消橋接與子代理（`subagents`）。 |
-| `src/pocket_agent/engines/`    | LLM 引擎轉接器與 `EngineFactory`；協定差異保留於對應子類別。                                                                                                 |
-| `src/pocket_agent/frontend/`   | CLI 介面策略（`cli/` 渲染、輸入、確認、狀態與斜線指令）；僅負責互動與渲染，不放置業務規則。                                                                  |
-| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、`housekeeping`、更新與系統指令。            |
-| `src/pocket_agent/extensions/` | 擴充功能：MCP 生命週期、Lazy 熱掛載與憑證安全落盤（`mcp`／`mcp_secrets`）、漸進式技能（`skills`）、鉤子（`hooks`）與外掛（`plugins`）。                      |
-| `src/pocket_agent/tools/`      | 內建工具：`shell`、`fs`、統一工作區 FTS5 索引引擎（`search_index`，供 `fs` 與 `rag` 共用）、`web`、`image`、`doc`、`document`、`rag`、`repo_map`。           |
-| `mcp_servers/`                 | 本地 Stdio MCP 薄入口（`<name>_mcp.py`）、領域子套件與共用基礎設施（`_shared/`）；獨立啟動時須確保 `_shared` 在 `sys.path`。                                 |
-| `subagents/`                   | 隨附唯讀／專職子代理定義檔（`.md`，詳見 [routing-and-subagents.md](architecture/routing-and-subagents.md)）。                                                |
-| `build_scripts/`、`scripts/`   | 可攜版打包腳本（`build_portable.py`）與依賴檢查工具（`check_imports.py`）。                                                                                  |
+| `src/pocket_agent/engines/`    | LLM 引擎轉接器與 `EngineFactory`；協定差異保留於對應子類別。                                                                                                                            |
+| `src/pocket_agent/frontend/`   | CLI 介面策略（`cli/` 渲染、輸入、確認、狀態與斜線指令）；僅負責互動與渲染，不放置業務規則。                                                                                             |
+| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、`housekeeping`、更新與系統指令。                                       |
+| `src/pocket_agent/extensions/` | 擴充功能：MCP 生命週期、Lazy 熱掛載與憑證安全落盤（`mcp`／`mcp_secrets`）、漸進式技能（`skills`）、鉤子（`hooks`）與外掛（`plugins`）。                                                 |
+| `src/pocket_agent/tools/`      | 內建工具：`shell`、`fs`、統一工作區 FTS5 索引引擎（`search_index`，供 `fs` 與 `rag` 共用）、`web`、`image`、`doc`、`document`、`rag`、`repo_map`。                                      |
+| `mcp_servers/`                 | 本地 Stdio MCP 薄入口（`<name>_mcp.py`）、領域子套件與共用基礎設施（`_shared/`）；獨立啟動時須確保 `_shared` 在 `sys.path`。                                                            |
+| `subagents/`                   | 隨附唯讀／專職子代理定義檔（`.md`，詳見 [routing-and-subagents.md](architecture/routing-and-subagents.md)）。                                                                           |
+| `build_scripts/`、`scripts/`   | 可攜版打包腳本（`build_portable.py`）與依賴檢查工具（`check_imports.py`）。                                                                                                             |
 
 _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` 為規範與架構文件。_
 
-### 2.1 架構設計原則：`minimal-change` 與 Adapter／Strategy／Factory／Command／Template Method
+### 2.1 架構設計原則：`minimal-change` 與設計模式選型
 
-> （**最高優先**）開發須遵循 `minimal-change` 精神、既有 i18n 多語系設計，並採「依賴抽象、封裝差異、共用流程集中維護」之 Adapter／Strategy／Factory／Command／Template Method 模式以降低耦合度（新增 LLM Provider 檢查清單見 [llm-adapter-architecture.md](architecture/llm-adapter-architecture.md#新增-llm-provider-開發規範檢查清單)）。
+> （**最高優先**）開發須遵循 `minimal-change` 精神與既有 i18n 設計，**跨全專案所有套件與模組**以「依賴抽象、封裝差異、共用流程集中維護」為目標，依問題本質選用合適的設計模式（新增 LLM Provider 檢查清單見 [llm-adapter-architecture.md](architecture/llm-adapter-architecture.md#新增-llm-provider-開發規範檢查清單)）。
 
-- **Adapter（轉接器）**：引擎層統一為 `stream_chat` 契約（API 協定輔助方法保留於對應基底，不污染 `BaseEngine`）；核心工具派發、取消收尾（`on_cancel`）、敏感判定與調研上限集中於 `core/tool_registry.py`，禁止在 `Agent._run_loop` 散落硬編碼工具分類 `if/elif`。
-- **Strategy（策略）**：供應商優先繼承 `OpenAICompatibleProvider` 並使用 `PROVIDER_*` 常數；對話執行（`TurnExecutionStrategy`）與排程觸發（`ScheduleExecutionStrategy`）透過策略封裝行為差異；`CliFrontend` 僅處理渲染，共同業務流程集中於核心層，MCP 動態參數註冊於 `CONN_PARAM_SPECS`；前端僅查詢能力旗標（如 `supports_image_generation`），不得硬編碼 provider 或繞過 `Agent` 公開介面（應透過 `Agent.spawn_background_task()` 等）。
-- **Factory（工廠）**：`EngineFactory` 顯式依 `provider` 建置引擎，避免依賴 URL 推論後備。
-- **Command（指令）**：斜線指令透過 `CliCommandRegistry` 註冊獨立 `CliCommand`（參數補全透過 `ArgCompleterRegistry`），禁止單一巨型路由器。
-- **Template Method（樣板方法）**：當多個實作共用同一套固定流程骨架、僅少數步驟或宣告屬性不同時使用——將主流程與防禦邏輯集中於基底，子類別只覆寫必要鉤子或屬性（如 `MarkdownRegistry` 的 `get_glob_pattern`／`parse_item`、`OpenAICompatibleProvider`、`StandardChatCompletionsEngine`），禁止複製貼上共用流程；無共用骨架時優先採 **Strategy**（組合優於繼承）。
-- **狀態同步**：權限或狀態異動透過 `Agent._instructions()` 動態注入；業務規則留於共用層。
-- **MCP 模組化與命名空間**：複雜 MCP 伺服器採「`_shared/` ＋ `<domain>/` ＋ `<name>_mcp.py`」搭配 `create_mcp_server`；所有 MCP 工具強制冠上 `mcp__{normalized_server}__{tool}`（由 `extensions/mcp.py` 統一正規化與剝除），Lazy 伺服器透過 `activate_mcp_server` 按需熱掛載，`allowed_tools` 採嚴格完整名稱比對，`/mcp` 顯示精簡原名並依終端寬度動態排欄。
+- **通用選型與門檻（不限模式與模組、反過度設計）**：僅於出現多變體且預期擴充（約 2～3 種以上）、共用防禦骨架、複雜狀態流轉或派發分支膨脹時導入模式；除下方既有模式外，亦可依情境選用 **State**（狀態機）、**Chain of Responsibility**（多層回退／攔截）、**Pipeline**（階段處理）、**Observer**（事件通知）、**Facade**（簡化子系統入口）、**Composite**（巢狀組合）或 **Decorator**（橫切包裝）等。無狀態變體優先以表驅動（`dict[str, Callable]`，如 `document.py`）實作輕量 Strategy；單一職責模組不硬造抽象基底，既有大型模組隨需求漸進拆出協作者。
+- **既有核心架構契約（下列既有模組須維持，非唯一適用範圍）**：
+  - **Adapter**：引擎層統一為 `stream_chat` 契約（協定輔助保留於對應基底，不污染 `BaseEngine`）；核心工具派發、取消收尾（`on_cancel`）、敏感判定與調研上限集中於 `core/tool_registry.py`，禁止在 `Agent._run_loop` 散落硬編碼工具分類 `if/elif`。
+  - **Strategy**：供應商優先繼承 `OpenAICompatibleProvider` 並使用 `PROVIDER_*` 常數；對話執行（`TurnExecutionStrategy`）與排程觸發（`ScheduleExecutionStrategy`）以策略封裝差異；`CliFrontend` 僅處理互動與渲染，共同業務流程與規則集中於核心層，MCP 動態參數註冊於 `CONN_PARAM_SPECS`；前端僅查詢能力旗標（如 `supports_image_generation`），不得硬編碼 provider 或繞過 `Agent` 公開介面（如 `Agent.spawn_background_task()`）。
+  - **Factory**：`EngineFactory` 顯式依 `provider` 建置引擎，避免依賴 URL 推論後備。
+  - **Command**：斜線指令透過 `CliCommandRegistry` 註冊獨立 `CliCommand`（參數補全透過 `ArgCompleterRegistry`），禁止單一巨型路由器。
+  - **Template Method**：多實作共用固定流程骨架與防禦邏輯、僅差少數鉤子或屬性時使用（如 `MarkdownRegistry`、`OpenAICompatibleProvider`、`StandardChatCompletionsEngine`），禁止複製貼上共用流程；無共用骨架時優先組合（如 Strategy）。
+  - **狀態同步**：權限或狀態異動透過 `Agent._instructions()` 動態注入。
+  - **MCP 模組化與命名空間**：複雜 MCP 伺服器採「`_shared/` ＋ `<domain>/` ＋ `<name>_mcp.py`」搭配 `create_mcp_server`；所有 MCP 工具強制冠上 `mcp__{normalized_server}__{tool}`（由 `extensions/mcp.py` 統一正規化與剝除），Lazy 伺服器透過 `activate_mcp_server` 按需熱掛載，`allowed_tools` 採嚴格完整名稱比對，`/mcp` 顯示精簡原名並依終端寬度動態排欄。
 
 ## 3. 編碼、上下文與多語系規範
 
@@ -56,7 +58,7 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 - **資料與秘密隔離**：隨附資源經 `bundle_dir()` 存取，執行期資料集中於 `user_dir()`（`~/.pocket-agent/`），嚴禁在專案工作目錄建立 `.agents/logs` 或 `.agents/scratch`；`sessions/*.json`（HMAC-SHA256 簽章）須維持向下相容，禁止讀取、列印或提交真實 `.env`、token、私人 session 或 `agent.log`。
 - **關鍵安全不變量**：
-  - **確認回呼契約（`on_confirm`）**：檔案寫入與敏感操作僅在 `decision is True` 時放行，任何非 `True` 回傳均視為拒絕；`Accept-edits` 須同步套用至 `active_subagents`；`github_create_pr` 強制完整預覽確認且不提供自動 Merge。
+  - **確認回呼契約（`on_confirm`）**：檔案寫入與敏感操作僅在 `decision is True` 時放行，任何非 `True` 回傳均視為拒絕；`Accept-edits` 須同步套用至 `active_subagents`；`github_create_pr` 強制完整預覽確認且不提供自動 Merge；新增安全或確認判定須採結構化欄位／常數，避免依賴顯示文案前綴反推政策。
   - **背景子代理與會話內排程隔離**：`/bg`（`BackgroundSubagentManager`）與 `/schedule`（`ScheduleManager`）觸發之背景子代理強制唯讀無互動（`on_confirm=None`、`accept_edits=False`、`_non_interactive=True`，限 `_readonly_safe_tool_set()`），子代理禁止再建排程或背景子代理；排程僅限會話內有效，`Agent.shutdown()` 時須先於 `background_jobs` 收斂，且取消排程須連帶終止進行中關聯子代理。
   - **Auto-Route 邊界**：Planner 階段限唯讀安全工具與控制／排程工具（`routing.py` 與 `agent.py` 工具刷新處須同步維持），嚴禁寫檔或 Shell，且 Auto-Route 不可跨供應商設定。
   - **指令白名單邊界（`permissions.py`）**：保留外層 `strip()` 後之參數與引號邊界（大小寫敏感），`shlex` 失敗時 fail-closed 拒絕。
