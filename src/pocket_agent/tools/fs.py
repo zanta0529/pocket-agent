@@ -1,16 +1,9 @@
 import datetime
 import fnmatch
-import hashlib
-import json
 import locale
 import logging
 import os
 import re
-import secrets
-import shutil
-import tempfile
-import threading
-import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,20 +19,23 @@ from pocket_agent.system.constants import (
     DEFAULT_TOOL_OUTPUT_CHARS,
     MAX_FILE_SEARCH_SIZE_BYTES,
     MAX_READ_FILE_BYTES,
-    REPLACE_DIAGNOSTIC_MAX_MATCHES,
-    REPLACE_SCOPE_DRIFT_LINES,
     SEARCH_FTS_THRESHOLD_FILES,
     SEARCH_MAX_REGEX_LENGTH,
     SEARCH_MAX_REGEX_LINE_CHARS,
     SEARCH_MAX_SCAN_FILES,
-    TIME_MACHINE_BACKUP_MAX_BYTES,
     TOOL_NOT_FOUND_PREFIX,
     TOOL_OVERWRITE_REQUIRED_PREFIX,
-    TOOL_TARGET_NOT_FOUND_PREFIX,
     USER_DATA_DIR_NAME,
 )
 from pocket_agent.system.i18n import t
 from pocket_agent.system.paths import format_display_path
+from pocket_agent.tools.fs_backup import (
+    backup_file as _backup_file,
+)
+from pocket_agent.tools.fs_backup import (
+    is_current_workspace_scratch_target as _is_current_workspace_scratch_target,
+)
+from pocket_agent.tools.fs_replace import resolve_replace_content as _resolve_replace_content
 from pocket_agent.tools.search_index import ScannedFile, SearchCandidateIndex, default_search_index
 
 log = logging.getLogger("pocket-agent")
@@ -532,94 +528,6 @@ def _get_ignore_spec(target_dir: Path):
     return None, None
 
 
-_BACKUP_MAP_LOCK = threading.Lock()
-
-
-def _write_backup_map_atomic(mapping_file: Path, mapping: dict[str, str]) -> None:
-    """以原子替換方式寫入備份映射檔，避免讀寫競爭導致 JSON 損毀。"""
-    mapping_file.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".latest_backup_map_", suffix=".tmp", dir=str(mapping_file.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(mapping, f, ensure_ascii=False)
-        os.replace(tmp_path, mapping_file)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-
-
-def _backup_file(target: Path) -> None:
-    """時光機機制：在修改檔案前進行無感備份 (Native I/O)，不觸發 Shell 子行程。"""
-    check_cancelled()
-    if not target.exists() or not target.is_file():
-        return
-    if _is_current_workspace_scratch_target(target):
-        return
-
-    try:
-        fsize = target.stat().st_size
-        if isinstance(fsize, int) and fsize > TIME_MACHINE_BACKUP_MAX_BYTES:
-            log.warning(
-                "Time Machine: 檔案過大 (%d Bytes > %d Bytes)，略過自動備份: %s",
-                fsize,
-                TIME_MACHINE_BACKUP_MAX_BYTES,
-                target,
-            )
-            return
-
-        user_root = paths.user_dir()
-        backup_dir = user_root / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-
-        # 使用不可碰撞的備份名稱：時間戳 + 隨機後綴 + 原始路徑雜湊
-        timestamp = time.strftime("%Y%m%d_%H%M%S")
-        random_suffix = secrets.token_hex(4)
-        # 為區分不同目錄的同名檔案，使用相對路徑的 hash
-        try:
-            rel = target.resolve().relative_to(user_root.resolve())
-            path_hash = hashlib.sha256(str(rel).encode()).hexdigest()[:8]
-        except Exception:
-            path_hash = hashlib.sha256(str(target).encode()).hexdigest()[:8]
-
-        backup_name = f"{timestamp}_{random_suffix}_{path_hash}_{target.name}"
-        backup_path = backup_dir / backup_name
-
-        shutil.copy2(target, backup_path)
-        log.info(f"Time Machine: 已備份 {target.name} 至 {backup_path}")
-
-        # 記錄最新的備份映射以便 /undo 指令還原
-        mapping_file = backup_dir / "latest_backup_map.json"
-        with _BACKUP_MAP_LOCK:
-            mapping: dict[str, str] = {}
-            if mapping_file.exists():
-                try:
-                    loaded = json.loads(mapping_file.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        mapping = loaded
-                except Exception:
-                    mapping = {}
-
-            mapping[str(target.resolve())] = str(backup_path.resolve())
-            _write_backup_map_atomic(mapping_file, mapping)
-
-    except Exception as e:
-        log.warning(f"Time Machine: 備份檔案失敗 ({target}): {e}")
-
-
-def _is_current_workspace_scratch_target(target: Path) -> bool:
-    """判定已驗證路徑是否位於目前會話專屬的隔離暫存目錄（scratch/<session_id>/）之下。"""
-    try:
-        scratch_root = paths.scratch_dir().resolve(strict=False)
-        resolved = target.resolve(strict=False)
-        return resolved != scratch_root and resolved.is_relative_to(scratch_root)
-    except Exception:
-        return False
-
-
 def _should_skip_fs_confirm(target: Path, auto_allow_scratch: bool) -> bool:
     """檢查目前寫入目標是否符合當前會話暫存目錄的免確認條件。"""
     return auto_allow_scratch and _is_current_workspace_scratch_target(target)
@@ -714,225 +622,6 @@ def _resolve_skill_reference_path(path_str: str, workspace_dirs: list[str] | Non
             continue
 
     return None
-
-
-@dataclass(frozen=True)
-class _ReplacePlan:
-    """封裝 replace_file_content 多策略匹配與診斷結果。"""
-
-    matched: bool
-    new_content: str = ""
-    diagnostic: str = ""
-
-
-def _find_exact_match_locations(content: str, target_str: str) -> list[tuple[int, int]]:
-    """回傳 target_str 在全文中所有精確匹配的 (start_line, end_line)（1-based）。"""
-    locations: list[tuple[int, int]] = []
-    pos = 0
-    step = max(len(target_str), 1)
-    while True:
-        idx = content.find(target_str, pos)
-        if idx == -1:
-            break
-        start_ln = content.count("\n", 0, idx) + 1
-        end_ln = content.count("\n", 0, idx + max(len(target_str) - 1, 0)) + 1
-        locations.append((start_ln, max(start_ln, end_ln)))
-        pos = idx + step
-    return locations
-
-
-def _find_trailing_ws_spans(lines: list[str], target_str: str) -> list[tuple[int, int]]:
-    """忽略每行行尾空白與換行差異，回傳相符區間 [start_idx, end_idx)。"""
-    target_lines = target_str.splitlines()
-    if not target_lines:
-        return []
-    norm_target = [line.rstrip(" \t") for line in target_lines]
-    if len(norm_target) == 1 and not norm_target[0]:
-        return []
-
-    norm_lines = [line.rstrip("\r\n").rstrip(" \t") for line in lines]
-    span_len = len(norm_target)
-    if span_len > len(norm_lines):
-        return []
-
-    spans: list[tuple[int, int]] = []
-    idx = 0
-    limit = len(norm_lines) - span_len
-    while idx <= limit:
-        if norm_lines[idx : idx + span_len] == norm_target:
-            spans.append((idx, idx + span_len))
-            idx += span_len
-        else:
-            idx += 1
-    return spans
-
-
-def _replace_line_spans(
-    lines: list[str],
-    spans: list[tuple[int, int]],
-    target_str: str,
-    replacement: str,
-) -> str:
-    """依行區間替換命中段落，並於必要時保留原末尾換行符號。"""
-    target_ends_with_nl = target_str.endswith(("\n", "\r"))
-    rep_ends_with_nl = replacement.endswith(("\n", "\r"))
-
-    parts: list[str] = []
-    cursor = 0
-    for s_idx, e_idx in spans:
-        parts.extend(lines[cursor:s_idx])
-        span_text = "".join(lines[s_idx:e_idx])
-        rep_text = replacement
-        if span_text.endswith("\n") and not target_ends_with_nl and not rep_ends_with_nl:
-            rep_text = replacement + "\n"
-        parts.append(rep_text)
-        cursor = e_idx
-    parts.extend(lines[cursor:])
-    return "".join(parts)
-
-
-def _ambiguous_match_error(count: int, *, scoped: bool) -> str:
-    if scoped:
-        return (
-            f"[ERROR] 在指定的行數範圍內找到 {count} 處相符的 target 字串，"
-            "請設定 allow_multiple=true 或再縮小範圍以確保唯一性。"
-        )
-    return (
-        f"[ERROR] 找到 {count} 處相符的 target 字串。"
-        "請設定 allow_multiple=true、提供更多上下文，或指定 start_line/end_line 確保唯一性。"
-    )
-
-
-def _apply_replace_in_slice(
-    lines: list[str],
-    start_idx: int,
-    end_idx: int,
-    target_str: str,
-    replacement: str,
-    allow_multiple: bool,
-    *,
-    allow_ambiguous: bool = True,
-    scoped_error: bool = True,
-) -> tuple[str | None, str | None]:
-    """在指定行切片嘗試精確匹配與忽略行尾空白兩階段替換。"""
-    prefix = "".join(lines[:start_idx])
-    scope_lines = lines[start_idx:end_idx]
-    scope = "".join(scope_lines)
-    suffix = "".join(lines[end_idx:])
-
-    exact_count = scope.count(target_str)
-    if exact_count == 1 or (exact_count > 1 and allow_multiple):
-        return prefix + scope.replace(target_str, replacement) + suffix, None
-    if exact_count > 1:
-        if not allow_ambiguous:
-            return None, None
-        return None, _ambiguous_match_error(exact_count, scoped=scoped_error)
-
-    ws_spans = _find_trailing_ws_spans(scope_lines, target_str)
-    if len(ws_spans) == 1 or (len(ws_spans) > 1 and allow_multiple):
-        new_scope = _replace_line_spans(scope_lines, ws_spans, target_str, replacement)
-        return prefix + new_scope + suffix, None
-    if len(ws_spans) > 1:
-        if not allow_ambiguous:
-            return None, None
-        return None, _ambiguous_match_error(len(ws_spans), scoped=scoped_error)
-    return None, None
-
-
-def _format_match_locations(locations: list[tuple[int, int]]) -> str:
-    """將行號區間清單格式化為簡潔的位置字串。"""
-    shown = [f"L{s}" if s == e else f"L{s}-L{e}" for s, e in locations[:REPLACE_DIAGNOSTIC_MAX_MATCHES]]
-    suffix = ", ..." if len(locations) > REPLACE_DIAGNOSTIC_MAX_MATCHES else ""
-    return ", ".join(shown) + suffix
-
-
-def _find_all_match_locations(content: str, lines: list[str], target_str: str) -> list[tuple[int, int]]:
-    """搜尋全文所有精確或忽略行尾空白匹配的 1-based 行號區間。"""
-    exact_locs = _find_exact_match_locations(content, target_str)
-    if exact_locs:
-        return exact_locs
-    return [(s_idx + 1, e_idx) for s_idx, e_idx in _find_trailing_ws_spans(lines, target_str)]
-
-
-def _resolve_replace_content(
-    content: str,
-    target_str: str,
-    replacement: str,
-    start_line: int | None,
-    end_line: int | None,
-    allow_multiple: bool,
-) -> _ReplacePlan:
-    """依序執行精確、容錯空白、有界偏移自動對齊與診斷回報四階段策略。"""
-    lines = content.splitlines(keepends=True)
-    total_lines = len(lines)
-
-    if start_line or end_line:
-        start_idx = min(total_lines, max(0, int(start_line) - 1)) if start_line else 0
-        end_idx = min(total_lines, max(start_idx, int(end_line))) if end_line else total_lines
-
-        new_content, err = _apply_replace_in_slice(
-            lines,
-            start_idx,
-            end_idx,
-            target_str,
-            replacement,
-            allow_multiple,
-        )
-        if err is not None:
-            return _ReplacePlan(matched=False, diagnostic=err)
-        if new_content is not None:
-            return _ReplacePlan(matched=True, new_content=new_content)
-
-        # 指定行數未命中時，僅於非多重替換且上下有界偏移範圍內唯一相符才自動對齊
-        exp_start = max(0, start_idx - REPLACE_SCOPE_DRIFT_LINES)
-        exp_end = min(total_lines, end_idx + REPLACE_SCOPE_DRIFT_LINES)
-        if not allow_multiple and (exp_start, exp_end) != (start_idx, end_idx):
-            aligned_content, _ = _apply_replace_in_slice(
-                lines,
-                exp_start,
-                exp_end,
-                target_str,
-                replacement,
-                allow_multiple=False,
-                allow_ambiguous=False,
-            )
-            if aligned_content is not None:
-                return _ReplacePlan(matched=True, new_content=aligned_content)
-
-        locations = _find_all_match_locations(content, lines, target_str)
-        if locations:
-            msg = t(
-                "fs_tool.replace_target_not_found_elsewhere",
-                start=start_idx + 1,
-                end=end_idx,
-                total_lines=total_lines,
-                locations=_format_match_locations(locations),
-            )
-        else:
-            msg = t(
-                "fs_tool.replace_target_not_found_in_range",
-                start=start_idx + 1,
-                end=end_idx,
-                total_lines=total_lines,
-            )
-        return _ReplacePlan(matched=False, diagnostic=f"{TOOL_TARGET_NOT_FOUND_PREFIX} {msg}")
-
-    new_content, err = _apply_replace_in_slice(
-        lines,
-        0,
-        total_lines,
-        target_str,
-        replacement,
-        allow_multiple,
-        scoped_error=False,
-    )
-    if err is not None:
-        return _ReplacePlan(matched=False, diagnostic=err)
-    if new_content is not None:
-        return _ReplacePlan(matched=True, new_content=new_content)
-
-    msg = t("fs_tool.replace_target_not_found", total_lines=total_lines)
-    return _ReplacePlan(matched=False, diagnostic=f"{TOOL_TARGET_NOT_FOUND_PREFIX} {msg}")
 
 
 def _tool_list_dir(
@@ -1628,6 +1317,143 @@ def _tool_search_files(
     return wrap_external_content(f"{header}\n" + "\n".join(results))
 
 
+@dataclass(frozen=True)
+class _FsToolContext:
+    """檔案操作工具之統一執行上下文。"""
+
+    target: Path
+    path_str: str
+    rel_display_path: str
+    args: dict
+    on_confirm: Callable[[str], bool | str | tuple[bool, str]] | None
+    workspace_dirs: list[str] | None
+    require_overwrite_flag: bool
+    auto_allow_scratch: bool
+    allow_disk_index: bool
+
+
+def _tool_write_to_file(ctx: _FsToolContext) -> str:
+    """執行 write_to_file 工具。"""
+    content = ctx.args.get("content", "")
+    overwrite = bool(ctx.args.get("overwrite", False))
+    display_path = format_display_path(str(ctx.target)) or ctx.path_str
+
+    if ctx.target.exists() and ctx.target.is_dir():
+        return f"[ERROR] {t('fs_tool.write_target_is_dir', path=display_path)}"
+
+    existed = ctx.target.exists()
+    in_workspace_scratch = _should_skip_fs_confirm(ctx.target, ctx.auto_allow_scratch)
+    if existed and ctx.require_overwrite_flag and not overwrite and not in_workspace_scratch:
+        return f"{TOOL_OVERWRITE_REQUIRED_PREFIX} {t('fs_tool.overwrite_required', path=display_path)}"
+
+    if not in_workspace_scratch:
+        action_desc = f"覆寫既有檔案：{display_path}" if existed else f"建立新檔：{display_path}"
+        refusal = _evaluate_fs_confirmation(ctx.on_confirm, action_desc, "寫入")
+        if refusal is not None:
+            return refusal
+
+    check_cancelled()
+    _backup_file(ctx.target)
+    ctx.target.parent.mkdir(parents=True, exist_ok=True)
+    ctx.target.write_text(content, encoding="utf-8")
+    if existed:
+        return f"[SUCCESS] 成功覆寫檔案 {ctx.target}"
+    return f"[SUCCESS] 成功建立檔案 {ctx.target}"
+
+
+def _tool_append_to_file(ctx: _FsToolContext) -> str:
+    """執行 append_to_file 工具。"""
+    content = ctx.args.get("content", "")
+
+    if not ctx.target.exists():
+        return "[ERROR] 檔案不存在，無法附加。請使用 write_to_file 建立新檔。"
+
+    if not _should_skip_fs_confirm(ctx.target, ctx.auto_allow_scratch):
+        refusal = _evaluate_fs_confirmation(ctx.on_confirm, f"附加內容至檔案：{ctx.target.name}", "寫入")
+        if refusal is not None:
+            return refusal
+
+    check_cancelled()
+    _backup_file(ctx.target)
+    with ctx.target.open("a", encoding="utf-8") as f:
+        f.write(content)
+    return f"[SUCCESS] 成功附加內容至檔案 {ctx.target}"
+
+
+def _tool_replace_file_content(ctx: _FsToolContext) -> str:
+    """執行 replace_file_content 工具。"""
+    if not ctx.target.exists() or not ctx.target.is_file():
+        return f"[ERROR] 檔案不存在: {ctx.target}"
+
+    target_str = ctx.args.get("target", "")
+    replacement = ctx.args.get("replacement", "")
+    start_line = ctx.args.get("start_line")
+    end_line = ctx.args.get("end_line")
+    allow_multiple = ctx.args.get("allow_multiple", False)
+
+    if not target_str:
+        return "[ERROR] 缺少必填參數 'target'"
+
+    try:
+        content = ctx.target.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return f"[ERROR] 無法以 UTF-8 解碼檔案（可能為二進位檔案或非 UTF-8 編碼）: {ctx.rel_display_path}"
+
+    plan = _resolve_replace_content(
+        content,
+        target_str,
+        replacement,
+        start_line,
+        end_line,
+        allow_multiple,
+    )
+    if not plan.matched:
+        return plan.diagnostic
+
+    if not _should_skip_fs_confirm(ctx.target, ctx.auto_allow_scratch):
+        refusal = _evaluate_fs_confirmation(ctx.on_confirm, f"局部修改檔案：{ctx.target.name}", "替換")
+        if refusal is not None:
+            return refusal
+
+    check_cancelled()
+    _backup_file(ctx.target)
+    ctx.target.write_text(plan.new_content, encoding="utf-8")
+    return f"[SUCCESS] 成功替換檔案 {ctx.target} 的局部內容"
+
+
+def _dispatch_list_dir(ctx: _FsToolContext) -> str:
+    return _tool_list_dir(ctx.target, ctx.rel_display_path, ctx.args, ctx.workspace_dirs)
+
+
+def _dispatch_get_file_info(ctx: _FsToolContext) -> str:
+    return _tool_get_file_info(ctx.target, ctx.path_str, ctx.rel_display_path)
+
+
+def _dispatch_read_file(ctx: _FsToolContext) -> str:
+    return _tool_read_file(ctx.target, ctx.rel_display_path, ctx.args)
+
+
+def _dispatch_search_files(ctx: _FsToolContext) -> str:
+    return _tool_search_files(
+        [ctx.target],
+        ctx.args,
+        ctx.workspace_dirs,
+        allow_disk_index=ctx.allow_disk_index,
+        is_explicit_file=ctx.target.is_file(),
+    )
+
+
+_FS_TOOL_HANDLERS: dict[str, Callable[[_FsToolContext], str]] = {
+    "list_dir": _dispatch_list_dir,
+    "get_file_info": _dispatch_get_file_info,
+    "read_file": _dispatch_read_file,
+    "write_to_file": _tool_write_to_file,
+    "append_to_file": _tool_append_to_file,
+    "replace_file_content": _tool_replace_file_content,
+    "search_files": _dispatch_search_files,
+}
+
+
 def call_fs_tool(
     name: str,
     args: dict,
@@ -1655,6 +1481,10 @@ def call_fs_tool(
         if not path_str:
             return "[ERROR] 缺少必填參數 'path'"
 
+        handler = _FS_TOOL_HANDLERS.get(name)
+        if handler is None:
+            return f"[ERROR] 未知的工具名稱: {name}"
+
         is_readonly_op = name in SAFE_READ_FS_TOOLS
         target = None
         # 唯讀操作支援技能參考路徑回退解析
@@ -1680,111 +1510,18 @@ def call_fs_tool(
         cwd = Path.cwd().resolve()
         rel_display_path = str(target.relative_to(cwd)) if target.is_relative_to(cwd) else path_str
 
-        if name == "list_dir":
-            return _tool_list_dir(target, rel_display_path, args, workspace_dirs)
-
-        elif name == "get_file_info":
-            return _tool_get_file_info(target, path_str, rel_display_path)
-
-        elif name == "read_file":
-            return _tool_read_file(target, rel_display_path, args)
-
-        elif name == "write_to_file":
-            content = args.get("content", "")
-            overwrite = bool(args.get("overwrite", False))
-            display_path = format_display_path(str(target)) or path_str
-
-            if target.exists() and target.is_dir():
-                return f"[ERROR] {t('fs_tool.write_target_is_dir', path=display_path)}"
-
-            existed = target.exists()
-            in_workspace_scratch = _should_skip_fs_confirm(target, auto_allow_scratch)
-            if existed and require_overwrite_flag and not overwrite and not in_workspace_scratch:
-                return f"{TOOL_OVERWRITE_REQUIRED_PREFIX} {t('fs_tool.overwrite_required', path=display_path)}"
-
-            if not in_workspace_scratch:
-                # 人工確認
-                action_desc = f"覆寫既有檔案：{display_path}" if existed else f"建立新檔：{display_path}"
-                refusal = _evaluate_fs_confirmation(on_confirm, action_desc, "寫入")
-                if refusal is not None:
-                    return refusal
-
-            check_cancelled()
-            _backup_file(target)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-            if existed:
-                return f"[SUCCESS] 成功覆寫檔案 {target}"
-            return f"[SUCCESS] 成功建立檔案 {target}"
-
-        elif name == "append_to_file":
-            content = args.get("content", "")
-
-            if not target.exists():
-                return "[ERROR] 檔案不存在，無法附加。請使用 write_to_file 建立新檔。"
-
-            if not _should_skip_fs_confirm(target, auto_allow_scratch):
-                refusal = _evaluate_fs_confirmation(on_confirm, f"附加內容至檔案：{target.name}", "寫入")
-                if refusal is not None:
-                    return refusal
-
-            check_cancelled()
-            _backup_file(target)
-            with target.open("a", encoding="utf-8") as f:
-                f.write(content)
-            return f"[SUCCESS] 成功附加內容至檔案 {target}"
-
-        elif name == "replace_file_content":
-            if not target.exists() or not target.is_file():
-                return f"[ERROR] 檔案不存在: {target}"
-
-            target_str = args.get("target", "")
-            replacement = args.get("replacement", "")
-            start_line = args.get("start_line")
-            end_line = args.get("end_line")
-            allow_multiple = args.get("allow_multiple", False)
-
-            if not target_str:
-                return "[ERROR] 缺少必填參數 'target'"
-
-            try:
-                content = target.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                return f"[ERROR] 無法以 UTF-8 解碼檔案（可能為二進位檔案或非 UTF-8 編碼）: {rel_display_path}"
-
-            plan = _resolve_replace_content(
-                content,
-                target_str,
-                replacement,
-                start_line,
-                end_line,
-                allow_multiple,
-            )
-            if not plan.matched:
-                return plan.diagnostic
-            new_content = plan.new_content
-
-            if not _should_skip_fs_confirm(target, auto_allow_scratch):
-                # 人工確認
-                refusal = _evaluate_fs_confirmation(on_confirm, f"局部修改檔案：{target.name}", "替換")
-                if refusal is not None:
-                    return refusal
-
-            check_cancelled()
-            _backup_file(target)
-            target.write_text(new_content, encoding="utf-8")
-            return f"[SUCCESS] 成功替換檔案 {target} 的局部內容"
-
-        elif name == "search_files":
-            return _tool_search_files(
-                [target],
-                args,
-                workspace_dirs,
-                allow_disk_index=allow_disk_index,
-                is_explicit_file=target.is_file(),
-            )
-
-        return f"[ERROR] 未知的工具名稱: {name}"
+        ctx = _FsToolContext(
+            target=target,
+            path_str=path_str,
+            rel_display_path=rel_display_path,
+            args=args,
+            on_confirm=on_confirm,
+            workspace_dirs=workspace_dirs,
+            require_overwrite_flag=require_overwrite_flag,
+            auto_allow_scratch=auto_allow_scratch,
+            allow_disk_index=allow_disk_index,
+        )
+        return handler(ctx)
 
     except ValueError as e:
         log.warning(f"FS Tool {name} 執行失敗: {e}")

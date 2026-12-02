@@ -590,7 +590,7 @@ def test_github_create_pr_and_422_error_and_no_merge_tool(monkeypatch):
 def test_confirmation_bridge_formats_pr_preview_and_requires_explicit_approval():
     from pocket_agent.frontend.cli.confirmation import ConfirmationBridge
 
-    formatted = ConfirmationBridge._format_command(
+    req = ConfirmationBridge._build_request(
         (
             "mcp__github__github_create_pr",
             {
@@ -604,15 +604,18 @@ def test_confirmation_bridge_formats_pr_preview_and_requires_explicit_approval()
             },
         ),
     )
+    formatted = req.display_text
     assert "動作：建立 GitHub Pull Request（僅建立 PR 單，絕不自動執行 Merge）" in formatted
     assert "合併分支方向：enhance_cli_input -> main" in formatted
     assert "PR 標題：feat(cli): enhance input" in formatted
     assert "## Summary\n- item 1" in formatted
+    assert req.policy.allow_auto_approve is False
+    assert req.policy.allow_allowlist is False
 
     dummy_bridge = SimpleNamespace(
         state=SimpleNamespace(accept_edits=True, session_approved_commands={formatted.strip()}),
     )
-    assert ConfirmationBridge._is_auto_allowed(dummy_bridge, formatted, True) is False
+    assert ConfirmationBridge._is_auto_allowed(dummy_bridge, req) is False
 
 
 @asynccontextmanager
@@ -1494,13 +1497,16 @@ def test_github_ghes_api_base_url_and_redirect_validation(monkeypatch):
 def test_confirmation_previews_and_renderer_summaries_for_new_github_tools():
     from pocket_agent.frontend.cli.confirmation import ConfirmationBridge
 
-    upd_pr_fmt = ConfirmationBridge._format_command(
+    upd_pr_req = ConfirmationBridge._build_request(
         ("mcp__github__github_update_pr", {"owner": "octocat", "repo": "hello", "pull_number": 9, "state": "closed"}),
     )
+    upd_pr_fmt = upd_pr_req.display_text
     assert "動作：更新 GitHub Pull Request" in upd_pr_fmt
     assert "PR 編號：#9" in upd_pr_fmt
+    assert upd_pr_req.policy.allow_auto_approve is False
+    assert upd_pr_req.policy.allow_allowlist is False
 
-    rev_fmt = ConfirmationBridge._format_command(
+    rev_req = ConfirmationBridge._build_request(
         (
             "mcp__github__github_create_pr_review",
             {
@@ -1513,18 +1519,22 @@ def test_confirmation_previews_and_renderer_summaries_for_new_github_tools():
             },
         ),
     )
+    rev_fmt = rev_req.display_text
     assert "動作：提交 GitHub Pull Request 審查意見" in rev_fmt
     assert "行內審查留言數：1 筆" in rev_fmt
+    assert rev_req.policy.allow_auto_approve is False
+    assert rev_req.policy.allow_allowlist is False
 
     dummy_bridge = SimpleNamespace(
         state=SimpleNamespace(accept_edits=True, session_approved_commands={upd_pr_fmt.strip(), rev_fmt.strip()}),
     )
-    assert ConfirmationBridge._is_auto_allowed(dummy_bridge, upd_pr_fmt, True) is False
-    assert ConfirmationBridge._is_auto_allowed(dummy_bridge, rev_fmt, True) is False
+    assert ConfirmationBridge._is_auto_allowed(dummy_bridge, upd_pr_req) is False
+    assert ConfirmationBridge._is_auto_allowed(dummy_bridge, rev_req) is False
 
-    issue_fmt = ConfirmationBridge._format_command(
+    issue_req = ConfirmationBridge._build_request(
         ("mcp__github__github_create_issue", {"owner": "octocat", "repo": "hello", "title": "Bug", "body": "Detail"}),
     )
+    issue_fmt = issue_req.display_text
     assert "動作：建立 GitHub Issue" in issue_fmt
 
 
