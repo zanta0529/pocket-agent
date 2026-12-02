@@ -268,6 +268,8 @@ def build_executor_instructions(
         "- Focus strictly on execution: do NOT re-scan or re-read unrelated modules that Planner already "
         "investigated or that belong to later phases. Read only the exact target region(s) needed immediately "
         "before editing, then promptly invoke `replace_file_content` or `write_to_file`.",
+        "- Do NOT call `use_skill` unless the Active Plan explicitly names a skill you still need to load; "
+        "Planner has already applied workflow/review skills when designing the plan.",
         f"- Active Plan:\n{plan}",
     ]
     if replan_criteria:
@@ -436,11 +438,17 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                             "reason": issue,
                         },
                     )
+                    from pocket_agent.core.compaction import build_operation_ledger
+
+                    ledger = build_operation_ledger(working_items, activity=agent.activity)
+                    working_items = list(agent.history)
                     report_parts = [f"[Auto-Route Replan Report #{replan_count}]", f"Issue: {issue}"]
                     if completed:
                         report_parts.append(f"Completed Steps: {completed}")
                     if evidence:
                         report_parts.append(f"Evidence: {evidence}")
+                    if ledger:
+                        report_parts.append(f"Workspace Operations So Far:\n{ledger}")
                     working_items.append({"role": "user", "content": "\n".join(report_parts)})
                     continue
 

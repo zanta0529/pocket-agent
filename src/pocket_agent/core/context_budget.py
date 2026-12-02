@@ -3,6 +3,7 @@
 與供應商無關：視窗大小依「使用者設定 → 引擎查詢 → 保底值」解析，預算邏輯只依賴解析出的數字。
 """
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +14,7 @@ from pocket_agent.system.constants import (
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_CONTEXT_WINDOW,
     DEFAULT_KEEP_RECENT_OUTPUTS,
+    DEFAULT_READ_FILE_LINES,
     DEFAULT_RESERVE_OUTPUT_TOKENS,
     DEFAULT_SAFETY_MARGIN_TOKENS,
     DEFAULT_TOOL_OUTPUT_RATIO,
@@ -49,6 +51,32 @@ def format_compact_placeholder(tool_name: str = "", tool_args: str = "") -> str:
             "請依既有結論與推論繼續產出，避免重複發起相同檢索。]"
         )
     return f"[舊工具輸出已清除以節省上下文（工具：{tool_name}）。請依既有結論與推論繼續產出，避免重複發起相同檢索。]"
+
+
+def parse_read_file_range(tool_name: str, tool_args: str) -> tuple[str, int, int] | None:
+    """從 read_file 參數解析正規化後的 (path, start_line, end_line)；非 read_file 或無路徑回傳 None。"""
+    if tool_name != "read_file":
+        return None
+    try:
+        parsed = json.loads((tool_args or "").strip() or "{}")
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    raw_path = str(parsed.get("path") or parsed.get("target_file") or parsed.get("file") or "").strip()
+    if not raw_path:
+        return None
+    norm_path = raw_path.replace("\\", "/")
+    raw_start = parsed.get("start_line")
+    raw_end = parsed.get("end_line")
+    start = raw_start if isinstance(raw_start, int) and not isinstance(raw_start, bool) and raw_start >= 1 else 1
+    if isinstance(raw_end, int) and not isinstance(raw_end, bool) and raw_end >= start:
+        end = raw_end
+    elif raw_start is not None:
+        end = start + DEFAULT_READ_FILE_LINES - 1
+    else:
+        end = 10**9
+    return norm_path, start, end
 
 
 SOURCE_CONFIG = "設定值"
@@ -252,10 +280,12 @@ class ContextBudget:
         items: list,
         instructions: str = "",
         tools: list | None = None,
+        *,
+        keep_recent_outputs: int | None = None,
     ) -> tuple[int, int]:
-        """超過門檻時，由舊到新把工具輸出換成佔位文字，並回傳 (清除筆數, 當前估算 tokens)。
+        """超過門檻時，優先清除已被較新重疊讀取取代的舊輸出，再由舊到新替換，回傳 (清除筆數, 估算 tokens)。
 
-        最近 KEEP_RECENT_OUTPUTS 筆輸出不清除。關鍵指引與技能輸出受白名單保護不清除。items 會被原地修改。
+        最近 keep_recent 筆輸出不清除（至少保留 KEEP_RECENT_OUTPUTS 筆）。關鍵指引與技能輸出受白名單保護。
         """
         total = self.estimate_items(items, instructions, tools)
         if total <= self.compact_threshold:
@@ -271,32 +301,74 @@ class ContextBudget:
         output_idx = [
             i for i, item in enumerate(items) if isinstance(item, dict) and item.get("type") == "function_call_output"
         ]
-        candidates = output_idx[:-KEEP_RECENT_OUTPUTS] if KEEP_RECENT_OUTPUTS else output_idx
-        cleared = 0
-        for i in candidates:
-            if total <= self.compact_target_tokens:
-                break
-            old = items[i].get("output")
-            if not isinstance(old, str) or old.startswith("[舊工具輸出已清除"):
-                continue
+        keep_recent = (
+            KEEP_RECENT_OUTPUTS if keep_recent_outputs is None else max(KEEP_RECENT_OUTPUTS, int(keep_recent_outputs))
+        )
+        candidates = output_idx[:-keep_recent] if keep_recent else output_idx
 
+        read_ranges: dict[int, tuple[str, int, int]] = {}
+        for idx in output_idx:
+            out_val = items[idx].get("output")
+            if isinstance(out_val, str) and out_val.startswith("[舊工具輸出已清除"):
+                continue
+            fc = call_map.get(items[idx].get("call_id"), {})
+            parsed = parse_read_file_range(fc.get("name", ""), str(fc.get("arguments", "")))
+            if parsed is not None:
+                read_ranges[idx] = parsed
+
+        cleared = 0
+
+        def _try_clear(idx: int) -> bool:
+            nonlocal total, cleared
+            old = items[idx].get("output")
+            if not isinstance(old, str) or old.startswith("[舊工具輸出已清除"):
+                return False
             # 保護白名單：避免 use_skill 或核心規範 (AGENTS.md/PROJECT_INSTRUCTIONS.md) 被清除導致失憶死循環
-            call_id = items[i].get("call_id")
-            fc = call_map.get(call_id, {})
+            fc = call_map.get(items[idx].get("call_id"), {})
             tool_name = fc.get("name", "")
             tool_args = str(fc.get("arguments", ""))
             if tool_name == "use_skill" or any(p in tool_args for p in ("AGENTS.md", "PROJECT_INSTRUCTIONS.md")):
-                continue
-
+                return False
             placeholder_text = format_compact_placeholder(tool_name, tool_args)
             total -= max(0, estimate_tokens(old) - estimate_tokens(placeholder_text))
-            items[i]["output"] = placeholder_text
+            items[idx]["output"] = placeholder_text
             cleared += 1
+            return True
+
+        # Pass 1：優先清除已被後續同檔案重疊讀取取代的舊 read_file 輸出，避免洗掉唯一且仍需使用的檔案內容
+        for i in candidates:
+            if total <= self.compact_target_tokens:
+                break
+            rng = read_ranges.get(i)
+            if rng is None:
+                continue
+            path_i, s1, e1 = rng
+            if any(j > i and path_j == path_i and s1 <= e2 and s2 <= e1 for j, (path_j, s2, e2) in read_ranges.items()):
+                _try_clear(i)
+
+        # Pass 2：若仍高於目標水位，依既有由舊到新順序繼續清除
+        for i in candidates:
+            if total <= self.compact_target_tokens:
+                break
+            _try_clear(i)
+
         if cleared:
             log.info("Context compaction: cleared %d old tool outputs (est. %d tokens now).", cleared, total)
         return cleared, total
 
-    def compact(self, items: list, instructions: str = "", tools: list | None = None) -> int:
+    def compact(
+        self,
+        items: list,
+        instructions: str = "",
+        tools: list | None = None,
+        *,
+        keep_recent_outputs: int | None = None,
+    ) -> int:
         """超過門檻時，由舊到新把工具輸出換成佔位文字（保留 call／output 成對）。回傳清除筆數。"""
-        cleared, _ = self.compact_and_estimate(items, instructions, tools)
+        cleared, _ = self.compact_and_estimate(
+            items,
+            instructions,
+            tools,
+            keep_recent_outputs=keep_recent_outputs,
+        )
         return cleared

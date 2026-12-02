@@ -776,6 +776,7 @@ def test_auto_route_instructions_enforce_scope_and_executor_budget():
 
     e_inst = build_executor_instructions("Edit test_compaction.py")
     assert "do NOT re-scan or re-read unrelated modules" in e_inst
+    assert "Do NOT call `use_skill`" in e_inst
     assert "replace_file_content" in e_inst
     assert "write_to_file" in e_inst
 
@@ -896,3 +897,58 @@ def test_auto_route_planner_penultimate_reminder_and_config_override(monkeypatch
     assert final_call["tool_names"] == []
     final_msgs = " ".join(str(m.get("content", "")) for m in final_call["input_items"])
     assert "已達工具呼叫輪次上限" in final_msgs
+
+
+def test_auto_route_replan_resets_stale_working_items_and_preserves_ledger(tmp_path):
+    sample_file = tmp_path / "target.py"
+    sample_file.write_text("print('hi')\n", encoding="utf-8")
+
+    handoff_1 = json.dumps({"plan": f"1. Inspect and edit {sample_file}."})
+    replan_args = json.dumps({"issue": "Need updated plan.", "completed_steps": "Read target.py"})
+    handoff_2 = json.dumps({"plan": "1. Finish edit cleanly."})
+    read_args = json.dumps({"path": str(sample_file)})
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_1),
+            ],
+            [
+                EventToolCallStart("p2", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p2", AUTO_ROUTE_HANDOFF_TOOL, handoff_2),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e_read", "read_file"),
+                EventToolCallDone("e_read", "read_file", read_args),
+            ],
+            [
+                EventToolCallStart("e_replan", AUTO_ROUTE_REPORT_TOOL),
+                EventToolCallDone("e_replan", AUTO_ROUTE_REPORT_TOOL, replan_args),
+            ],
+            [
+                EventText("完成修訂任務。"),
+            ],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+
+    _, reply, _ = asyncio.run(agent.chat("修改 target.py"))
+    assert "完成修訂任務" in reply
+    assert len(planner_eng.calls) == 2
+
+    replan_input = planner_eng.calls[1]["input_items"]
+    assert not any(isinstance(m, dict) and m.get("type") == "function_call" for m in replan_input)
+    assert not any(isinstance(m, dict) and m.get("type") == "function_call_output" for m in replan_input)
+
+    joined = "\n".join(str(m.get("content", "")) for m in replan_input)
+    assert "[Auto-Route Replan Report #1]" in joined
+    assert "Workspace Operations So Far:" in joined
+    assert "target.py" in joined

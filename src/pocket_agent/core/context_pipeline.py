@@ -35,9 +35,15 @@ class ContextPipeline:
         *,
         cancel_check: Callable[[], bool],
         activity: object | None = None,
+        keep_recent_outputs: int | None = None,
     ) -> ContextPrepareResult:
         # 1. 優先清除較舊的工具輸出 (Tool Compact)，並直接複用該次估算結果
-        cleared_outputs, estimated_tokens = self.budget.compact_and_estimate(input_items, instructions, tools)
+        cleared_outputs, estimated_tokens = self.budget.compact_and_estimate(
+            input_items,
+            instructions,
+            tools,
+            keep_recent_outputs=keep_recent_outputs,
+        )
         if cleared_outputs > 0:
             self._sync_cleared_outputs(input_items, history)
 

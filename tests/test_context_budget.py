@@ -348,3 +348,54 @@ def test_spillover_default_manager_follows_session_scope_lazily(tmp_path, monkey
         res2 = mgr.spill_or_pass("B" * 500, tool_name="read_file", call_id="c3", max_chars=100)
         assert "[系統日誌虛擬化]" in res2
         assert len(list((tmp_path / "scratch" / "sess-2" / "outputs").glob("*.log"))) == 1
+
+
+def test_compact_protects_custom_keep_recent_outputs_batch():
+    budget = ContextBudget(1000)  # 門檻 700 tokens
+    big = "資料" * 800
+    items: list = []
+    for i in range(6):
+        items += _pair(f"c{i}", big)
+
+    cleared = budget.compact(items, keep_recent_outputs=4)
+    assert cleared == 2
+    outputs = [m for m in items if m["type"] == "function_call_output"]
+    assert all("[舊工具輸出已清除" in m["output"] for m in outputs[:2])
+    assert all(m["output"] == big for m in outputs[2:])
+
+
+def test_compact_prioritizes_superseded_overlapping_reads_before_unique_files():
+    budget = ContextBudget(1000, reserve_output=0, safety_margin=0, compact_target_ratio=0.6)
+    chunk_unique = "b" * 150
+    chunk_old_a = "x" * 1200  # 清除此筆即可降到 600 tokens 以下
+    chunk_new_a = "a" * 150
+    chunk_c = "c" * 150
+
+    items = [
+        {"type": "function_call", "call_id": "c0", "name": "read_file", "arguments": '{"path": "b.py"}'},
+        {"type": "function_call_output", "call_id": "c0", "output": chunk_unique},
+        {
+            "type": "function_call",
+            "call_id": "c1",
+            "name": "read_file",
+            "arguments": '{"path": "a.py", "start_line": 1, "end_line": 100}',
+        },
+        {"type": "function_call_output", "call_id": "c1", "output": chunk_old_a},
+        {
+            "type": "function_call",
+            "call_id": "c2",
+            "name": "read_file",
+            "arguments": '{"path": "a.py", "start_line": 1, "end_line": 110}',
+        },
+        {"type": "function_call_output", "call_id": "c2", "output": chunk_new_a},
+        {"type": "function_call", "call_id": "c3", "name": "read_file", "arguments": '{"path": "c.py"}'},
+        {"type": "function_call_output", "call_id": "c3", "output": chunk_c},
+    ]
+
+    cleared = budget.compact(items)
+    assert cleared == 1
+    outputs = {m["call_id"]: m["output"] for m in items if m["type"] == "function_call_output"}
+    assert outputs["c0"] == chunk_unique
+    assert "[舊工具輸出已清除" in outputs["c1"]
+    assert outputs["c2"] == chunk_new_a
+    assert outputs["c3"] == chunk_c

@@ -724,3 +724,63 @@ def test_agent_stream_retry_receives_system_prompt(monkeypatch):
     system_errors = [m for m in second_attempt_msgs if "[System Error]" in str(m.get("content"))]
     assert len(system_errors) == 1
     assert "Temporary network timeout" in system_errors[0]["content"]
+
+
+def test_divergence_guard_detects_overlapping_rereads_and_resets_on_edit():
+    """驗證 DivergenceGuard 能偵測微調行號的重疊重讀並於編輯後重設計數。"""
+    from pocket_agent.core.agent import DivergenceGuard
+
+    guard = DivergenceGuard(redundant_read_warn=3, redundant_read_stop=5)
+    assert (
+        guard.observe_round([{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 1, "end_line": 100}'}])
+        == "ok"
+    )
+    assert (
+        guard.observe_round(
+            [{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 101, "end_line": 200}'}]
+        )
+        == "ok"
+    )
+
+    assert (
+        guard.observe_round([{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 1, "end_line": 95}'}])
+        == "ok"
+    )
+    assert (
+        guard.observe_round([{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 5, "end_line": 110}'}])
+        == "ok"
+    )
+    assert (
+        guard.observe_round([{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 1, "end_line": 105}'}])
+        == "warn"
+    )
+    assert guard.last_trigger_kind == "redundant_read"
+    assert guard.last_redundant_paths == ["a.py"]
+
+    assert (
+        guard.observe_round(
+            [
+                {
+                    "name": "replace_file_content",
+                    "arguments": '{"path": "a.py", "target": "x", "replacement": "y"}',
+                }
+            ]
+        )
+        == "ok"
+    )
+    assert (
+        guard.observe_round([{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 1, "end_line": 100}'}])
+        == "ok"
+    )
+
+    for i in range(4):
+        res = guard.observe_round(
+            [{"name": "read_file", "arguments": f'{{"path": "a.py", "start_line": 1, "end_line": {90 + i}}}'}]
+        )
+        assert res in ("ok", "warn")
+    assert (
+        guard.observe_round([{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 1, "end_line": 99}'}])
+        == "stop"
+    )
+    assert guard.last_trigger_kind == "redundant_read"
+    assert guard.last_redundant_paths == ["a.py"]
