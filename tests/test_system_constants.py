@@ -18,6 +18,10 @@ def test_default_config_maps_to_constants():
     assert sys_cfg["repo_map_budget"] == constants.DEFAULT_REPO_MAP_BUDGET_TOKENS
     assert sys_cfg["max_tool_rounds"] == constants.DEFAULT_MAX_TOOL_ROUNDS
     assert config.DEFAULT_CONFIG["auto_route"]["max_replans"] == constants.DEFAULT_AUTO_ROUTE_MAX_REPLANS
+    assert config.DEFAULT_CONFIG["auto_route"]["planner_max_rounds"] == constants.DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS
+    assert (
+        config.DEFAULT_CONFIG["auto_route"]["executor_max_rounds"] == constants.DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS
+    )
 
 
 def test_module_aliases_backward_compatibility():

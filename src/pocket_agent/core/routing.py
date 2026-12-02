@@ -144,6 +144,23 @@ def set_auto_route_enabled(enabled: bool) -> None:
     config.set("auto_route.enabled", bool(enabled))
 
 
+def resolve_auto_route_max_rounds(role: str) -> int:
+    """依設定檔或環境變數解析 Auto-Route 角色單階段輪次上限（無效值或 < 2 時退回預設常數）。"""
+    from pocket_agent.system.config import config
+
+    is_planner = role == "planner"
+    cfg_key = "auto_route.planner_max_rounds" if is_planner else "auto_route.executor_max_rounds"
+    default_val = DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS if is_planner else DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS
+    raw = config.get(cfg_key, default_val)
+    if isinstance(raw, bool) or raw is None:
+        return default_val
+    try:
+        parsed = int(raw)
+    except TypeError, ValueError:
+        return default_val
+    return parsed if parsed >= 2 else default_val
+
+
 HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
     "type": "function",
     "name": AUTO_ROUTE_HANDOFF_TOOL,
@@ -159,8 +176,9 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
             "plan": {
                 "type": "string",
                 "description": (
-                    "Detailed step-by-step execution blueprint including target files, "
-                    "symbols, exact logic changes, and verification commands to list."
+                    "Detailed step-by-step execution blueprint scoped strictly to THIS turn: "
+                    "target files, exact line ranges/symbols/fixtures, explicit out-of-scope files "
+                    "not to re-read, exact logic changes, and manual verification commands to list."
                 ),
             },
             "replan_criteria": {
@@ -219,8 +237,11 @@ def build_planner_instructions(replan_attempt: int = 0) -> str:
         "NO file modifications, shell commands, or side-effect actions, answer the user directly and finish "
         "WITHOUT calling `handoff_to_executor`.\n"
         "- When edits or execution are needed, call `handoff_to_executor` with a concrete, accurate plan "
-        "(target files, symbols, edge cases, and manual verification commands to list—never instruct "
-        "running tests via `run_command`). For small, clear tasks, keep planning concise and hand off promptly."
+        "scoped strictly to THIS turn (target files, exact line ranges/symbols/fixtures, explicit out-of-scope "
+        "modules/phases NOT to re-read, and manual verification commands to list—never instruct running tests "
+        "via `run_command`). For small, clear tasks or when the user approves a plan already drafted in the "
+        "conversation, hand off promptly based on the agreed plan instead of re-reading the codebase or "
+        "re-loading skills unnecessarily."
     )
     if replan_attempt > 0:
         base += (
@@ -244,15 +265,19 @@ def build_executor_instructions(
         "You are the Executor in a dual-model Planner -> Executor pipeline.",
         "- Carry out the Planner's blueprint accurately and completely, respecting all workspace safety "
         "and confirmation boundaries (list manual verification commands instead of running tests via `run_command`).",
+        "- Focus strictly on execution: do NOT re-scan or re-read unrelated modules that Planner already "
+        "investigated or that belong to later phases. Read only the exact target region(s) needed immediately "
+        "before editing, then promptly invoke `replace_file_content` or `write_to_file`.",
         f"- Active Plan:\n{plan}",
     ]
     if replan_criteria:
         lines.append(f"- Re-plan Criteria:\n{replan_criteria}")
     if can_replan:
         lines.append(
-            "- If you discover that the plan's assumptions are wrong, required files/symbols are missing, "
-            "or a step fails repeatedly, DO NOT guess blindly. Call `report_to_planner` immediately with "
-            "`issue`, `completed_steps`, and `evidence` so the Planner can revise the plan internally."
+            "- If critical context is missing, the plan's assumptions conflict with the target file, "
+            "or a step fails repeatedly, DO NOT loop on broad read-only searches or guess blindly. "
+            "Call `report_to_planner` immediately with `issue`, `completed_steps`, and `evidence` so the "
+            "Planner can revise the plan internally."
         )
     else:
         lines.append(
@@ -314,6 +339,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 )
 
                 planner_tools = sorted(agent._readonly_safe_tool_set() | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL})
+                planner_max_rounds = resolve_auto_route_max_rounds("planner")
                 p_thinking, p_reply = await agent._run_loop(
                     model_override=cfg.planner.model,
                     reasoning_effort_override=cfg.planner.reasoning_effort,
@@ -322,7 +348,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     phase_instructions=build_planner_instructions(replan_count),
                     working_items=working_items,
                     commit_to_history=False,
-                    max_rounds_override=DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
+                    max_rounds_override=planner_max_rounds,
                 )
                 if p_thinking:
                     all_thinking.append(p_thinking)
@@ -366,6 +392,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 working_items.append({"role": "user", "content": handoff_note})
 
                 exec_extra_tools = [REPORT_TO_PLANNER_SCHEMA] if can_replan else []
+                executor_max_rounds = resolve_auto_route_max_rounds("executor")
                 e_thinking, e_reply = await agent._run_loop(
                     model_override=cfg.executor.model,
                     reasoning_effort_override=cfg.executor.reasoning_effort,
@@ -377,7 +404,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     ),
                     working_items=working_items,
                     commit_to_history=False,
-                    max_rounds_override=DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
+                    max_rounds_override=executor_max_rounds,
                     replan_on_failure=can_replan,
                 )
                 if e_thinking:

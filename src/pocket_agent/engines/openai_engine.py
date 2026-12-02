@@ -599,6 +599,7 @@ class OpenAIResponsesEngine(BaseEngine):
                 raise
 
         func_calls = {}
+        usage_emitted = False
 
         try:
             async for event in stream:
@@ -651,15 +652,16 @@ class OpenAIResponsesEngine(BaseEngine):
                     reason = getattr(resp_obj, "incomplete_details", None) or "incomplete"
                     raise RuntimeError(f"OpenAI 串流回應未完成 (incomplete): {reason}")
 
-                elif etype == "response.done":
+                elif etype in ("response.done", "response.completed") and not usage_emitted:
                     usage = getattr(getattr(event, "response", None), "usage", None)
                     if usage:
-                        total_tokens = (
-                            usage.get("total_tokens", 0)
-                            if isinstance(usage, dict)
-                            else getattr(usage, "total_tokens", 0)
-                        )
-                        yield EventUsage(total_tokens, usage_field(usage, "input_tokens"))
+                        total_tokens = usage_field(usage, "total_tokens")
+                        input_tokens = usage_field(usage, "input_tokens")
+                        output_tokens = usage_field(usage, "output_tokens")
+                        if total_tokens <= 0 and (input_tokens > 0 or output_tokens > 0):
+                            total_tokens = input_tokens + output_tokens
+                        usage_emitted = True
+                        yield EventUsage(total_tokens, input_tokens)
         finally:
             if stream:
                 try:

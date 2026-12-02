@@ -1641,7 +1641,7 @@ class Agent:
                 )
             )
 
-            # 最後一輪強制清空工具，要求模型產出總結，避免子代理達到上限時結果被拋棄
+            # 最後一輪強制清空工具，要求模型產出總結，避免達到輪次上限時靜默缺工具或遺失結果
             if round_idx == max_rounds:
                 tools = []
                 if self._is_subagent:
@@ -1651,6 +1651,40 @@ class Agent:
                             "content": (
                                 "[系統通知] 本次研究探勘已達工具呼叫上限。請勿再呼叫工具，"
                                 "請直接依據先前所有探索到的檔案與資訊，產出完整、結構化的研究分析報告。"
+                            ),
+                        }
+                    )
+                elif round_idx > 1:
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統通知] 本階段已達工具呼叫輪次上限，系統已停用本輪的工具呼叫以強制收斂。"
+                                "請勿宣稱環境缺少編輯或執行工具；請直接總結目前已完成進度、"
+                                "已掌握的關鍵事實與尚未完成的項目，供使用者決定是否接續執行。"
+                            ),
+                        }
+                    )
+            elif max_rounds >= 4 and round_idx == max_rounds - 1:
+                if self._active_phase == "executor":
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統提醒] 本執行階段僅剩最後 1 次工具呼叫機會。"
+                                "請立即執行最關鍵的檔案修改（或呼叫 `report_to_planner` 回報缺口），"
+                                "切勿再進行額外的唯讀探索。"
+                            ),
+                        }
+                    )
+                elif self._active_phase == "planner":
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統提醒] 本規劃階段僅剩最後 1 次工具呼叫機會。"
+                                "若需修改或執行，請立即呼叫 `handoff_to_executor` 交棒；"
+                                "若為純問答或審查，請直接回覆結論，切勿再展開新的檔案探索。"
                             ),
                         }
                     )

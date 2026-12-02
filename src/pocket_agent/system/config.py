@@ -8,7 +8,9 @@ from typing import Any, Dict, List, Optional
 
 from pocket_agent.system import paths
 from pocket_agent.system.constants import (
+    DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
     DEFAULT_AUTO_ROUTE_MAX_REPLANS,
+    DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_HOUSEKEEPING_BACKUP_MAX_SIZE_MB,
@@ -75,6 +77,8 @@ DEFAULT_CONFIG = {
     "auto_route": {
         "enabled": False,
         "max_replans": DEFAULT_AUTO_ROUTE_MAX_REPLANS,
+        "planner_max_rounds": DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
+        "executor_max_rounds": DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
         "profiles": {},
     },
     "system": {
@@ -182,6 +186,8 @@ class EnvConfigProvider(ConfigProvider):
         "providers.openai.add_organizations": "OPENAI_ADD_ORGANIZATIONS",
         "providers.openai.simplified_flow": "OPENAI_CODEX_SIMPLIFIED_FLOW",
         "providers.openai.image_wrapper_model": "OPENAI_IMAGE_WRAPPER_MODEL",
+        "auto_route.planner_max_rounds": "POCKET_AGENT_PLANNER_MAX_ROUNDS",
+        "auto_route.executor_max_rounds": "POCKET_AGENT_EXECUTOR_MAX_ROUNDS",
         "system.use_sandbox": "USE_SANDBOX",
         "system.sandbox_container": "SANDBOX_CONTAINER",
         "system.auto_learn": "POCKET_AGENT_AUTO_LEARN",
