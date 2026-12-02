@@ -35,23 +35,29 @@ class ContextPipeline:
         *,
         cancel_check: Callable[[], bool],
         activity: object | None = None,
+        keep_recent_outputs: int | None = None,
     ) -> ContextPrepareResult:
         # 1. 優先清除較舊的工具輸出 (Tool Compact)，並直接複用該次估算結果
-        cleared_outputs, estimated_tokens = self.budget.compact_and_estimate(input_items, instructions, tools)
+        cleared_outputs, estimated_tokens = self.budget.compact_and_estimate(
+            input_items,
+            instructions,
+            tools,
+            keep_recent_outputs=keep_recent_outputs,
+        )
         if cleared_outputs > 0:
             self._sync_cleared_outputs(input_items, history)
 
         # 2. 若清除工具輸出後仍超限，嘗試以專用 Compactor 進行 LLM 歷史摘要
         if estimated_tokens > self.budget.compact_threshold and len(input_items) > 8:
-            from pocket_agent.core.compaction import HistoryCompactor
+            from pocket_agent.core.compaction import CompactionStatus, HistoryCompactor
 
             compactor = HistoryCompactor(self.engine)
-            new_items, compacted = await compactor.compact_history(
+            new_items, status = await compactor.compact_history(
                 input_items,
                 cancel_check=cancel_check,
                 activity=activity,
             )
-            if compacted:
+            if status is CompactionStatus.SUCCESS:
                 input_items = new_items
                 history[:] = list(new_items)
                 estimated_tokens = self.budget.estimate_items(input_items, instructions, tools)

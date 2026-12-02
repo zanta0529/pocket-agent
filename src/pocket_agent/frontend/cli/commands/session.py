@@ -2,6 +2,7 @@ import time
 
 from rich.text import Text
 
+from pocket_agent.core.compaction import CompactionStatus
 from pocket_agent.frontend.cli.commands.core import (
     CliCommand,
     CliCommandRegistry,
@@ -331,7 +332,7 @@ class CompactCommand(CliCommand):
             ctx.renderer.message(t("cli.stopping"), "yellow")
 
         try:
-            success, orig_tokens, comp_tokens = await run_operation(
+            status, orig_tokens, comp_tokens = await run_operation(
                 ctx.agent.compact_history(keep_recent=keep_recent), stopping
             )
         except OperationInterrupted:
@@ -342,8 +343,14 @@ class CompactCommand(CliCommand):
             ctx.renderer.message(t("session_cmd.compact_failed", error=e), "red")
             return CommandResult()
 
-        if not success:
-            ctx.renderer.message(t("session_cmd.compact_no_gain"), "yellow")
+        if status is not CompactionStatus.SUCCESS:
+            key, color = {
+                CompactionStatus.SKIPPED: ("session_cmd.compact_no_gain", "yellow"),
+                CompactionStatus.CANCELLED: ("session_cmd.compact_interrupted", "yellow"),
+                CompactionStatus.INCOMPLETE: ("session_cmd.compact_incomplete", "yellow"),
+                CompactionStatus.FAILED: ("session_cmd.compact_generation_failed", "red"),
+            }[status]
+            ctx.renderer.message(t(key), color)
             return CommandResult()
 
         saved_tokens = max(0, orig_tokens - comp_tokens)

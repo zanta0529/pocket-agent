@@ -17,11 +17,13 @@ if TYPE_CHECKING:
 
 from pocket_agent.core.activity import SessionActivityTracker
 from pocket_agent.core.cancellation import run_sync
+from pocket_agent.core.compaction import CompactionStatus, HistoryCompactor
 from pocket_agent.core.context_budget import (
     DEFAULT_CONTEXT_WINDOW,
     SOURCE_DEFAULT,
     ContextBudget,
     ContextUsage,
+    parse_read_file_range,
     resolve_context_window,
 )
 from pocket_agent.core.files import FileUploader
@@ -50,6 +52,7 @@ from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
     ALWAYS_CONFIRM_MCP_TOOLS,
     DEFAULT_COMPACT_TARGET_RATIO,
+    DEFAULT_KEEP_RECENT_OUTPUTS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
     DEFAULT_MAX_STREAM_RETRIES,
     DEFAULT_MAX_TOOL_ROUNDS,
@@ -57,6 +60,8 @@ from pocket_agent.system.constants import (
     DEFAULT_RESERVE_OUTPUT_TOKENS,
     DEFAULT_SAFETY_MARGIN_TOKENS,
     DEFAULT_STREAM_RETRY_BASE_SEC,
+    DIVERGENCE_REDUNDANT_READ_STOP_COUNT,
+    DIVERGENCE_REDUNDANT_READ_WARN_COUNT,
     DIVERGENCE_STOP_REPEAT_COUNT,
     DIVERGENCE_WARN_REPEAT_COUNT,
     LOG_BACKUP_COUNT,
@@ -184,17 +189,27 @@ DEFAULT_MAX_TOOL_ROUNDS = DEFAULT_MAX_TOOL_ROUNDS
 
 
 class DivergenceGuard:
-    """偵測連續重複相同工具與參數的迴圈發散防護。"""
+    """偵測連續重複相同工具與參數，以及未修改同一檔案重疊區段重複讀取的迴圈發散防護。"""
+
+    _MUTATING_FS_TOOLS = ("write_to_file", "replace_file_content", "append_to_file")
 
     def __init__(
         self,
         warn_threshold: int = DIVERGENCE_WARN_REPEAT_COUNT,
         stop_threshold: int = DIVERGENCE_STOP_REPEAT_COUNT,
+        redundant_read_warn: int = DIVERGENCE_REDUNDANT_READ_WARN_COUNT,
+        redundant_read_stop: int = DIVERGENCE_REDUNDANT_READ_STOP_COUNT,
     ) -> None:
         self.warn_threshold = max(2, warn_threshold)
         self.stop_threshold = max(self.warn_threshold + 1, stop_threshold)
+        self.redundant_read_warn = max(2, redundant_read_warn)
+        self.redundant_read_stop = max(self.redundant_read_warn + 1, redundant_read_stop)
         self._last_sig: tuple[tuple[str, str], ...] | None = None
         self._repeat_count = 0
+        self._read_intervals: dict[str, list[tuple[int, int]]] = {}
+        self._redundant_read_counts: dict[str, int] = {}
+        self.last_trigger_kind: str = "exact"
+        self.last_redundant_paths: list[str] = []
 
     @staticmethod
     def _canonical_args(raw_args: str) -> str:
@@ -207,11 +222,24 @@ class DivergenceGuard:
         except Exception:
             return stripped
 
+    @staticmethod
+    def _extract_fs_path(raw_args: str) -> str:
+        try:
+            parsed = json.loads((raw_args or "").strip() or "{}")
+        except Exception:
+            return ""
+        if not isinstance(parsed, dict):
+            return ""
+        raw_path = str(parsed.get("path") or parsed.get("target_file") or parsed.get("file") or "").strip()
+        return raw_path.replace("\\", "/") if raw_path else ""
+
     def observe_round(self, fc_list: list[dict]) -> str:
-        """記錄本輪工具呼叫指紋，回傳 'ok'、'warn' 或 'stop'。"""
+        """記錄本輪工具呼叫指紋與檔案讀取區段，回傳 'ok'、'warn' 或 'stop'。"""
         if not fc_list:
             self._last_sig = None
             self._repeat_count = 0
+            self.last_trigger_kind = "exact"
+            self.last_redundant_paths = []
             return "ok"
         sig = tuple((str(fc.get("name", "")), self._canonical_args(str(fc.get("arguments", "")))) for fc in fc_list)
         if sig == self._last_sig:
@@ -220,9 +248,61 @@ class DivergenceGuard:
             self._last_sig = sig
             self._repeat_count = 1
         if self._repeat_count >= self.stop_threshold:
+            self.last_trigger_kind = "exact"
+            self.last_redundant_paths = []
             return "stop"
         if self._repeat_count >= self.warn_threshold:
+            self.last_trigger_kind = "exact"
+            self.last_redundant_paths = []
             return "warn"
+
+        has_mutation = False
+        mutated_paths: set[str] = set()
+        for fc in fc_list:
+            t_name = str(fc.get("name", ""))
+            if t_name == "run_command":
+                self._read_intervals.clear()
+                self._redundant_read_counts.clear()
+                has_mutation = True
+            elif t_name in self._MUTATING_FS_TOOLS:
+                m_path = self._extract_fs_path(str(fc.get("arguments", "")))
+                if m_path:
+                    mutated_paths.add(m_path)
+                    self._read_intervals.pop(m_path, None)
+                    self._redundant_read_counts.pop(m_path, None)
+                has_mutation = True
+
+        round_redundant_paths: list[str] = []
+        for fc in fc_list:
+            parsed_read = parse_read_file_range(str(fc.get("name", "")), str(fc.get("arguments", "")))
+            if parsed_read is None:
+                continue
+            norm_path, start, end = parsed_read
+            if norm_path not in mutated_paths:
+                prev_ranges = self._read_intervals.get(norm_path, [])
+                if any(start <= prev_end and prev_start <= end for prev_start, prev_end in prev_ranges):
+                    self._redundant_read_counts[norm_path] = self._redundant_read_counts.get(norm_path, 0) + 1
+                    round_redundant_paths.append(norm_path)
+            self._read_intervals.setdefault(norm_path, []).append((start, end))
+
+        if not has_mutation and round_redundant_paths:
+            unique_paths = list(dict.fromkeys(round_redundant_paths))
+            max_redundant = max(self._redundant_read_counts.get(p, 0) for p in unique_paths)
+            if max_redundant >= self.redundant_read_stop:
+                self.last_trigger_kind = "redundant_read"
+                self.last_redundant_paths = [
+                    p for p in unique_paths if self._redundant_read_counts.get(p, 0) >= self.redundant_read_stop
+                ]
+                return "stop"
+            if max_redundant >= self.redundant_read_warn:
+                self.last_trigger_kind = "redundant_read"
+                self.last_redundant_paths = [
+                    p for p in unique_paths if self._redundant_read_counts.get(p, 0) >= self.redundant_read_warn
+                ]
+                return "warn"
+
+        self.last_trigger_kind = "exact"
+        self.last_redundant_paths = []
         return "ok"
 
 
@@ -639,31 +719,24 @@ class Agent:
         self.scratch_note_paths.clear()
         self.clear_finished_background_jobs()
 
-    async def compact_history(self, keep_recent: int = 4) -> tuple[bool, int, int]:
-        """對目前會話歷史進行主動式高密度摘要壓縮（供 /compact 指令或主動調度使用）。
-
-        回傳 (是否成功, 壓縮前 tokens, 壓縮後 tokens)。
-        嚴格透過 HistoryCompactor 保障 tool call 與 output 成對關聯，絕不拆散。
-        """
+    async def compact_history(self, keep_recent: int = 4) -> tuple[CompactionStatus, int, int]:
+        """回傳壓縮狀態、舊區段估算 tokens、摘要估算 tokens。"""
         self.cancel_requested = False
         if len(self.history) < 4:
-            return False, 0, 0
-
-        from pocket_agent.core.compaction import HistoryCompactor
+            return CompactionStatus.SKIPPED, 0, 0
 
         compactor = HistoryCompactor(self.engine, keep_recent_messages=keep_recent)
-        new_items, compacted = await compactor.compact_history(
+        new_items, status = await compactor.compact_history(
             self.history,
             cancel_check=lambda: self.cancel_requested,
         )
-        if compacted and new_items:
-            summary_item = next((m for m in new_items if m.get("is_compaction")), None)
-            orig_t = summary_item.get("original_tokens", 0) if summary_item else 0
-            comp_t = summary_item.get("compacted_tokens", 0) if summary_item else 0
-            self.history = list(new_items)
-            self.context_usage = None
-            return True, orig_t, comp_t
-        return False, 0, 0
+        if status is not CompactionStatus.SUCCESS:
+            return status, 0, 0
+
+        summary_item = new_items[0]
+        self.history = list(new_items)
+        self.context_usage = None
+        return status, summary_item["original_tokens"], summary_item["compacted_tokens"]
 
     def check_new_workspace_dir(self, path_str: str) -> tuple[str, str, Path | None]:
         """檢查是否能將外部目錄加入工作區。
@@ -1604,6 +1677,7 @@ class Agent:
             web_soft_limit, web_hard_limit = WEB_RESEARCH_SOFT_LIMIT, WEB_RESEARCH_HARD_LIMIT
         web_guard = WebResearchGuard(web_soft_limit, web_hard_limit)
         divergence_guard = DivergenceGuard()
+        last_round_tool_count = 0
 
         max_rounds = max_rounds_override if max_rounds_override is not None else self.max_tool_rounds
         round_idx = 0
@@ -1641,7 +1715,7 @@ class Agent:
                 )
             )
 
-            # 最後一輪強制清空工具，要求模型產出總結，避免子代理達到上限時結果被拋棄
+            # 最後一輪強制清空工具，要求模型產出總結，避免達到輪次上限時靜默缺工具或遺失結果
             if round_idx == max_rounds:
                 tools = []
                 if self._is_subagent:
@@ -1654,6 +1728,40 @@ class Agent:
                             ),
                         }
                     )
+                elif round_idx > 1:
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統通知] 本階段已達工具呼叫輪次上限，系統已停用本輪的工具呼叫以強制收斂。"
+                                "請勿宣稱環境缺少編輯或執行工具；請直接總結目前已完成進度、"
+                                "已掌握的關鍵事實與尚未完成的項目，供使用者決定是否接續執行。"
+                            ),
+                        }
+                    )
+            elif max_rounds >= 4 and round_idx == max_rounds - 1:
+                if self._active_phase == "executor":
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統提醒] 本執行階段僅剩最後 1 次工具呼叫機會。"
+                                "請立即執行最關鍵的檔案修改（或呼叫 `report_to_planner` 回報缺口），"
+                                "切勿再進行額外的唯讀探索。"
+                            ),
+                        }
+                    )
+                elif self._active_phase == "planner":
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統提醒] 本規劃階段僅剩最後 1 次工具呼叫機會。"
+                                "若需修改或執行，請立即呼叫 `handoff_to_executor` 交棒；"
+                                "若為純問答或審查，請直接回覆結論，切勿再展開新的檔案探索。"
+                            ),
+                        }
+                    )
 
             # ── 統一送出前上下文管理流程 ─────────────────────────────────
             prep = await pipeline.prepare(
@@ -1663,6 +1771,7 @@ class Agent:
                 tools,
                 cancel_check=lambda: self.cancel_requested,
                 activity=self.activity,
+                keep_recent_outputs=max(DEFAULT_KEEP_RECENT_OUTPUTS, last_round_tool_count),
             )
             if working_items is not None and prep.input_items is not working_items:
                 working_items[:] = prep.input_items
@@ -2136,8 +2245,23 @@ class Agent:
                     all_errors = False
                 _commit_tool_pair(fc, result)
 
+            last_round_tool_count = len(fc_list)
             div_state = divergence_guard.observe_round(fc_list)
             if div_state == "stop":
+                if divergence_guard.last_trigger_kind == "redundant_read":
+                    paths_str = "、".join(divergence_guard.last_redundant_paths)
+                    log.warning("TOOL 偵測到反覆重複讀取未修改檔案 (%s)，主動中止迴圈", paths_str)
+                    if replan_on_failure:
+                        self._phase_signal = {
+                            "type": "replan",
+                            "issue": f"Executor repeatedly re-read unmodified files without editing: {paths_str}",
+                            "completed_steps": "",
+                            "evidence": "DivergenceGuard redundant-read stop threshold triggered.",
+                        }
+                        return thinking, text
+                    return thinking, self._stopped_reply(
+                        f"偵測到代理反覆重複讀取未修改的檔案（{paths_str}）而無進展，已主動中止以避免無效迴圈。"
+                    )
                 log.warning("TOOL 偵測到連續重複呼叫相同工具與參數，主動中止迴圈")
                 if replan_on_failure:
                     self._phase_signal = {
@@ -2151,15 +2275,19 @@ class Agent:
                     "偵測到代理連續重複執行完全相同的工具呼叫而無進展，已主動中止以避免無效迴圈。"
                 )
             if div_state == "warn":
-                input_items.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "[系統提醒] 你已連續兩輪以完全相同的參數呼叫相同工具。"
-                            "請檢視先前的工具輸出並調整策略或直接回覆，切勿再次重複相同呼叫。"
-                        ),
-                    }
-                )
+                if divergence_guard.last_trigger_kind == "redundant_read":
+                    paths_str = "、".join(divergence_guard.last_redundant_paths)
+                    warn_msg = (
+                        f"[系統提醒] 你已多次重複讀取未修改檔案的重疊區段（{paths_str}）。"
+                        "請直接依已取得的內容執行修改或回覆，切勿微調行號反覆重讀；"
+                        "若缺少關鍵資訊請呼叫 report_to_planner。"
+                    )
+                else:
+                    warn_msg = (
+                        "[系統提醒] 你已連續兩輪以完全相同的參數呼叫相同工具。"
+                        "請檢視先前的工具輸出並調整策略或直接回覆，切勿再次重複相同呼叫。"
+                    )
+                input_items.append({"role": "user", "content": warn_msg})
 
             # 連續兩輪全部都是錯誤 → 若啟用 Auto-Route 則內部回報 Planner，否則強制讓模型直接回報給使用者
             if all_errors:

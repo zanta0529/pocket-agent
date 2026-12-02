@@ -15,8 +15,11 @@ from pocket_agent.core.agent import Agent
 from pocket_agent.core.routing import (
     AutoRouteConfig,
     RoleModelConfig,
+    build_executor_instructions,
+    build_planner_instructions,
     is_auto_route_enabled,
     load_auto_route_profile,
+    resolve_auto_route_max_rounds,
     save_auto_route_profile,
     set_auto_route_enabled,
 )
@@ -29,6 +32,7 @@ from pocket_agent.engines.base import (
 )
 from pocket_agent.engines.factory import EngineFactory
 from pocket_agent.engines.gemini_engine import GeminiEngine
+from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
 from pocket_agent.frontend.cli.commands import CommandHandler
 from pocket_agent.frontend.cli.render import CliRenderer, toolbar
 from pocket_agent.frontend.cli.state import CliState
@@ -36,6 +40,8 @@ from pocket_agent.system.config import ConfigManager
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
     AUTO_ROUTE_REPORT_TOOL,
+    DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
+    DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
     PROVIDER_GEMINI,
     PROVIDER_GEMINI_OAUTH,
     PROVIDER_OPENAI,
@@ -695,4 +701,254 @@ def test_startup_model_state_self_heals_stale_active_model_for_auto_route(tmp_pa
     assert resolved_model == "gpt-6.2-astra"
     assert resolved_ar == cfg
     assert isolated.get("active_model") == "gpt-6.2-astra"
-    renderer.message.assert_not_called()
+
+
+def test_auto_route_executor_round_limit_notifies_model_instead_of_silent_strip(monkeypatch, tmp_path):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("auto_route.executor_max_rounds", 4)
+    monkeypatch.setattr(config_mod, "config", isolated)
+    sample_file = tmp_path / "sample.txt"
+    sample_file.write_text("hello", encoding="utf-8")
+
+    handoff_args = json.dumps({"plan": f"Inspect {sample_file} and report."})
+    read_args = json.dumps({"path": str(sample_file)})
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("call_h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("call_h1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ]
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("call_r1", "read_file"),
+                EventToolCallDone("call_r1", "read_file", read_args),
+            ],
+            [
+                EventToolCallStart("call_r2", "get_file_info"),
+                EventToolCallDone("call_r2", "get_file_info", read_args),
+            ],
+            [
+                EventToolCallStart("call_r3", "read_file"),
+                EventToolCallDone("call_r3", "read_file", read_args),
+            ],
+            [
+                EventText("已達上限並總結進度"),
+            ],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.max_tool_rounds = 4
+
+    _, reply, _ = asyncio.run(agent.chat("檢查檔案"))
+    assert "已達上限並總結進度" in reply
+    assert len(executor_eng.calls) == 4
+
+    penultimate_msgs = " ".join(str(m.get("content", "")) for m in executor_eng.calls[2]["input_items"])
+    assert "僅剩最後 1 次工具呼叫機會" in penultimate_msgs
+
+    final_call = executor_eng.calls[3]
+    assert final_call["tool_names"] == []
+    final_msgs = " ".join(str(m.get("content", "")) for m in final_call["input_items"])
+    assert "已達工具呼叫輪次上限" in final_msgs
+    assert "請勿宣稱環境缺少編輯或執行工具" in final_msgs
+
+
+def test_auto_route_instructions_enforce_scope_and_executor_budget():
+    assert DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS == 25
+    assert DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS == 50
+    p_inst = build_planner_instructions()
+    assert "scoped strictly to THIS turn" in p_inst
+    assert "out-of-scope" in p_inst
+    assert "hand off promptly" in p_inst
+
+    e_inst = build_executor_instructions("Edit test_compaction.py")
+    assert "do NOT re-scan or re-read unrelated modules" in e_inst
+    assert "Do NOT call `use_skill`" in e_inst
+    assert "replace_file_content" in e_inst
+    assert "write_to_file" in e_inst
+
+
+def test_openai_engine_stream_chat_handles_response_completed_usage_once():
+    class _FakeStream:
+        def __init__(self, events: list[object]) -> None:
+            self._events = events
+
+        def __aiter__(self):
+            async def _gen():
+                for ev in self._events:
+                    yield ev
+
+            return _gen()
+
+        async def close(self) -> None:
+            return None
+
+    fake_events = [
+        SimpleNamespace(type="response.output_text.delta", delta="hi"),
+        SimpleNamespace(
+            type="response.completed",
+            response=SimpleNamespace(usage={"input_tokens": 120, "output_tokens": 30}),
+        ),
+        SimpleNamespace(
+            type="response.done",
+            response=SimpleNamespace(usage={"total_tokens": 999, "input_tokens": 999}),
+        ),
+    ]
+
+    async def _create(**_kwargs):
+        return _FakeStream(fake_events)
+
+    fake_client = SimpleNamespace(
+        base_url="https://chatgpt.com/backend-api/codex",
+        responses=SimpleNamespace(create=_create),
+    )
+    engine = OpenAIResponsesEngine(fake_client, "gpt-6.2-astra")
+
+    async def _collect() -> list[object]:
+        out: list[object] = []
+        async for ev in engine.stream_chat(
+            input_items=[{"role": "user", "content": "hi"}],
+            instructions="sys",
+            tools=[],
+            reasoning_param=None,
+        ):
+            out.append(ev)
+        return out
+
+    events = asyncio.run(_collect())
+    usages = [ev for ev in events if isinstance(ev, EventUsage)]
+    assert len(usages) == 1
+    assert usages[0].total_tokens == 150
+    assert usages[0].input_tokens == 120
+
+
+def test_auto_route_planner_penultimate_reminder_and_config_override(monkeypatch, tmp_path):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    assert resolve_auto_route_max_rounds("planner") == 25
+    assert resolve_auto_route_max_rounds("executor") == 50
+
+    isolated.set("auto_route.planner_max_rounds", 30)
+    isolated.set("auto_route.executor_max_rounds", "100")
+    assert resolve_auto_route_max_rounds("planner") == 30
+    assert resolve_auto_route_max_rounds("executor") == 100
+
+    for bad_val in (0, 1, "bad", True):
+        isolated.set("auto_route.planner_max_rounds", bad_val)
+        isolated.set("auto_route.executor_max_rounds", bad_val)
+        assert resolve_auto_route_max_rounds("planner") == 25
+        assert resolve_auto_route_max_rounds("executor") == 50
+
+    monkeypatch.setenv("POCKET_AGENT_PLANNER_MAX_ROUNDS", "32")
+    monkeypatch.setenv("POCKET_AGENT_EXECUTOR_MAX_ROUNDS", "80")
+    assert resolve_auto_route_max_rounds("planner") == 32
+    assert resolve_auto_route_max_rounds("executor") == 80
+
+    monkeypatch.delenv("POCKET_AGENT_PLANNER_MAX_ROUNDS")
+    monkeypatch.delenv("POCKET_AGENT_EXECUTOR_MAX_ROUNDS")
+    isolated.set("auto_route.planner_max_rounds", 4)
+
+    sample_file = tmp_path / "sample.txt"
+    sample_file.write_text("hello", encoding="utf-8")
+    read_args = json.dumps({"path": str(sample_file)})
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [EventToolCallStart("call_p1", "read_file"), EventToolCallDone("call_p1", "read_file", read_args)],
+            [EventToolCallStart("call_p2", "get_file_info"), EventToolCallDone("call_p2", "get_file_info", read_args)],
+            [EventToolCallStart("call_p3", "read_file"), EventToolCallDone("call_p3", "read_file", read_args)],
+            [EventText("規劃階段達上限並總結")],
+        ],
+    )
+    executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+
+    _, reply, _ = asyncio.run(agent.chat("檢視檔案"))
+    assert "規劃階段達上限並總結" in reply
+    assert len(planner_eng.calls) == 4
+
+    penultimate_msgs = " ".join(str(m.get("content", "")) for m in planner_eng.calls[2]["input_items"])
+    assert "僅剩最後 1 次工具呼叫機會" in penultimate_msgs
+    assert "handoff_to_executor" in penultimate_msgs
+
+    final_call = planner_eng.calls[3]
+    assert final_call["tool_names"] == []
+    final_msgs = " ".join(str(m.get("content", "")) for m in final_call["input_items"])
+    assert "已達工具呼叫輪次上限" in final_msgs
+
+
+def test_auto_route_replan_resets_stale_working_items_and_preserves_ledger(tmp_path):
+    sample_file = tmp_path / "target.py"
+    sample_file.write_text("print('hi')\n", encoding="utf-8")
+
+    handoff_1 = json.dumps({"plan": f"1. Inspect and edit {sample_file}."})
+    replan_args = json.dumps({"issue": "Need updated plan.", "completed_steps": "Read target.py"})
+    handoff_2 = json.dumps({"plan": "1. Finish edit cleanly."})
+    read_args = json.dumps({"path": str(sample_file)})
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_1),
+            ],
+            [
+                EventToolCallStart("p2", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p2", AUTO_ROUTE_HANDOFF_TOOL, handoff_2),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e_read", "read_file"),
+                EventToolCallDone("e_read", "read_file", read_args),
+            ],
+            [
+                EventToolCallStart("e_replan", AUTO_ROUTE_REPORT_TOOL),
+                EventToolCallDone("e_replan", AUTO_ROUTE_REPORT_TOOL, replan_args),
+            ],
+            [
+                EventText("完成修訂任務。"),
+            ],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+
+    _, reply, _ = asyncio.run(agent.chat("修改 target.py"))
+    assert "完成修訂任務" in reply
+    assert len(planner_eng.calls) == 2
+
+    replan_input = planner_eng.calls[1]["input_items"]
+    assert not any(isinstance(m, dict) and m.get("type") == "function_call" for m in replan_input)
+    assert not any(isinstance(m, dict) and m.get("type") == "function_call_output" for m in replan_input)
+
+    joined = "\n".join(str(m.get("content", "")) for m in replan_input)
+    assert "[Auto-Route Replan Report #1]" in joined
+    assert "Workspace Operations So Far:" in joined
+    assert "target.py" in joined

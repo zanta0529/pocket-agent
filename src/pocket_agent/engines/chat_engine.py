@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 
 from pocket_agent.engines.base import (
     BaseEngine,
+    EventIncomplete,
     EventText,
     EventThinking,
     EventToolCallDelta,
@@ -294,6 +295,7 @@ class StandardChatCompletionsEngine(BaseEngine):
 
         tool_calls_buffer = {}
         think_parser = ThinkTagStreamParser()
+        output_truncated = False
 
         try:
             async for chunk in stream:
@@ -319,6 +321,9 @@ class StandardChatCompletionsEngine(BaseEngine):
                         if tc.function and tc.function.arguments:
                             tool_calls_buffer[idx]["args"] += tc.function.arguments
                             yield EventToolCallDelta(tool_calls_buffer[idx]["id"], tc.function.arguments)
+
+                if finish_reason == "length":
+                    output_truncated = True
 
                 if finish_reason:
                     if finish_reason == "tool_calls":
@@ -350,6 +355,8 @@ class StandardChatCompletionsEngine(BaseEngine):
 
             for evt in think_parser.flush():
                 yield evt
+            if output_truncated:
+                yield EventIncomplete(reason="length")
 
         finally:
             if stream:

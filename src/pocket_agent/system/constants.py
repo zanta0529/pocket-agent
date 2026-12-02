@@ -227,8 +227,8 @@ VALID_REASONING_EFFORTS = ("auto", "high", "medium", "low", "none")  # 支援的
 DEFAULT_REASONING_EFFORT = "auto"  # 預設交由模型／供應商自行決定，兼顧首字延遲與品質
 AUTO_ROUTE_MODEL_SENTINEL = "auto-route"  # /model <provider> auto-route 快捷識別字
 DEFAULT_AUTO_ROUTE_MAX_REPLANS = 3  # Auto-Route 單輪內部 Re-plan 次數上限（防乒乓迴圈）
-DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS = 10  # Auto-Route Planner 單階段唯讀探索輪次上限
-DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS = DEFAULT_MAX_TOOL_ROUNDS  # Executor 單階段輪次上限
+DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS = 25  # Auto-Route Planner 單階段唯讀探索輪次上限
+DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS = 50  # Auto-Route Executor 單階段輪次上限（含讀檔與多檔編輯）
 AUTO_ROUTE_HANDOFF_TOOL = "handoff_to_executor"  # Planner 交棒給 Executor 之內部控制工具名稱
 AUTO_ROUTE_REPORT_TOOL = "report_to_planner"  # Executor 內部回報 Planner 重規劃之工具名稱
 DEFAULT_MAX_STREAM_RETRIES = 3  # 串流連線異常時允許之最大重試次數
@@ -314,6 +314,8 @@ OAUTH_AUTH_URLS: dict[str, str] = {
 # ==============================================================================
 DIVERGENCE_WARN_REPEAT_COUNT = 2  # 連續相同工具與參數呼叫達此次數時注入收斂提醒
 DIVERGENCE_STOP_REPEAT_COUNT = 3  # 連續相同工具與參數呼叫達此次數時主動中止迴圈
+DIVERGENCE_REDUNDANT_READ_WARN_COUNT = 3  # 未修改同一檔案重疊區段重複讀取達此次數時注入警告
+DIVERGENCE_REDUNDANT_READ_STOP_COUNT = 5  # 未修改同一檔案重疊區段重複讀取達此次數時強制中止或重規劃
 COMPACTION_LEDGER_MAX_CHARS = 2400  # 壓縮時結構化操作紀錄之最大字元上限
 
 SENSITIVE_ENV_EXACT_KEYS: tuple[str, ...] = (
