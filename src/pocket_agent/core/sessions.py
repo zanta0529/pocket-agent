@@ -10,6 +10,7 @@ import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 
+from pocket_agent.core.instructions import extract_goal_display_text
 from pocket_agent.system import paths
 from pocket_agent.system.constants import (
     SESSION_HMAC_KEYRING_NAME,
@@ -239,7 +240,7 @@ def _path(session_id: str) -> Path:
 
 
 def make_title(history: list[dict]) -> str:
-    """用第一則使用者訊息當標題。"""
+    """用第一則使用者訊息當標題（/goal 訊息自動還原實際目標內容）。"""
     for msg in history:
         if msg.get("role") != "user":
             continue
@@ -249,7 +250,9 @@ def make_title(history: list[dict]) -> str:
                 (p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") in ("input_text", "text")),
                 "",
             )
-        text = str(content).strip().replace("\n", " ")
+        raw_text = str(content)
+        goal_display = extract_goal_display_text(raw_text)
+        text = (goal_display if goal_display is not None else raw_text).strip().replace("\n", " ")
         if text:
             return text[:40]
     return "（無標題）"

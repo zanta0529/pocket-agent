@@ -546,3 +546,73 @@ def test_deleted_attachment_and_invalid_number_are_retained(tmp_path):
     assert len(state.pending_files) == 1
     state.remove(1)
     assert not state.pending_files
+
+
+def test_goal_command_empty_args_preserves_attachments():
+    """未提供目標描述或僅空白時，/goal 應報錯並保留待送附件。"""
+    from pocket_agent.frontend.cli.commands.misc import GoalCommand
+
+    state = CliState("openai", "model", ["pending"])
+    handler = _make_handler(state=state)
+
+    with pytest.raises(ValueError, match="用法：/goal"):
+        asyncio.run(handler.dispatch("/goal"))
+    assert state.pending_files == ["pending"]
+
+    with pytest.raises(ValueError, match="用法：/goal"):
+        asyncio.run(GoalCommand().execute(handler.context, "   "))
+    assert state.pending_files == ["pending"]
+
+
+def test_goal_command_builds_structured_prompt_and_display_text():
+    """/goal 應組裝結構化作業紀律提示詞、保留乾淨 display_text 並相容 @路徑引用。"""
+    from pocket_agent.core.instructions import extract_goal_display_text
+    from pocket_agent.frontend.cli.input import references
+    from pocket_agent.system.constants import GOAL_PROMPT_PREFIX, GOAL_TARGET_HEADER
+
+    handler = _make_handler()
+    res = asyncio.run(handler.dispatch("/goal   盤點所有斜線指令並產出報告  "))
+    assert res.action == "chat"
+    assert res.display_text == "/goal 盤點所有斜線指令並產出報告"
+    assert res.prompt.startswith(GOAL_PROMPT_PREFIX)
+    assert res.prompt.endswith(f"{GOAL_TARGET_HEADER}盤點所有斜線指令並產出報告")
+    for keyword in ("先拆解步驟", "沙盒暫存筆記", "嚴守安全與規範", "已完成項目"):
+        assert keyword in res.prompt
+    assert extract_goal_display_text(res.prompt) == "/goal 盤點所有斜線指令並產出報告"
+
+    ref_res = asyncio.run(handler.dispatch("/goal @docs/guide.md 比對規格"))
+    assert references(ref_res.prompt) == ["docs/guide.md"]
+
+
+def test_make_title_extracts_goal_prompt_variants():
+    """make_title 應從新版、舊版與多模態 /goal 提示詞提取實際目標，並於異常格式安全退回。"""
+    from pocket_agent.core.instructions import build_goal_prompt
+    from pocket_agent.core.sessions import make_title
+    from pocket_agent.system.constants import GOAL_PROMPT_PREFIX
+
+    new_prompt = build_goal_prompt("盤點所有斜線指令並整理缺口")
+    new_title = make_title([{"role": "user", "content": new_prompt}])
+    assert new_title == "/goal 盤點所有斜線指令並整理缺口"
+    assert not new_title.startswith("[System]")
+
+    legacy_prompt = (
+        f"{GOAL_PROMPT_PREFIX}這是一個長期且可能包含多個步驟的目標。\n"
+        "請你獨立作業，持續使用工具直到達成目標為止。\n\n"
+        "終極目標：\n舊版目標內容"
+    )
+    assert make_title([{"role": "user", "content": legacy_prompt}]) == "/goal 舊版目標內容"
+
+    multimodal_history = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": build_goal_prompt("含附件目標")},
+                {"type": "input_text", "text": "[a.txt]\nbody"},
+            ],
+        }
+    ]
+    assert make_title(multimodal_history) == "/goal 含附件目標"
+
+    assert make_title([{"role": "user", "content": "一般提問"}]) == "一般提問"
+    malformed = f"{GOAL_PROMPT_PREFIX}缺少目標標記"
+    assert make_title([{"role": "user", "content": malformed}]) == malformed[:40]

@@ -5,7 +5,11 @@ import re
 from pathlib import Path
 
 from pocket_agent.core.cancellation import run_sync
-from pocket_agent.system.constants import DEFAULT_MAX_LINKED_DOCS_CHARS
+from pocket_agent.system.constants import (
+    DEFAULT_MAX_LINKED_DOCS_CHARS,
+    GOAL_PROMPT_PREFIX,
+    GOAL_TARGET_HEADER,
+)
 
 log = logging.getLogger("pocket-agent")
 
@@ -125,3 +129,34 @@ async def load_system_instructions(
 ) -> tuple[str, list[tuple[str, Path]]]:
     """非同步載入全域與工作區規範並展開關聯 Markdown 文件。"""
     return await run_sync(_load_instructions_sync, system_prompt, workspace_root, user_root)
+
+
+def build_goal_prompt(goal_text: str) -> str:
+    """組裝結構化 /goal 提示詞（保留固定前綴與標記供標題與歷史回放還原）。"""
+    return (
+        f"{GOAL_PROMPT_PREFIX}這是一個長期且可能包含多個步驟的目標。\n"
+        "請遵循以下作業紀律獨立推進，直到達成目標：\n"
+        "1. 先拆解步驟：動手前先梳理簡短的階段性檢查清單，再依序執行。\n"
+        "2. 自主推進與排錯：持續使用工具推進進度；遇錯先分析根因並嘗試修正，勿盲目重複相同呼叫。\n"
+        "3. 長任務防遺忘：若步驟繁多或檢索量龐大，請將關鍵發現與進度寫入沙盒暫存筆記，"
+        "避免上下文壓縮後目標漂移。\n"
+        "4. 嚴守安全與規範：仍須遵守所有工作區邊界、工具授權確認與既有專案規範"
+        "（例如不自行執行測試指令），遇須人類決策或不可繞過阻礙時才暫停回報。\n"
+        "5. 結構化收尾：達成目標或達工具輪次上限時，請固定彙整「已完成項目」、"
+        "「未完成項目／阻礙」與「建議後續或手動驗證步驟」。\n\n"
+        f"{GOAL_TARGET_HEADER}{goal_text}"
+    )
+
+
+def extract_goal_display_text(text: str) -> str | None:
+    """若訊息為 /goal 展開後的包裝提示詞，還原為 `/goal <目標>`；否則回傳 None。"""
+    stripped = text.strip()
+    if not stripped.startswith(GOAL_PROMPT_PREFIX):
+        return None
+    marker_idx = stripped.find(GOAL_TARGET_HEADER)
+    if marker_idx == -1:
+        return None
+    goal_body = stripped[marker_idx + len(GOAL_TARGET_HEADER) :].strip()
+    if not goal_body:
+        return None
+    return f"/goal {goal_body}"
