@@ -171,7 +171,10 @@ def _step_model(provider: str) -> None:
         else:
             model = provider_models[int(choice) - 1][0]
 
+    from pocket_agent.core.routing import set_auto_route_enabled
+
     config.set("active_model", model)
+    set_auto_route_enabled(False)
     console.print(f"[green]{t('wizard.model_configured', model=model)}[/green]\n")
 
 

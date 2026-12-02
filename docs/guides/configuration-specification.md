@@ -26,7 +26,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openrouter`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `openai-compatible`） |
 | `active_model`    | `string` | `"gpt-6-astra"` | `OPENAI_MODEL`          | 目前啟用的模型名稱                                                                                                       |
 | `locale`          | `string` | `"zh_TW"`       | `POCKET_AGENT_LANG`     | 介面顯示語系（對應 `src/pocket_agent/locales/*.json`，如 `zh_TW`、`en_US`）；可透過 `setup` 或 `/config` 選單切換。     |
-| `auto_route`      | `object` | `{"enabled": false, "max_replans": 3, "profiles": {}}` | — | Auto-Route 雙模型自動路由設定（各供應商獨立儲存 `planner`／`executor` 的 `model` 與 `reasoning_effort`）。 |
+| `auto_route`      | `object` | `{"enabled": false, "max_replans": 3, "profiles": {}}` | — | Auto-Route 雙模型自動路由設定（各供應商獨立儲存 `planner`／`executor` 的 `model` 與 `reasoning_effort`；透過 `/model` 切換時會同步持久化 `active_provider` 與 `active_model`）。 |
 
 ---
 

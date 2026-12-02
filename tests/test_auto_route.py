@@ -486,3 +486,116 @@ def test_renderer_phase_change_and_toolbar():
 
     tb_text = fragment_list_to_text(toolbar(state, 120))
     assert "Auto-Route (P:gemini-4-neon/H → E:gemini-4-hydrogen/M)" in tb_text
+
+
+def test_switch_model_and_auto_route_persist_paired_active_provider_and_model(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("active_provider", "openrouter")
+    isolated.set("active_model", "openrouter/free")
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    old_client = SimpleNamespace(close=AsyncMock())
+    agent = Agent(
+        client=old_client,
+        mcp=_make_dummy_mcp(),
+        model="openrouter/free",
+        provider="openrouter",
+    )
+    state = CliState("openrouter", "openrouter/free")
+    renderer = Mock()
+
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig(model="gpt-6.2-astra", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gpt-6.2-sol", reasoning_effort="medium"),
+    )
+
+    from pocket_agent.frontend.cli.commands.system import switch_auto_route, switch_model
+
+    with patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())):
+        asyncio.run(switch_auto_route(agent, state, cfg, renderer))
+
+    assert isolated.get("active_provider") == PROVIDER_OPENAI
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+    assert isolated.get("auto_route.enabled") is True
+
+    # 切回單模型時，active_provider 與 active_model 一併更新，且保留 openai 的 Auto-Route Profile
+    with patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())):
+        asyncio.run(switch_model(agent, state, "openrouter", "openrouter/free", renderer))
+
+    assert isolated.get("active_provider") == "openrouter"
+    assert isolated.get("active_model") == "openrouter/free"
+    assert isolated.get("auto_route.enabled") is False
+    assert load_auto_route_profile(PROVIDER_OPENAI) is not None
+
+
+def test_wizard_step_model_resets_auto_route_enabled(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system import wizard
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig(model="gpt-6.2-astra", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gpt-6.2-sol", reasoning_effort="medium"),
+    )
+    save_auto_route_profile(cfg)
+    set_auto_route_enabled(True)
+
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["openrouter/free"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", return_value="1"),
+    ):
+        wizard._step_model("openrouter")
+
+    assert isolated.get("active_model") == "openrouter/free"
+    assert isolated.get("auto_route.enabled") is False
+    assert load_auto_route_profile(PROVIDER_OPENAI) is not None
+
+
+def test_startup_model_state_self_heals_stale_active_model_for_auto_route(tmp_path, monkeypatch):
+    from pocket_agent.frontend.cli.main import _resolve_startup_model_state
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("active_provider", PROVIDER_OPENAI)
+    isolated.set("active_model", "openrouter/free")
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig(model="gpt-6.2-astra", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gpt-6.2-sol", reasoning_effort="medium"),
+    )
+    save_auto_route_profile(cfg)
+    set_auto_route_enabled(True)
+
+    renderer = Mock()
+    resolved_model, resolved_ar = _resolve_startup_model_state(
+        PROVIDER_OPENAI,
+        "openrouter/free",
+        ["gpt-6.2-astra", "gpt-6.2-sol"],
+        renderer,
+    )
+
+    assert resolved_model == "gpt-6.2-astra"
+    assert resolved_ar == cfg
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+    renderer.message.assert_not_called()
+

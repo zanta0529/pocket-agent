@@ -18,6 +18,7 @@ async def switch_model(
 ) -> None:
     from pocket_agent.core.routing import set_auto_route_enabled
     from pocket_agent.system.auth import get_provider_client
+    from pocket_agent.system.config import config
     from pocket_agent.system.providers import SUPPORTED_PROVIDERS
 
     if provider not in SUPPORTED_PROVIDERS or not model or any(c.isspace() for c in model):
@@ -34,11 +35,11 @@ async def switch_model(
             agent.auto_route = None
         state.auto_route_enabled = False
         state.active_phase = None
-        set_auto_route_enabled(False)
     state.provider, state.model = provider, model
+    config.set("active_provider", provider)
+    config.set("active_model", model)
+    set_auto_route_enabled(False)
     renderer.message(t("system_cmd.model_switched", provider=provider, model=model), "green")
-
-    from pocket_agent.system.config import config
 
     if not config.get("system.context_window"):
         try:
@@ -93,6 +94,7 @@ async def switch_auto_route(
     save_auto_route_profile(cfg)
     set_auto_route_enabled(True)
     config.set("active_provider", cfg.provider)
+    config.set("active_model", cfg.planner.model)
 
     renderer.message(
         t(

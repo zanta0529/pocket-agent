@@ -19,7 +19,7 @@
     "learn": "Extract reusable skills from recent conversation",
     "logout": "Log out",
     "mcp": "List MCP tools (/mcp sqlite <path> switches SQLite database)",
-    "model": "Switch provider and model for this session",
+    "model": "Switch and save default provider and model (including Auto-Route)",
     "new": "Start a fresh conversation (auto-saves current session)",
     "parallel": "Launch multiple subagents in parallel (/parallel <name>:<task> | ...)",
     "prune": "Clean expired or excess session history (/prune [<days> | --keep <n>])",
@@ -171,7 +171,7 @@
   "system_cmd": {
     "model_usage": "Usage: /model <{providers}> <model_name>",
     "model_usage_opt": "Usage: /model [<{providers}>] <model_name>",
-    "model_switched": "Switched for this session: {provider} / {model}",
+    "model_switched": "Switched and saved: {provider} / {model}",
     "model_close_warn": "Switched, but failed to close old connection; current model is unaffected.",
     "model_choose_provider": "Provider",
     "model_unsupported_provider": "Only supports {providers}",
