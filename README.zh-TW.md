@@ -30,10 +30,11 @@
   - [核心斜線指令 (Slash Commands)](#核心斜線指令-slash-commands)
 - [✨ 核心架構與特色 (Architecture & Features)](#-核心架構與特色-architecture--features)
   - [1. 雙軌大模型轉接架構](#1-雙軌大模型轉接架構-llm-engine-adapter-architecture)
-  - [2. 本地文件產生與匯出](#2-本地文件產生與匯出-native-document-generation)
-  - [3. 多重代理與擴充性](#3-多重代理與擴充性-extensibility--multi-agent)
-  - [4. 企業級安全治理與工作區零污染](#4-企業級安全治理與工作區零污染-enterprise-governance)
-  - [5. 深入架構與實作文件](#5-深入架構與實作文件-deep-dive-documentation)
+  - [2. Auto-Route 雙模型自動路由](#2-auto-route-雙模型自動路由-planner--executor)
+  - [3. 本地文件產生與匯出](#3-本地文件產生與匯出-native-document-generation)
+  - [4. 多重代理與擴充性](#4-多重代理與擴充性-extensibility--multi-agent)
+  - [5. 企業級安全治理與工作區零污染](#5-企業級安全治理與工作區零污染-enterprise-governance)
+  - [6. 深入架構與實作文件](#6-深入架構與實作文件-deep-dive-documentation)
 - [⚙️ 進階設定與客製化 (Configuration & Customization)](#️-進階設定與客製化-configuration--customization)
   - [全域系統設定 (`config.json`)](#全域系統設定-configjson)
   - [分層配置與工作區規範 (`AGENTS.md`)](#分層配置與工作區規範-agentsmd)
@@ -272,14 +273,24 @@ flowchart TB
 
 - **OpenAI 核心 / OpenRouter 相容**：原生支援 ChatGPT Plus/Pro 最新協定，並相容於 OpenRouter，完美整合 Function Calling 與深度反思推理 (Reasoning)。
 - **Ollama Chat Completions**：採用 Adapter Pattern 相容標準 API，內建 `<think>` 標籤狀態機剖析器。即使切換至本地開源推理模型 (如 DeepSeek-R1)，思考過程亦能無縫串流，並精準統計 Token 用量。
-- **動態切換與 Auto-Route**：執行期間隨時透過 `/model` 秒級切換並持久化供應商、單模型或同供應商 **Auto-Route（Planner／Executor 雙模型自動路由）**。
+- **動態供應商與模型切換**：執行期間隨時透過 `/model` 秒級切換並持久化服務供應商、單模型或 Auto-Route 雙模型設定。
 
-### 2. 本地文件產生與匯出 (Native Document Generation)
+### 2. Auto-Route 雙模型自動路由 (Planner / Executor)
+
+- **唯讀規劃者與全工具執行者**：於同一供應商下搭配高推理能力模型（`Planner`，僅開放唯讀探索工具）與高速低成本執行模型（`Executor`），兩者可各自獨立設定推理強度（`auto` / `high` / `medium` / `low` / `none`）。
+- **自動交接與異常重規劃**：單純問答由 `Planner` 直接回覆；涉及多步驟或修改任務時，自動將結構化計畫交接給 `Executor` 執行（`handoff_to_executor`）。若執行階段遇阻或前提不符，`Executor` 會透過 `report_to_planner` 回報重規劃（受 `max_replans` 上限保護）。
+- **精靈整合與即時調控**：可於 `pocket setup` 或對話中 `/model` 按供應商持久化設定 Auto-Route，透過 `/reasoning [planner|executor]` 即時調整雙角色推理強度，並於底部狀態列即時檢視當前配對（`⚡ provider · planner (H) → executor (M)`）。
+
+| 啟用各供應商 Auto-Route（`pocket setup`／`/model`） | 設定 Planner／Executor 模型與推理強度 |
+| :---: | :---: |
+| ![設定精靈啟用 Auto-Route 選單畫面](docs/assets/01-setup-auto_route-1.png) | ![設定精靈 Planner／Executor 模型與推理強度設定畫面](docs/assets/01-setup-auto_route-2.png) |
+
+### 3. 本地文件產生與匯出 (Native Document Generation)
 
 - **自動化文件排版**：無需依賴外網服務，內建 `create_docx`、`create_pdf` 與 `create_pptx` 原生工具。
 - **無縫格式轉換**：透過自然語言指令，AI 即可自動整理專案脈絡，產出格式齊整的 Word 企劃書、PDF 說明文件或 PowerPoint 簡報。
 
-### 3. 多重代理與擴充性 (Extensibility & Multi-Agent)
+### 4. 多重代理與擴充性 (Extensibility & Multi-Agent)
 
 [![支援 MCP](https://img.shields.io/badge/MCP-supported-blue)](docs/architecture/mcp-architecture.md)
 
@@ -298,7 +309,7 @@ flowchart TB
   - [Plan-Build-Verify — Safe AI Coding with Approval & TDD](https://agensi.io/skills/plan-build-verify)（三階段審核開發與 TDD 驗證管線）
   - [Reveal.js Presentation — From Notes to HTML Slides](https://agensi.io/skills/reveal-js-presentation-from-notes-to-html-slides)（筆記轉 HTML 簡報、Mermaid 圖表與 PDF 匯出）
 
-### 4. 企業級安全治理與工作區零污染 (Enterprise Governance)
+### 5. 企業級安全治理與工作區零污染 (Enterprise Governance)
 
 - **CLI 指令執行確認**：當 AI 嘗試呼叫 Shell 執行指令時，強制彈出確認視窗 `[y: 單次 | a: 本次對話 | A: 加入白名單 | c: 自訂指示 | N: 拒絕]`，嚴防非預期動作。
 - **MCP Default-Deny 授權**：外部 MCP 工具預設強制要求使用者確認，僅有列於 `safe_read_tools` 清單的唯讀操作方可免確認放行。
@@ -307,7 +318,7 @@ flowchart TB
 - **Context Budget 上下文預算管線**：基於動態預算公式控管視窗水位，提供「工具巨量輸出落盤虛擬化 (Spillover)」、「歷史對話壓縮 (History Compactor)」與「工具輸出置換」多層防護，根除 Context Overflow。
 - **工作區零污染 (Zero Project Pollution)**：所有執行期產生的工具溢出檔案、截圖與筆記暫存，一律自動隔離於全域 `~/.pocket-agent/scratch/<session_id>/` 沙盒中（系統日誌集中於 `~/.pocket-agent/logs/`），專案目錄絕不產生未受追蹤的暫存檔案，確保 Git 狀態絕對乾淨。
 
-### 5. 深入架構與實作文件 (Deep Dive Documentation)
+### 6. 深入架構與實作文件 (Deep Dive Documentation)
 
 如需深入探討 Pocket Agent 的架構設計，請參考隨附的技術規格文件：
 

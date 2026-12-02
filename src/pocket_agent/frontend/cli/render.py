@@ -7,6 +7,7 @@ from time import monotonic, time
 from typing import Any
 
 from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.utils import get_cwidth
 from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
@@ -225,6 +226,26 @@ def _short_effort(effort: str | None) -> str:
     return _EFFORT_SHORT_LABELS.get(str(effort or "auto").strip().lower(), "A")
 
 
+def _format_compact_tokens(count: int) -> str:
+    """將 Token 數格式化為精簡人類可讀字串（例如 12800 -> 12.8k、128000 -> 128k）。"""
+    if count >= 1_000_000:
+        val = f"{count / 1_000_000:.1f}".removesuffix(".0")
+        return f"{val}M"
+    if count >= 10_000:
+        return f"{count // 1_000}k"
+    if count >= 1_000:
+        val = f"{count / 1_000:.1f}".removesuffix(".0")
+        return f"{val}k"
+    return str(count)
+
+
+def _toolbar_display_width(text: str) -> int:
+    """估算工具列在 Windows CJK 終端機的實際顯示寬度（含 East Asian Ambiguous 字元）。"""
+    base = max(cell_len(text), get_cwidth(text))
+    ambiguous_extra = sum(text.count(ch) for ch in ("→", "⏵"))
+    return base + ambiguous_extra
+
+
 def toolbar(state: CliState, width: int) -> FormattedText:
     from pocket_agent.system.i18n import t
 
@@ -232,16 +253,23 @@ def toolbar(state: CliState, width: int) -> FormattedText:
     if width <= 0:
         return FormattedText([("", "")])
 
-    count = t("cli.toolbar_pending", count=len(state.pending_files) if state.pending_files else 0)
+    if getattr(state, "auto_route_enabled", False):
+        p_m = getattr(state, "planner_model", "") or state.model
+        e_m = getattr(state, "executor_model", "") or state.model
+        p_e = _short_effort(getattr(state, "planner_effort", "auto"))
+        e_e = _short_effort(getattr(state, "executor_effort", "auto"))
+        model_part = plain(f"⚡ {state.provider} · {p_m} ({p_e}) → {e_m} ({e_e})")
+    else:
+        reasoning_val = str(getattr(state, "reasoning_effort", "auto") or "auto").strip().capitalize()
+        model_part = plain(f"{state.provider} · {state.model} ({reasoning_val})")
 
+    status_parts: list[str] = []
     if state.session_tokens > 0:
         max_tokens = max(1, getattr(state, "context_window", DEFAULT_CONTEXT_WINDOW) or DEFAULT_CONTEXT_WINDOW)
-        ratio = min(1.0, state.session_tokens / max_tokens)
-        filled = int(ratio * 10)
-        bar = "█" * filled + "░" * (10 - filled)
-        tokens_str = f" · {state.session_tokens} tokens [{bar}]"
-    else:
-        tokens_str = ""
+        pct = min(100, int(round(state.session_tokens * 100 / max_tokens)))
+        status_parts.append(
+            f" · {_format_compact_tokens(state.session_tokens)}/{_format_compact_tokens(max_tokens)} ({pct}%)"
+        )
 
     if (
         getattr(state, "quota_supported", False)
@@ -249,37 +277,38 @@ def toolbar(state: CliState, width: int) -> FormattedText:
         and getattr(state, "quota_remaining", None) is not None
     ):
         used = state.quota_limit - state.quota_remaining
-        tokens_str += t("cli.toolbar_quota", used=used, limit=state.quota_limit)
+        status_parts.append(t("cli.toolbar_quota", used=used, limit=state.quota_limit))
 
-    accept_status = "ON" if getattr(state, "accept_edits", False) else "OFF"
-    if getattr(state, "auto_route_enabled", False):
-        tokens_str += t("cli.toolbar_accept_only", accept=accept_status)
-    else:
-        reasoning_val = str(getattr(state, "reasoning_effort", "auto") or "auto").strip().capitalize()
-        tokens_str += t("cli.toolbar_reasoning", reasoning=reasoning_val, accept=accept_status)
+    pending_count = len(state.pending_files) if state.pending_files else 0
+    if pending_count > 0:
+        status_parts.append(f" · {t('cli.toolbar_pending', count=pending_count)}")
+
+    status_parts.append(
+        t("cli.toolbar_accept_on") if getattr(state, "accept_edits", False) else t("cli.toolbar_accept_off")
+    )
 
     if getattr(state, "staged_update_version", None):
-        tokens_str += t("cli.toolbar_update_ready", version=state.staged_update_version)
+        status_parts.append(t("cli.toolbar_update_ready", version=state.staged_update_version))
 
-    if getattr(state, "auto_route_enabled", False):
-        p_m = getattr(state, "planner_model", "") or state.model
-        e_m = getattr(state, "executor_model", "") or state.model
-        p_e = _short_effort(getattr(state, "planner_effort", "auto"))
-        e_e = _short_effort(getattr(state, "executor_effort", "auto"))
-        model = f"[ {state.provider} ] Auto-Route (P:{p_m}/{p_e} → E:{e_m}/{e_e})"
+    status_suffix = plain("".join(status_parts))
+    model_budget = max(0, width - cell_len(status_suffix))
+    if model_budget > 0:
+        left = f"{clip(model_part, model_budget)}{status_suffix}"
     else:
-        model = f"[ {state.provider} ] {state.model}"
-    budget = max(0, width - cell_len(count) - cell_len(tokens_str) - 3)
-    line = f"{clip(model, budget)} · {count}{tokens_str}" if budget else f"{count}{tokens_str}"
+        left = clip(status_suffix.lstrip(" ·"), width)
 
-    for extra in [
-        t("cli.toolbar_hint_cmd"),
-        t("cli.toolbar_hint_accept"),
-        t("cli.toolbar_hint_keys"),
-        f" · {Path.cwd().name}",
-    ]:
-        if cell_len(plain(line + extra)) <= width:
-            line += extra
+    cwd_name = plain(Path.cwd().name)
+    help_hint = plain(t("cli.toolbar_hint_help"))
+    right_candidates = [cand for cand in (f"{cwd_name}{help_hint}", cwd_name, help_hint.lstrip(" ·")) if cand]
+
+    line = clip(left, width)
+    left_len = _toolbar_display_width(left)
+    right_edge = max(0, width - 2)
+    for cand in right_candidates:
+        gap = right_edge - left_len - _toolbar_display_width(cand)
+        if gap >= 2:
+            line = f"{left}{' ' * gap}{cand}"
+            break
 
     bg_line = _format_bg_status_line(state, width)
     if bg_line is not None:

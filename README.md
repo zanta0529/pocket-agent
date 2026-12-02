@@ -30,10 +30,11 @@ Its key advantage is **OAuth PKCE authentication directly integrated with the Ch
   - [Core Slash Commands](#core-slash-commands)
 - [✨ Architecture & Features](#-architecture--features)
   - [1. LLM Engine Adapter Architecture](#1-llm-engine-adapter-architecture)
-  - [2. Native Document Generation](#2-native-document-generation)
-  - [3. Extensibility & Multi-Agent](#3-extensibility--multi-agent)
-  - [4. Enterprise Governance & Zero Project Pollution](#4-enterprise-governance--zero-project-pollution)
-  - [5. Deep Dive Documentation](#5-deep-dive-documentation)
+  - [2. Auto-Route: Dual-Model Planner / Executor Routing](#2-auto-route-dual-model-planner--executor-routing)
+  - [3. Native Document Generation](#3-native-document-generation)
+  - [4. Extensibility & Multi-Agent](#4-extensibility--multi-agent)
+  - [5. Enterprise Governance & Zero Project Pollution](#5-enterprise-governance--zero-project-pollution)
+  - [6. Deep Dive Documentation](#6-deep-dive-documentation)
 - [⚙️ Configuration & Customization](#️-configuration--customization)
   - [Global Configuration (`config.json`)](#global-configuration-configjson)
   - [Layered Instructions & Workspace Rules (`AGENTS.md`)](#layered-instructions--workspace-rules-agentsmd)
@@ -272,14 +273,24 @@ flowchart TB
 
 - **OpenAI Core / OpenRouter Compatible**: Native support for ChatGPT Plus/Pro protocols and OpenRouter, with full Function Calling and reasoning integration.
 - **Ollama Chat Completions**: Adapter pattern with a built-in `<think>` tag state-machine parser so local reasoning models (e.g., DeepSeek-R1) stream thoughts cleanly with accurate token accounting.
-- **Dynamic Switching & Auto-Route**: Switch and persist providers, single models, or same-provider **Auto-Route (Planner / Executor)** mid-session in seconds using `/model`.
+- **Dynamic Provider & Model Switching**: Switch and persist providers, models, or Auto-Route profiles mid-session in seconds using `/model`.
 
-### 2. Native Document Generation
+### 2. Auto-Route: Dual-Model Planner / Executor Routing
+
+- **Read-Only Planner & Full-Tool Executor**: Pairs a strong reasoning model (`Planner`, restricted to read-only inspection tools) with a fast, cost-effective execution model (`Executor`) under the same provider, each with independent `reasoning_effort` (`auto` / `high` / `medium` / `low` / `none`).
+- **Automatic Handoff & Re-planning**: Simple questions are answered directly by the `Planner`; multi-step or write tasks automatically hand off a structured plan to the `Executor` (`handoff_to_executor`). If execution hits blockers or mismatched assumptions, the `Executor` reports back (`report_to_planner`, bounded by `max_replans`) so the `Planner` can revise the plan.
+- **Setup Wizard & Live Controls**: Configure per-provider Auto-Route profiles in `pocket setup` or mid-session via `/model`, tune per-role reasoning on the fly with `/reasoning [planner|executor]`, and monitor the active pair (`⚡ provider · planner (H) → executor (M)`) in the bottom status bar.
+
+| Enable Auto-Route per Provider (`pocket setup` / `/model`) | Configure Planner / Executor & Reasoning Effort |
+| :---: | :---: |
+| ![Auto-Route selection in setup wizard](docs/assets/01-setup-auto_route-1.png) | ![Planner/Executor model and reasoning effort configuration](docs/assets/01-setup-auto_route-2.png) |
+
+### 3. Native Document Generation
 
 - **Automated Document Formatting**: Built-in `create_docx`, `create_pdf`, and `create_pptx` tools with zero external web dependencies.
 - **Seamless Export**: Generate structured Word reports, PDF documentation, or PowerPoint decks directly from natural language instructions.
 
-### 3. Extensibility & Multi-Agent
+### 4. Extensibility & Multi-Agent
 
 [![MCP Support](https://img.shields.io/badge/MCP-supported-blue)](docs/architecture/mcp-architecture.md)
 
@@ -298,7 +309,7 @@ flowchart TB
   - [Plan-Build-Verify — Safe AI Coding with Approval & TDD](https://agensi.io/skills/plan-build-verify)
   - [Reveal.js Presentation — From Notes to HTML Slides](https://agensi.io/skills/reveal-js-presentation-from-notes-to-html-slides)
 
-### 4. Enterprise Governance & Zero Project Pollution
+### 5. Enterprise Governance & Zero Project Pollution
 
 - **CLI Execution Confirmation**: Prompts `[y: once | a: session | A: allowlist | c: custom | N: deny]` before executing shell commands or file writes.
 - **MCP Default-Deny Policy**: External MCP tools require explicit user confirmation unless listed in `safe_read_tools`.
@@ -307,7 +318,7 @@ flowchart TB
 - **Context Budget Pipeline**: Dynamically manages context window usage with tool-output spillover to disk, history compaction (`HistoryCompactor`), and old tool-output pruning.
 - **Zero Project Pollution**: All runtime spillover files, screenshots, and notes are isolated under `~/.pocket-agent/scratch/<session_id>/` (with logs centralized in `~/.pocket-agent/logs/`), keeping your repository's `git status` clean.
 
-### 5. Deep Dive Documentation
+### 6. Deep Dive Documentation
 
 Technical architecture and specification documents are available under `docs/`:
 

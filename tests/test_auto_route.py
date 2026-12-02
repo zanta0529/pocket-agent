@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from prompt_toolkit.formatted_text import fragment_list_to_text
+from rich.cells import cell_len
 from rich.console import Console
 
 from pocket_agent.core.agent import Agent
@@ -485,7 +486,19 @@ def test_renderer_phase_change_and_toolbar():
     assert "Auto-Route (P→E)" in output
 
     tb_text = fragment_list_to_text(toolbar(state, 120))
-    assert "Auto-Route (P:gemini-4-neon/H → E:gemini-4-hydrogen/M)" in tb_text
+    assert "⚡ gemini · gemini-4-neon (H) → gemini-4-hydrogen (M)" in tb_text
+    assert "待送 0" not in tb_text
+    assert "/help" in tb_text
+    assert "Accept-edits: OFF" in tb_text
+    assert cell_len(tb_text) <= 118
+
+    state.pending_files = ["a.txt"]
+    state.accept_edits = True
+    state.session_tokens = 12800
+    tb_active = fragment_list_to_text(toolbar(state, 120))
+    assert "待送 1" in tb_active
+    assert "⏵⏵ Accept-edits: ON" in tb_active
+    assert "12k/128k (10%)" in tb_active
 
 
 def test_switch_model_and_auto_route_persist_paired_active_provider_and_model(tmp_path, monkeypatch):
