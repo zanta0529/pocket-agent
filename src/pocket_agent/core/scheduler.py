@@ -246,6 +246,7 @@ class ScheduledJob:
     _wake_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     _pause_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     _remaining_sec: float | None = field(default=None, repr=False)
+    _target_dt: datetime | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         self._pause_event.set()
@@ -374,7 +375,9 @@ class ScheduleManager:
     def _compute_next_cron_delay(self, job: ScheduledJob) -> float:
         assert job._cron is not None
         now_dt = datetime.now().astimezone()
-        target_dt = job._cron.next_after(now_dt)
+        anchor_dt = max(now_dt, job._target_dt) if job._target_dt is not None else now_dt
+        target_dt = job._cron.next_after(anchor_dt)
+        job._target_dt = target_dt
         jitter = 0.0 if job.exact_timing else random.uniform(0.0, float(SCHEDULE_CRON_JITTER_MAX_SEC))
         next_ts = target_dt.timestamp() + jitter
         job.next_run_at = next_ts
@@ -511,8 +514,11 @@ class ScheduleManager:
                 # 被喚醒（例如暫停或狀態變更），回到迴圈頂端重新檢查狀態
                 continue
             except asyncio.TimeoutError:
-                if job.status == "active":
-                    return True
+                if job.status != "active":
+                    return False
+                if job.next_run_at is not None and time.time() < job.next_run_at:
+                    continue
+                return True
 
     async def _runner(self, job: ScheduledJob) -> None:
         from pocket_agent.system.paths import session_scope
@@ -535,10 +541,14 @@ class ScheduleManager:
                 job.last_error = event.error
                 self._notify_triggered(event)
 
+                if job.status not in ("active", "paused"):
+                    break
                 if job.kind == "once" or job.run_count >= job.max_iterations:
                     job.status = "completed"
                     job.finished_at = time.time()
                     break
+                if job.status == "paused":
+                    continue
 
                 self._compute_next_cron_delay(job)
                 self._notify_state_change()
@@ -593,6 +603,7 @@ class ScheduleManager:
         if job.kind == "once" and job.next_run_at is not None:
             job._remaining_sec = max(0.05, job.next_run_at - time.time())
         job.next_run_at = None
+        job._target_dt = None
         job._pause_event.clear()
         job._wake_event.set()
         self._notify_state_change()
@@ -631,6 +642,17 @@ class ScheduleManager:
                 await asyncio.wait_for(asyncio.shield(job.asyncio_task), timeout=1.0)
             except asyncio.TimeoutError, asyncio.CancelledError, Exception:
                 pass
+        if (
+            job.last_job_id
+            and hasattr(self._parent, "get_background_job")
+            and hasattr(self._parent, "cancel_background_job")
+        ):
+            child = self._parent.get_background_job(job.last_job_id)
+            if child is not None and getattr(child, "status", None) == "running":
+                try:
+                    await self._parent.cancel_background_job(job.last_job_id)
+                except Exception:
+                    log.debug("取消排程關聯背景子代理失敗：%s", job.last_job_id, exc_info=True)
         self._notify_state_change()
         return True
 
@@ -663,6 +685,8 @@ class ScheduleManager:
                 job.next_run_at = None
                 job._pause_event.set()
                 job._wake_event.set()
+                if job.scope is not None:
+                    job.scope.cancel()
                 if job.asyncio_task is not None and not job.asyncio_task.done():
                     job.asyncio_task.cancel()
                 cancelled += 1
