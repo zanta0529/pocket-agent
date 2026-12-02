@@ -37,6 +37,12 @@ _ATTACHMENTS_SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("remove", "arg_comp.attachments_sub_remove"),
 )
 
+_MCP_SUBCOMMANDS: tuple[tuple[str, str], ...] = (
+    ("enable", "arg_comp.mcp_sub_enable"),
+    ("disable", "arg_comp.mcp_sub_disable"),
+    ("toggle", "arg_comp.mcp_sub_toggle"),
+)
+
 
 @dataclass(frozen=True)
 class ArgCompletionContext:
@@ -258,6 +264,31 @@ def _mcp_server_items(ctx: ArgCompletionContext) -> list[tuple[str, str]]:
     return [(server, t("mcp_cmd.server_tools_count", count=len(tools))) for server, tools in grouped.items()]
 
 
+def _mcp_first_stage_items(ctx: ArgCompletionContext) -> list[tuple[str, str]]:
+    items = [(cmd, t(key)) for cmd, key in _MCP_SUBCOMMANDS]
+    items.extend(_mcp_server_items(ctx))
+    return items
+
+
+def _mcp_inactive_server_items(ctx: ArgCompletionContext) -> list[tuple[str, str]]:
+    if ctx.agent is None:
+        return []
+    mcp_manager = getattr(ctx.agent, "mcp", None)
+    if mcp_manager is None or not hasattr(mcp_manager, "list_server_statuses"):
+        return []
+    statuses = mcp_manager.list_server_statuses()
+    if not isinstance(statuses, list):
+        return []
+    return [
+        (
+            s.name,
+            t("misc_cmd.mcp_status_lazy") if s.mode == "lazy" else t("misc_cmd.mcp_status_disabled"),
+        )
+        for s in statuses
+        if not s.connected
+    ]
+
+
 def _workspace_dir_items(ctx: ArgCompletionContext) -> list[tuple[str, str]]:
     if ctx.agent is None:
         return []
@@ -306,8 +337,14 @@ def _build_default_registry() -> ArgCompleterRegistry:
     registry.register(
         "mcp",
         TwoStageArgCompleter(
-            ChoiceArgCompleter(_mcp_server_items),
-            {"sqlite": PathArgCompleter(dirs_only=False)},
+            ChoiceArgCompleter(_mcp_first_stage_items),
+            {
+                "enable": ChoiceArgCompleter(_mcp_inactive_server_items),
+                "on": ChoiceArgCompleter(_mcp_inactive_server_items),
+                "disable": ChoiceArgCompleter(_mcp_server_items),
+                "off": ChoiceArgCompleter(_mcp_server_items),
+                "sqlite": PathArgCompleter(dirs_only=False),
+            },
         ),
         aliases=("tools",),
     )

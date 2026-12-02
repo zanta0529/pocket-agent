@@ -33,6 +33,7 @@
     "step_mcp_title": "⑤ MCP Tools (Optional)",
     "mcp_desc": "MCP allows the agent to call external tools such as file operations or database queries.",
     "mcp_configured_list": "Currently configured: {servers}",
+    "mcp_lazy_tag": " (lazy)",
     "mcp_disabled_tag": " (disabled)",
     "mcp_ask_add": "Add an MCP server?",
     "mcp_skipped": "Skipped.",

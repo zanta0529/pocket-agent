@@ -17,6 +17,7 @@ from pocket_agent.system.constants import (
     DEFAULT_AUTO_ROUTE_MAX_REPLANS,
     DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
     DEFAULT_REASONING_EFFORT,
+    MCP_ACTIVATE_TOOL,
     VALID_REASONING_EFFORTS,
 )
 
@@ -340,7 +341,9 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     },
                 )
 
-                planner_tools = sorted(agent._readonly_safe_tool_set() | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL})
+                planner_tools = sorted(
+                    agent._readonly_safe_tool_set() | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
+                )
                 planner_max_rounds = resolve_auto_route_max_rounds("planner")
                 p_thinking, p_reply = await agent._run_loop(
                     model_override=cfg.planner.model,

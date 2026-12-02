@@ -322,8 +322,9 @@ def test_slash_command_arg_completions_jobs_and_other_commands(monkeypatch) -> N
         assert [c.text for c in _complete("/attachments ")] == ["clear", "remove"]
         assert [c.text for c in _complete("/attachments remove ")] == ["1", "2"]
         assert [c.text for c in _complete("/rm-file ")] == ["1", "2"]
-        assert [c.text for c in _complete("/mcp ")] == ["sqlite", "github"]
-        assert [c.text for c in _complete("/tools ")] == ["sqlite", "github"]
+        expected_mcp = ["enable", "disable", "toggle", "sqlite", "github"]
+        assert [c.text for c in _complete("/mcp ")] == expected_mcp
+        assert [c.text for c in _complete("/tools ")] == expected_mcp
         assert _complete("/model ") == []
 
         from pocket_agent.frontend.cli.arg_completers import _DEFAULT_REGISTRY, ArgCompleterStrategy

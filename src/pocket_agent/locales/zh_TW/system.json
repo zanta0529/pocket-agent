@@ -33,6 +33,7 @@
     "step_mcp_title": "⑤ MCP 工具（可略過）",
     "mcp_desc": "MCP 讓 agent 可以呼叫外部工具，例如讀寫檔案、查資料等。",
     "mcp_configured_list": "目前已設定：{servers}",
+    "mcp_lazy_tag": "（按需啟用）",
     "mcp_disabled_tag": "（已停用）",
     "mcp_ask_add": "要新增 MCP server 嗎？",
     "mcp_skipped": "跳過。",

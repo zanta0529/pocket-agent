@@ -51,6 +51,7 @@ from pocket_agent.extensions.skills import (
 from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
     ALWAYS_CONFIRM_MCP_TOOLS,
+    AUTO_ROUTE_HANDOFF_TOOL,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_KEEP_RECENT_OUTPUTS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
@@ -66,6 +67,7 @@ from pocket_agent.system.constants import (
     DIVERGENCE_WARN_REPEAT_COUNT,
     LOG_BACKUP_COUNT,
     LOG_FILE_MAX_BYTES,
+    MCP_ACTIVATE_TOOL,
     PROVIDER_OPENAI,
     WEB_RESEARCH_HARD_LIMIT,
     WEB_RESEARCH_SOFT_LIMIT,
@@ -929,6 +931,18 @@ class Agent:
 
     # ── Core loop ─────────────────────────────────
 
+    def _lazy_mcp_servers(self) -> list:
+        """回傳目前可按需啟用之 Lazy MCP 伺服器清單（子代理不開放）。"""
+        if self._is_subagent:
+            return []
+        fn = getattr(self.mcp, "list_lazy_activatable_servers", None)
+        if not callable(fn):
+            return []
+        items = fn()
+        if not isinstance(items, list):
+            return []
+        return [s for s in items if isinstance(getattr(s, "name", None), str) and s.name]
+
     def _build_tools(
         self,
         *,
@@ -1028,6 +1042,30 @@ class Agent:
 
         if extra_tools:
             tools.extend(extra_tools)
+
+        lazy_servers = self._lazy_mcp_servers()
+        if lazy_servers:
+            tools.append(
+                {
+                    "type": "function",
+                    "name": MCP_ACTIVATE_TOOL,
+                    "description": (
+                        "Activate an on-demand (lazy) MCP server for the current session when its domain tools "
+                        "are needed. Once activated, its tools become available in the very next round."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "server_name": {
+                                "type": "string",
+                                "enum": [s.name for s in lazy_servers],
+                                "description": "Name of the lazy MCP server to activate.",
+                            }
+                        },
+                        "required": ["server_name"],
+                    },
+                }
+            )
 
         effective_allowed = allowed_tools_override if allowed_tools_override is not None else self.allowed_tools
         if effective_allowed is not None:
@@ -1155,6 +1193,14 @@ class Agent:
             skills_prompt = skills_index_prompt(self.workspace_dirs, query)
         if skills_prompt:
             dynamic_parts.append(skills_prompt.lstrip("\n"))
+
+        lazy_servers = self._lazy_mcp_servers()
+        if lazy_servers:
+            lazy_lines = ["[可按需啟用的 MCP 服務（Lazy）] 僅於任務確實需要時呼叫 `activate_mcp_server` 掛載："]
+            for srv in lazy_servers:
+                desc = str(getattr(srv, "description", "") or "").strip()
+                lazy_lines.append(f"- {srv.name}: {desc}" if desc else f"- {srv.name}")
+            dynamic_parts.append("\n".join(lazy_lines))
 
         if phase_instructions:
             dynamic_parts.append(phase_instructions)
@@ -2029,6 +2075,7 @@ class Agent:
                 )
 
             all_errors = True
+            tools_need_refresh = False
             for fc in fc_list:
                 if self.cancel_requested:
                     return thinking, self._stopped_reply("" if round_text_recorded else text)
@@ -2140,6 +2187,8 @@ class Agent:
                         existed_before = exec_res.existed_before
                         generated_fpath = exec_res.generated_path
                         result = exec_res.output
+                        if exec_res.refresh_tools:
+                            tools_need_refresh = True
 
                         if exec_res.stop_loop:
                             self._emit(
@@ -2244,6 +2293,17 @@ class Agent:
                 if not ok_status and web_guard.is_soft_error(fc["name"], result):
                     all_errors = False
                 _commit_tool_pair(fc, result)
+
+            if tools_need_refresh:
+                if self._active_phase == "planner":
+                    allowed_tools_override = sorted(
+                        self._readonly_safe_tool_set() | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
+                    )
+                    effective_allowed = allowed_tools_override
+                tools = self._build_tools(
+                    allowed_tools_override=allowed_tools_override,
+                    extra_tools=extra_tools,
+                )
 
             last_round_tool_count = len(fc_list)
             div_state = divergence_guard.observe_round(fc_list)

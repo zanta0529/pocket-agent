@@ -369,13 +369,17 @@ def _step_mcp() -> None:
     cfg = yaml.safe_load(mcp_path.read_text(encoding="utf-8")) if mcp_path.exists() else {}
     servers: dict = cfg.get("servers") or {}
 
-    from pocket_agent.extensions.mcp import is_mcp_server_enabled
+    from pocket_agent.extensions.mcp import resolve_mcp_server_mode
 
-    configured = [
-        k if is_mcp_server_enabled(v, server_name=k) else f"{k}{t('wizard.mcp_disabled_tag')}"
-        for k, v in servers.items()
-        if v is not None
-    ]
+    def _format_mcp_item(name: str, spec: object) -> str:
+        mode = resolve_mcp_server_mode(spec, server_name=name)
+        if mode == "lazy":
+            return f"{name}{t('wizard.mcp_lazy_tag')}"
+        if mode == "disabled":
+            return f"{name}{t('wizard.mcp_disabled_tag')}"
+        return name
+
+    configured = [_format_mcp_item(k, v) for k, v in servers.items() if v is not None]
     if configured:
         console.print(f"[dim]{t('wizard.mcp_configured_list', servers=', '.join(configured))}[/dim]\n")
 

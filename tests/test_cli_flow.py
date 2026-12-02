@@ -145,20 +145,17 @@ def test_frontend_cleans_up_clients_and_mcp(startup_fails, tmp_path, monkeypatch
 @pytest.mark.parametrize(
     ("result", "message", "style"),
     [
-        (MCPStartupResult(0, 0, 0, 0), "未設定 MCP 服務，略過初始化。", None),
-        (MCPStartupResult(2, 2, 0, 12), "MCP 已就緒：已連線 2 個服務，載入 12 個工具。", None),
-        (MCPStartupResult(1, 1, 0, 0), "MCP 已連線 1 個服務，目前無可用工具。", None),
+        (MCPStartupResult(0, 0, 0, 0), "MCP 已略過：未設定服務", "dim"),
+        (MCPStartupResult(2, 2, 0, 12), "MCP 已就緒：2 已連線（12 工具）", "dim"),
+        (MCPStartupResult(1, 1, 0, 0), "MCP 已就緒：1 已連線（0 工具）", "dim"),
         (
-            MCPStartupResult(2, 1, 1, 3),
-            "MCP 部分就緒：1 個服務初始化成功，載入 3 個工具；1 個服務初始化失敗。",
-            "yellow",
+            MCPStartupResult(1, 1, 0, 4, disabled_servers=1, lazy_servers=8),
+            "MCP 已就緒：1 已連線（4 工具） · 8 待命 (Lazy) · 1 停用",
+            "dim",
         ),
-        (
-            MCPStartupResult(2, 1, 1, 0),
-            "MCP 部分就緒：1 個服務初始化成功，載入 0 個工具；1 個服務初始化失敗。",
-            "yellow",
-        ),
-        (MCPStartupResult(2, 0, 2, 0), "MCP 初始化失敗，請檢查設定或上述錯誤訊息。", "red"),
+        (MCPStartupResult(2, 1, 1, 3), "MCP 部分就緒：1 已連線（3 工具） · 1 失敗", "yellow"),
+        (MCPStartupResult(2, 1, 1, 0), "MCP 部分就緒：1 已連線（0 工具） · 1 失敗", "yellow"),
+        (MCPStartupResult(2, 0, 2, 0), "MCP 初始化失敗：2 失敗", "red"),
     ],
 )
 def test_frontend_mcp_startup_messages(result, message, style, tmp_path, monkeypatch):
@@ -169,9 +166,7 @@ def test_frontend_mcp_startup_messages(result, message, style, tmp_path, monkeyp
     async def start(*, on_start):
         if result.configured_servers:
             on_start(result.configured_servers)
-            renderer.message.assert_called_once_with("正在初始化 MCP 服務…")
-        else:
-            renderer.message.assert_not_called()
+        renderer.message.assert_not_called()
         return result
 
     mcp = SimpleNamespace(start=AsyncMock(side_effect=start), stop=AsyncMock(), list_tools=Mock(return_value=[]))
@@ -186,9 +181,7 @@ def test_frontend_mcp_startup_messages(result, message, style, tmp_path, monkeyp
     ):
         asyncio.run(CliFrontend()._run_cli("system"))
     calls = [entry.args for entry in renderer.message.call_args_list]
-    expected = [("正在初始化 MCP 服務…",)] if result.configured_servers else []
-    expected.append((message,) if style is None else (message, style))
-    assert calls == expected
+    assert calls == [(message, style)]
     client.close.assert_awaited_once()
     mcp.stop.assert_awaited_once()
 

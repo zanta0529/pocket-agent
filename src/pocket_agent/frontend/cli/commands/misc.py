@@ -327,24 +327,49 @@ class McpCommand(CliCommand):
                     {"name": tool_name, "original_name": display_name, "description": ""}
                 )
 
-        if not grouped:
-            ctx.renderer.message(t("misc_cmd.mcp_none"))
-            return CommandResult()
+        statuses: list = []
+        if mcp_manager is not None and hasattr(mcp_manager, "list_server_statuses"):
+            raw_statuses = mcp_manager.list_server_statuses()
+            if isinstance(raw_statuses, list):
+                statuses = raw_statuses
 
         arg = args.strip()
         if arg:
-            # /mcp sqlite <db_path>：零 Token 直接切換 SQLite 資料庫檔案
             head, _, rest = arg.partition(" ")
-            if head.lower() == "sqlite" and rest.strip():
-                return await self._switch_sqlite(ctx, mcp_manager, rest.strip())
+            sub_cmd = head.lower()
+            target_arg = rest.strip()
+            if sub_cmd in ("enable", "on"):
+                return await self._handle_enable(ctx, mcp_manager, statuses, target_arg)
+            if sub_cmd in ("disable", "off"):
+                return await self._handle_disable(ctx, mcp_manager, grouped, target_arg)
+            if sub_cmd == "toggle":
+                return await self._handle_toggle(ctx, mcp_manager, statuses)
+            # /mcp sqlite <db_path>：零 Token 直接切換 SQLite 資料庫檔案
+            if sub_cmd == "sqlite" and target_arg:
+                return await self._switch_sqlite(ctx, mcp_manager, target_arg)
+
+            if not grouped and not statuses:
+                ctx.renderer.message(t("misc_cmd.mcp_none"))
+                return CommandResult()
 
             # 支援查看特定 MCP 工具的詳細功能說明
-            matched_server = None
-            for s_name in grouped:
-                if s_name.lower() == arg.lower():
-                    matched_server = s_name
-                    break
+            matched_server = next((s_name for s_name in grouped if s_name.lower() == arg.lower()), None)
             if not matched_server:
+                inactive_match = next(
+                    (s for s in statuses if not s.connected and s.name.lower() == arg.lower()),
+                    None,
+                )
+                if inactive_match is not None:
+                    mode_label = (
+                        t("misc_cmd.mcp_status_lazy")
+                        if inactive_match.mode == "lazy"
+                        else t("misc_cmd.mcp_status_disabled")
+                    )
+                    ctx.renderer.message(
+                        t("misc_cmd.mcp_server_inactive_hint", name=inactive_match.name, status=mode_label),
+                        "yellow",
+                    )
+                    return CommandResult()
                 ctx.renderer.message(
                     t("misc_cmd.mcp_not_found", name=arg, tools=", ".join(grouped.keys())),
                     "yellow",
@@ -368,42 +393,75 @@ class McpCommand(CliCommand):
             self._print_sqlite_status(ctx, mcp_manager, matched_server)
             return CommandResult()
 
-        # 預設無參數：以分組方式清晰呈現啟用的 MCP 工具與功能清單
-        total_tools = sum(len(t) for t in grouped.values())
-        ctx.renderer.console.print()
-        header = Text(t("mcp_cmd.header"), style="bold magenta")
-        header.append(t("mcp_cmd.summary", servers=len(grouped), tools=total_tools), style="dim")
-        ctx.renderer.console.print(header)
-        ctx.renderer.console.print()
+        inactive_lazy = [s for s in statuses if not s.connected and s.mode == "lazy"]
+        inactive_disabled = [s for s in statuses if not s.connected and s.mode == "disabled"]
+        if not grouped and not inactive_lazy and not inactive_disabled:
+            ctx.renderer.message(t("misc_cmd.mcp_none"))
+            return CommandResult()
 
-        raw_width = getattr(ctx.renderer.console, "width", 80)
-        width = raw_width if isinstance(raw_width, int) and raw_width > 0 else 80
-        num_cols, col_width = _compute_mcp_grid_layout(grouped, width)
+        if grouped:
+            # 預設無參數：以分組方式清晰呈現啟用的 MCP 工具與功能清單
+            total_tools = sum(len(t) for t in grouped.values())
+            ctx.renderer.console.print()
+            header = Text(t("mcp_cmd.header"), style="bold magenta")
+            header.append(t("mcp_cmd.summary", servers=len(grouped), tools=total_tools), style="dim")
+            ctx.renderer.console.print(header)
+            ctx.renderer.console.print()
 
-        for server_name, tools in grouped.items():
-            title = Text(f"📦 {server_name} ", style="bold cyan")
-            title.append(t("mcp_cmd.server_tools_count", count=len(tools)), style="bold yellow")
-            ctx.renderer.console.print(title)
+            raw_width = getattr(ctx.renderer.console, "width", 80)
+            width = raw_width if isinstance(raw_width, int) and raw_width > 0 else 80
+            num_cols, col_width = _compute_mcp_grid_layout(grouped, width)
 
-            for i in range(0, len(tools), num_cols):
-                row_tools = tools[i : i + num_cols]
-                line = Text("   ")
-                for j, tool_item in enumerate(row_tools):
-                    tool_text = f"• {_mcp_display_name(tool_item)}"
-                    if j < len(row_tools) - 1:
-                        pad = max(1, col_width - cell_len(tool_text))
-                        tool_text = tool_text + (" " * pad)
-                    line.append(tool_text, style="green")
+            for server_name, tools in grouped.items():
+                title = Text(f"📦 {server_name} ", style="bold cyan")
+                title.append(t("mcp_cmd.server_tools_count", count=len(tools)), style="bold yellow")
+                ctx.renderer.console.print(title)
+
+                for i in range(0, len(tools), num_cols):
+                    row_tools = tools[i : i + num_cols]
+                    line = Text("   ")
+                    for j, tool_item in enumerate(row_tools):
+                        tool_text = f"• {_mcp_display_name(tool_item)}"
+                        if j < len(row_tools) - 1:
+                            pad = max(1, col_width - cell_len(tool_text))
+                            tool_text = tool_text + (" " * pad)
+                        line.append(tool_text, style="green")
+                    ctx.renderer.console.print(line)
+                ctx.renderer.console.print()
+
+        if inactive_lazy:
+            ctx.renderer.console.print(Text(t("mcp_cmd.lazy_section", count=len(inactive_lazy)), style="bold yellow"))
+            for srv in inactive_lazy:
+                line = Text(f"  💤 {srv.name}", style="cyan")
+                if srv.description:
+                    line.append(f" — {srv.description}", style="dim")
                 ctx.renderer.console.print(line)
             ctx.renderer.console.print()
 
-        tip = Text(t("mcp_cmd.tip_prefix"), style="dim")
-        tip.append(t("mcp_cmd.tip_cmd"), style="bold yellow")
-        tip.append(t("mcp_cmd.tip_mid"), style="dim")
-        sample_server = next(iter(grouped.keys()))
-        tip.append(f"/mcp {sample_server}", style="cyan")
-        tip.append(t("mcp_cmd.tip_suffix"), style="dim")
-        ctx.renderer.console.print(tip)
+        if inactive_disabled:
+            ctx.renderer.console.print(Text(t("mcp_cmd.disabled_section", count=len(inactive_disabled)), style="dim"))
+            for srv in inactive_disabled:
+                line = Text(f"  ⏸ {srv.name}", style="dim")
+                if srv.description:
+                    line.append(f" — {srv.description}", style="dim")
+                ctx.renderer.console.print(line)
+            ctx.renderer.console.print()
+
+        if grouped:
+            tip = Text(t("mcp_cmd.tip_prefix"), style="dim")
+            tip.append(t("mcp_cmd.tip_cmd"), style="bold yellow")
+            tip.append(t("mcp_cmd.tip_mid"), style="dim")
+            sample_server = next(iter(grouped.keys()))
+            tip.append(f"/mcp {sample_server}", style="cyan")
+            tip.append(t("mcp_cmd.tip_suffix"), style="dim")
+            ctx.renderer.console.print(tip)
+
+        if inactive_lazy or inactive_disabled or grouped:
+            manage_tip = Text(t("mcp_cmd.tip_prefix"), style="dim")
+            manage_tip.append(t("mcp_cmd.manage_tip_cmd"), style="bold yellow")
+            manage_tip.append(t("mcp_cmd.manage_tip_desc"), style="dim")
+            ctx.renderer.console.print(manage_tip)
+
         if mcp_manager is not None and hasattr(mcp_manager, "find_server_for_tool"):
             if isinstance(mcp_manager.find_server_for_tool(_SQLITE_SWITCH_TOOL), str):
                 sqlite_tip = Text(t("mcp_cmd.tip_prefix"), style="dim")
@@ -412,6 +470,99 @@ class McpCommand(CliCommand):
                 ctx.renderer.console.print(sqlite_tip)
         ctx.renderer.console.print()
 
+        return CommandResult()
+
+    @staticmethod
+    def _sync_ctx_tools(ctx: CommandContext, mcp_manager) -> None:
+        if mcp_manager is not None and hasattr(mcp_manager, "list_tools"):
+            listed = mcp_manager.list_tools()
+            if isinstance(listed, list):
+                ctx.tools[:] = listed
+
+    async def _handle_enable(self, ctx: CommandContext, mcp_manager, statuses: list, target: str) -> CommandResult:
+        if mcp_manager is None or not callable(getattr(mcp_manager, "enable_server", None)):
+            ctx.renderer.message(t("misc_cmd.mcp_none"))
+            return CommandResult()
+        if not target:
+            inactive = [s for s in statuses if not s.connected]
+            if not inactive:
+                ctx.renderer.message(t("misc_cmd.mcp_no_inactive"))
+                return CommandResult()
+            cancel_label = t("session_cmd.cancel")
+            choices = [
+                f"{s.name} ({t('misc_cmd.mcp_status_lazy') if s.mode == 'lazy' else t('misc_cmd.mcp_status_disabled')})"
+                for s in inactive
+            ]
+            selected = await ctx.reader.choose(t("misc_cmd.mcp_choose_enable"), [*choices, cancel_label])
+            if not selected or selected == cancel_label:
+                ctx.renderer.message(t("misc_cmd.mcp_toggle_cancelled"))
+                return CommandResult()
+            target = inactive[choices.index(selected)].name
+
+        ok, detail, count = await mcp_manager.enable_server(target, allow_disabled=True)
+        if ok:
+            self._sync_ctx_tools(ctx, mcp_manager)
+            ctx.renderer.message(t("misc_cmd.mcp_enable_ok", name=detail, count=count), "green")
+        else:
+            ctx.renderer.message(t("misc_cmd.mcp_enable_failed", error=detail), "red")
+        return CommandResult()
+
+    async def _handle_disable(self, ctx: CommandContext, mcp_manager, grouped: dict, target: str) -> CommandResult:
+        if mcp_manager is None or not callable(getattr(mcp_manager, "disable_server", None)):
+            ctx.renderer.message(t("misc_cmd.mcp_none"))
+            return CommandResult()
+        if not target:
+            active_names = list(grouped.keys())
+            if not active_names:
+                ctx.renderer.message(t("misc_cmd.mcp_no_active"))
+                return CommandResult()
+            cancel_label = t("session_cmd.cancel")
+            selected = await ctx.reader.choose(t("misc_cmd.mcp_choose_disable"), [*active_names, cancel_label])
+            if not selected or selected == cancel_label:
+                ctx.renderer.message(t("misc_cmd.mcp_toggle_cancelled"))
+                return CommandResult()
+            target = selected
+
+        ok, detail, count = await mcp_manager.disable_server(target)
+        if ok:
+            self._sync_ctx_tools(ctx, mcp_manager)
+            ctx.renderer.message(t("misc_cmd.mcp_disable_ok", name=detail, count=count), "yellow")
+        else:
+            ctx.renderer.message(t("misc_cmd.mcp_disable_not_connected", name=detail), "yellow")
+        return CommandResult()
+
+    async def _handle_toggle(self, ctx: CommandContext, mcp_manager, statuses: list) -> CommandResult:
+        if mcp_manager is None or not statuses:
+            ctx.renderer.message(t("misc_cmd.mcp_no_configured"))
+            return CommandResult()
+        cancel_label = t("session_cmd.cancel")
+        choices: list[str] = []
+        for s in statuses:
+            if s.connected:
+                choices.append(f"● {s.name} ({t('misc_cmd.mcp_status_active', count=s.tool_count)})")
+            elif s.mode == "lazy":
+                choices.append(f"💤 {s.name} ({t('misc_cmd.mcp_status_lazy')})")
+            else:
+                choices.append(f"⏸ {s.name} ({t('misc_cmd.mcp_status_disabled')})")
+        selected = await ctx.reader.choose(t("misc_cmd.mcp_choose_toggle"), [*choices, cancel_label])
+        if not selected or selected == cancel_label:
+            ctx.renderer.message(t("misc_cmd.mcp_toggle_cancelled"))
+            return CommandResult()
+        chosen = statuses[choices.index(selected)]
+        if chosen.connected:
+            ok, detail, count = await mcp_manager.disable_server(chosen.name)
+            if ok:
+                self._sync_ctx_tools(ctx, mcp_manager)
+                ctx.renderer.message(t("misc_cmd.mcp_disable_ok", name=detail, count=count), "yellow")
+            else:
+                ctx.renderer.message(t("misc_cmd.mcp_disable_not_connected", name=detail), "yellow")
+        else:
+            ok, detail, count = await mcp_manager.enable_server(chosen.name, allow_disabled=True)
+            if ok:
+                self._sync_ctx_tools(ctx, mcp_manager)
+                ctx.renderer.message(t("misc_cmd.mcp_enable_ok", name=detail, count=count), "green")
+            else:
+                ctx.renderer.message(t("misc_cmd.mcp_enable_failed", error=detail), "red")
         return CommandResult()
 
     @staticmethod

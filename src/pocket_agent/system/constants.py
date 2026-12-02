@@ -231,6 +231,7 @@ DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS = 25  # Auto-Route Planner 單階段唯讀
 DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS = 50  # Auto-Route Executor 單階段輪次上限（含讀檔與多檔編輯）
 AUTO_ROUTE_HANDOFF_TOOL = "handoff_to_executor"  # Planner 交棒給 Executor 之內部控制工具名稱
 AUTO_ROUTE_REPORT_TOOL = "report_to_planner"  # Executor 內部回報 Planner 重規劃之工具名稱
+MCP_ACTIVATE_TOOL = "activate_mcp_server"  # 按需熱掛載 Lazy MCP 伺服器之內建工具名稱
 DEFAULT_MAX_STREAM_RETRIES = 3  # 串流連線異常時允許之最大重試次數
 DEFAULT_STREAM_RETRY_BASE_SEC = 1.5  # 串流重試之指數退避基礎秒數
 DEFAULT_OPERATION_DRAIN_TIMEOUT_SEC = 2.0  # CLI run_operation 取消與收尾時最大允許等待秒數

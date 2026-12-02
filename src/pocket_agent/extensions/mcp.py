@@ -181,6 +181,18 @@ class _ServerRunner:
 
 
 @dataclass(frozen=True)
+class MCPServerStatus:
+    """單一已設定或執行中 MCP 伺服器之狀態快照。"""
+
+    name: str
+    mode: str  # "eager" | "lazy" | "disabled"
+    connected: bool
+    tool_count: int = 0
+    description: str = ""
+    is_sensitive: bool = False
+
+
+@dataclass(frozen=True)
 class MCPStartupResult:
     """本次初始化結果；ready 表示連線與工具註冊皆成功。"""
 
@@ -189,22 +201,80 @@ class MCPStartupResult:
     failed_servers: int
     tool_count: int
     disabled_servers: int = 0
+    lazy_servers: int = 0
 
 
-def is_mcp_server_enabled(spec: Any, server_name: str | None = None) -> bool:
-    """判斷 mcp_config.yaml 單一 server 設定是否啟用；省略預設 True，非布林值警告並停用。"""
-    if not isinstance(spec, dict) or "enabled" not in spec:
+_DEFAULT_SERVER_DESCRIPTIONS: dict[str, str] = {
+    "browser": "Edge/Chrome 網頁自動化與截圖（CDP）",
+    "github": "GitHub Issue / PR / Diff / CI 檢索與管理",
+    "sqlite": "本機 SQLite 資料庫唯讀查詢與健康診斷",
+    "mysql": "遠端 MySQL / MariaDB 資料庫唯讀查詢與巡檢",
+    "mssql": "遠端 SQL Server 資料庫唯讀查詢與巡檢",
+    "memory": "本機跨會話長期記憶檢索與寫入",
+    "rhel": "遠端 Linux (RHEL) SSH 唯讀系統巡檢與日誌診斷",
+    "rhel-ops": "遠端 Linux (RHEL) SSH 唯讀系統巡檢與日誌診斷",
+    "win-rdp": "遠端 Windows RDP 桌面視覺控制與巡檢",
+    "win_rdp": "遠端 Windows RDP 桌面視覺控制與巡檢",
+    "netdiag": "網站與網路分層診斷（DNS / TCP / TLS / HTTP）",
+}
+
+
+def _infer_server_description(name: str, spec: dict) -> str:
+    explicit = str(spec.get("description") or "").strip()
+    if explicit:
+        return explicit
+    low = name.strip().lower()
+    if low in _DEFAULT_SERVER_DESCRIPTIONS:
+        return _DEFAULT_SERVER_DESCRIPTIONS[low]
+    cmd_blob = f"{spec.get('command', '')} {' '.join(str(a) for a in (spec.get('args') or []))}".lower()
+    for key, desc in _DEFAULT_SERVER_DESCRIPTIONS.items():
+        token = key.replace("-", "_")
+        if f"{token}_mcp" in cmd_blob:
+            return desc
+    return ""
+
+
+def _resolve_is_sensitive(name: str, spec: dict) -> bool:
+    if bool(spec.get("is_sensitive", False)):
         return True
+    cmd_str = str(spec.get("command", "")).lower()
+    args_str = " ".join(str(a).lower() for a in (spec.get("args") or []))
+    return (
+        name.lower() in ("rhel-ops", "rhel", "win-rdp", "win_rdp", "mysql", "mssql")
+        or "rhel_mcp" in cmd_str
+        or "rhel_mcp" in args_str
+        or "mysql_mcp" in cmd_str
+        or "mysql_mcp" in args_str
+        or "mssql_mcp" in cmd_str
+        or "mssql_mcp" in args_str
+    )
+
+
+def resolve_mcp_server_mode(spec: Any, server_name: str | None = None) -> str:
+    """解析 mcp_config.yaml 單一 server 啟用模式：'eager' | 'lazy' | 'disabled'。"""
+    if not isinstance(spec, dict):
+        return "disabled"
+    if "enabled" not in spec:
+        return "eager"
     raw_enabled = spec["enabled"]
-    if isinstance(raw_enabled, bool):
-        return raw_enabled
+    if raw_enabled is True:
+        return "eager"
+    if raw_enabled is False:
+        return "disabled"
+    if isinstance(raw_enabled, str) and raw_enabled.strip().lower() == "lazy":
+        return "lazy"
     logging.getLogger("pocket-agent").warning(
-        "MCP server %r 的 enabled 欄位必須為布林值 (true/false)，收到 %r (%s)，已預設停用。",
+        "MCP server %r 的 enabled 欄位必須為 true、false 或 'lazy'，收到 %r (%s)，已預設停用。",
         server_name or "<unknown>",
         raw_enabled,
         type(raw_enabled).__name__,
     )
-    return False
+    return "disabled"
+
+
+def is_mcp_server_enabled(spec: Any, server_name: str | None = None) -> bool:
+    """判斷 mcp_config.yaml 單一 server 是否於啟動時立即連線（僅 true／省略為 True）。"""
+    return resolve_mcp_server_mode(spec, server_name=server_name) == "eager"
 
 
 class MCPManager:
@@ -223,6 +293,8 @@ class MCPManager:
         self._runners: dict[str, _ServerRunner] = {}
         self._exit_stack_closers: list[Any] = []
         self._server_envs: dict[str, dict[str, str]] = {}
+        self._configured_specs: dict[str, dict] = {}
+        self._server_locks: dict[str, asyncio.Lock] = {}
         self._runtime_conn_cache: dict[str, dict[str, str]] = {}
         self._conn_prompt_locks: dict[str, asyncio.Lock] = {}
         self._config_file_sig: tuple[int, int] | None = None
@@ -234,20 +306,61 @@ class MCPManager:
 
     # ── Lifecycle ─────────────────────────────────
 
+    def _reload_configured_specs(self) -> dict[str, dict]:
+        """若設定檔尚未載入或檔案簽章有異動，重新讀取 mcp_config.yaml 的 servers 區段。"""
+        current_sig = self._stat_config_file()
+        if not self._configured_specs or (current_sig is not None and current_sig != self._config_file_sig):
+            cfg = self._load_config()
+            self._config_file_sig = current_sig
+            self._configured_specs = {
+                name: spec
+                for name, spec in (cfg.get("servers") or {}).items()
+                if spec is not None and isinstance(spec, dict)
+            }
+        return self._configured_specs
+
+    async def _register_connected_server(self, name: str, spec: dict, session: ClientSession) -> int:
+        self._sessions.append(session)
+        raw_env = spec.get("env") or {}
+        self._server_envs[name] = {str(k): str(v) for k, v in raw_env.items() if v is not None}
+        inject = spec.get("inject") or {}
+        safe_read = spec.get("safe_read_tools") or []
+        is_sensitive = _resolve_is_sensitive(name, spec)
+        before_count = sum(1 for e in self._tools.values() if e.server_name == name)
+        await self._register_tools(name, session, inject, safe_read, is_sensitive=is_sensitive)
+        after_count = sum(1 for e in self._tools.values() if e.server_name == name)
+        return max(0, after_count - before_count)
+
     async def start(self, *, on_start: Callable[[int], None] | None = None) -> MCPStartupResult:
         config = self._load_config()
         self._config_file_sig = self._stat_config_file()
         self._bypass_secret_store_keys.clear()
-        raw_servers = {name: spec for name, spec in (config.get("servers") or {}).items() if spec is not None}
+        raw_servers = {
+            name: spec
+            for name, spec in (config.get("servers") or {}).items()
+            if spec is not None and isinstance(spec, dict)
+        }
+        self._configured_specs = dict(raw_servers)
         servers: dict[str, Any] = {}
         disabled_servers = 0
+        lazy_servers = 0
         for name, spec in raw_servers.items():
-            if not is_mcp_server_enabled(spec, server_name=name):
+            mode = resolve_mcp_server_mode(spec, server_name=name)
+            if mode == "disabled":
                 disabled_servers += 1
-                continue
-            servers[name] = spec
+            elif mode == "lazy":
+                lazy_servers += 1
+            else:
+                servers[name] = spec
         if not servers:
-            return MCPStartupResult(0, 0, 0, 0, disabled_servers=disabled_servers)
+            return MCPStartupResult(
+                0,
+                0,
+                0,
+                0,
+                disabled_servers=disabled_servers,
+                lazy_servers=lazy_servers,
+            )
         if on_start is not None:
             on_start(len(servers))
 
@@ -275,24 +388,7 @@ class MCPManager:
                 print(f"[MCP] ⚠ 無法連線 {name!r}: {conn_res}")
                 continue
             try:
-                session = conn_res
-                self._sessions.append(session)
-                inject = spec.get("inject") or {}
-                safe_read = spec.get("safe_read_tools") or []
-                is_sensitive = bool(spec.get("is_sensitive", False))
-                cmd_str = str(spec.get("command", "")).lower()
-                args_str = " ".join(str(a).lower() for a in (spec.get("args") or []))
-                if (
-                    name.lower() in ("rhel-ops", "rhel", "win-rdp", "win_rdp", "mysql", "mssql")
-                    or "rhel_mcp" in cmd_str
-                    or "rhel_mcp" in args_str
-                    or "mysql_mcp" in cmd_str
-                    or "mysql_mcp" in args_str
-                    or "mssql_mcp" in cmd_str
-                    or "mssql_mcp" in args_str
-                ):
-                    is_sensitive = True
-                await self._register_tools(name, session, inject, safe_read, is_sensitive=is_sensitive)
+                await self._register_connected_server(name, spec, conn_res)
                 ready_servers += 1
             except Exception as e:
                 failed_servers += 1
@@ -303,7 +399,129 @@ class MCPManager:
             failed_servers,
             len(self._tools),
             disabled_servers=disabled_servers,
+            lazy_servers=lazy_servers,
         )
+
+    async def enable_server(
+        self,
+        server_name: str,
+        *,
+        allow_disabled: bool = False,
+    ) -> tuple[bool, str, int]:
+        """於執行期熱掛載單一已設定的 MCP 伺服器，回傳 (成功與否, 服務名稱或錯誤原因, 工具數)。"""
+        specs = self._reload_configured_specs()
+        target_low = server_name.strip().lower()
+        matched = next((name for name in specs if name.lower() == target_low), None)
+        if matched is None:
+            return False, f"找不到 MCP 服務 '{server_name}'。", 0
+
+        spec = specs[matched]
+        mode = resolve_mcp_server_mode(spec, server_name=matched)
+        if mode == "disabled" and not allow_disabled:
+            return (
+                False,
+                f"MCP 服務 '{matched}' 已停用（enabled: false），不允許自動啟用；"
+                f"請由使用者手動執行 /mcp enable {matched}。",
+                0,
+            )
+
+        lock = self._server_locks.setdefault(matched, asyncio.Lock())
+        async with lock:
+            existing_count = sum(1 for e in self._tools.values() if e.server_name == matched)
+            if matched in self._runners or existing_count > 0:
+                return True, matched, existing_count
+            raw_env = spec.get("env") or {}
+            self._server_envs[matched] = {str(k): str(v) for k, v in raw_env.items() if v is not None}
+            try:
+                session = await self._connect(matched, spec)
+                count = await self._register_connected_server(matched, spec, session)
+                return True, matched, count
+            except Exception as exc:
+                for k in [key for key, entry in self._tools.items() if entry.server_name == matched]:
+                    self._tools.pop(k, None)
+                runner = self._runners.pop(matched, None)
+                if runner is not None:
+                    runner.stop_event.set()
+                    runner.task.cancel()
+                return False, f"無法連線 MCP 服務 '{matched}': {exc}", 0
+
+    async def disable_server(self, server_name: str) -> tuple[bool, str, int]:
+        """於執行期熱卸載單一 MCP 伺服器並停止其背景連線任務，回傳 (成功與否, 服務名稱, 移除工具數)。"""
+        specs = self._reload_configured_specs()
+        target_low = server_name.strip().lower()
+        candidates = list(self._runners.keys()) + [e.server_name for e in self._tools.values()] + list(specs.keys())
+        matched = next((name for name in candidates if name.lower() == target_low), None)
+        if matched is None:
+            return False, server_name, 0
+
+        lock = self._server_locks.setdefault(matched, asyncio.Lock())
+        async with lock:
+            removed_keys = [key for key, entry in self._tools.items() if entry.server_name == matched]
+            for key in removed_keys:
+                self._tools.pop(key, None)
+
+            runner = self._runners.pop(matched, None)
+            if runner is not None:
+                runner.stop_event.set()
+                try:
+                    await asyncio.wait_for(runner.task, timeout=1.5)
+                except asyncio.TimeoutError, asyncio.CancelledError:
+                    runner.task.cancel()
+                    try:
+                        await asyncio.wait_for(runner.task, timeout=0.5)
+                    except Exception:
+                        pass
+                except Exception as exc:
+                    logging.getLogger("pocket-agent").warning("MCP disable failed for %s: %s", matched, exc)
+                if runner.session is not None and runner.session in self._sessions:
+                    self._sessions.remove(runner.session)
+
+            self._runtime_conn_cache.pop(matched, None)
+            if runner is None and not removed_keys:
+                return False, matched, 0
+            return True, matched, len(removed_keys)
+
+    def list_server_statuses(self) -> list[MCPServerStatus]:
+        """回傳所有已設定及執行中 MCP 伺服器的狀態清單。"""
+        specs = self._reload_configured_specs()
+        tool_counts: dict[str, int] = {}
+        for entry in self._tools.values():
+            tool_counts[entry.server_name] = tool_counts.get(entry.server_name, 0) + 1
+
+        statuses: list[MCPServerStatus] = []
+        seen: set[str] = set()
+        for name, spec in specs.items():
+            seen.add(name)
+            count = tool_counts.get(name, 0)
+            connected = name in self._runners or count > 0
+            statuses.append(
+                MCPServerStatus(
+                    name=name,
+                    mode=resolve_mcp_server_mode(spec, server_name=name),
+                    connected=connected,
+                    tool_count=count,
+                    description=_infer_server_description(name, spec),
+                    is_sensitive=_resolve_is_sensitive(name, spec),
+                )
+            )
+        for name, count in tool_counts.items():
+            if name in seen:
+                continue
+            statuses.append(
+                MCPServerStatus(
+                    name=name,
+                    mode="eager",
+                    connected=True,
+                    tool_count=count,
+                    description="",
+                    is_sensitive=False,
+                )
+            )
+        return statuses
+
+    def list_lazy_activatable_servers(self) -> list[MCPServerStatus]:
+        """回傳設定為 lazy 且尚未連線、可由 AI 按需啟用的伺服器清單。"""
+        return [s for s in self.list_server_statuses() if s.mode == "lazy" and not s.connected]
 
     async def stop(self, timeout: float = 3.0) -> None:
         runners = list(self._runners.values())
@@ -824,23 +1042,33 @@ class MCPManager:
 
         return StdioServerParameters(command=command, args=resolved_args, env=env_dict)
 
-    def _open_stdio_errlog(self) -> Any:
-        """將 stdio 子行程的 stderr 導向日誌檔案，避免 Windows CREATE_NO_WINDOW 下主控台控制代碼失效。"""
+    def _open_stdio_errlog_handle(self) -> tuple[Any, Callable[[], Any] | None]:
+        """將 stdio 子行程的 stderr 導向日誌檔案並回傳獨立關閉函式，避免單一服務卸載誤關共用資源。"""
         try:
             err_path = log_dir() / "mcp_stdio.log"
             err_path.parent.mkdir(parents=True, exist_ok=True)
             fh = open(err_path, "a", encoding="utf-8")
 
-            async def _close_errlog(*_args: Any) -> None:
+            async def _close_errlog() -> None:
                 try:
                     fh.close()
                 except Exception:
                     pass
 
-            self._exit_stack_closers.append(_close_errlog)
-            return fh
+            return fh, _close_errlog
         except Exception:
-            return sys.stderr
+            return sys.stderr, None
+
+    def _open_stdio_errlog(self) -> Any:
+        """向下相容介面：開啟 stdio errlog 並登記至集中關閉列表。"""
+        fh, close_fn = self._open_stdio_errlog_handle()
+        if close_fn is not None:
+
+            async def _legacy_close(*_args: Any) -> None:
+                await close_fn()
+
+            self._exit_stack_closers.append(_legacy_close)
+        return fh
 
     def _resolve_http_headers(self, name: str, spec: dict) -> dict[str, str] | None:
         """解析遠端 MCP 伺服器的自訂 HTTP Headers 與 Bearer Token。"""
@@ -914,7 +1142,6 @@ class MCPManager:
         stop_event: asyncio.Event,
     ) -> None:
         closers: list[Callable[[], Any]] = []
-        closers_before = len(self._exit_stack_closers)
 
         async def _enter_cm(cm: Any) -> Any:
             res = await cm.__aenter__()
@@ -927,7 +1154,9 @@ class MCPManager:
 
             if norm_transport == "stdio":
                 params = self._resolve_stdio_params(spec)
-                errlog = self._open_stdio_errlog()
+                errlog, close_errlog = self._open_stdio_errlog_handle()
+                if close_errlog is not None:
+                    closers.append(close_errlog)
                 res = await _enter_cm(stdio_client(params, errlog=errlog))
                 read, write = res[0], res[1]
             elif norm_transport == "sse":
@@ -960,12 +1189,6 @@ class MCPManager:
             if not ready_future.done():
                 ready_future.set_result(session)
         except BaseException as exc:
-            while len(self._exit_stack_closers) > closers_before:
-                closer = self._exit_stack_closers.pop()
-                try:
-                    await closer(None, None, None)
-                except Exception:
-                    pass
             for closer in reversed(closers):
                 try:
                     await closer()
@@ -980,12 +1203,6 @@ class MCPManager:
         except asyncio.CancelledError:
             pass
         finally:
-            while len(self._exit_stack_closers) > closers_before:
-                closer = self._exit_stack_closers.pop()
-                try:
-                    await closer(None, None, None)
-                except Exception:
-                    pass
             for closer in reversed(closers):
                 try:
                     await closer()
