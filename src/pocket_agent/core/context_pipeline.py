@@ -43,15 +43,15 @@ class ContextPipeline:
 
         # 2. 若清除工具輸出後仍超限，嘗試以專用 Compactor 進行 LLM 歷史摘要
         if estimated_tokens > self.budget.compact_threshold and len(input_items) > 8:
-            from pocket_agent.core.compaction import HistoryCompactor
+            from pocket_agent.core.compaction import CompactionStatus, HistoryCompactor
 
             compactor = HistoryCompactor(self.engine)
-            new_items, compacted = await compactor.compact_history(
+            new_items, status = await compactor.compact_history(
                 input_items,
                 cancel_check=cancel_check,
                 activity=activity,
             )
-            if compacted:
+            if status is CompactionStatus.SUCCESS:
                 input_items = new_items
                 history[:] = list(new_items)
                 estimated_tokens = self.budget.estimate_items(input_items, instructions, tools)

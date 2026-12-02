@@ -6,6 +6,7 @@ import pytest
 
 from pocket_agent.engines.azure_engine import AzureEngine
 from pocket_agent.engines.base import (
+    EventIncomplete,
     EventText,
     EventThinking,
     EventToolCallDelta,
@@ -76,7 +77,9 @@ def test_chat_engine_does_not_emit_tool_call_done_on_non_tool_calls_finish_reaso
             ),
         ]
         if bad_finish_reason is not None:
-            chunks.append(_make_chunk(finish_reason=bad_finish_reason))
+            chunks.append(_make_chunk(finish_reason=bad_finish_reason, content="部分文字"))
+        if bad_finish_reason == "length":
+            chunks.append(SimpleNamespace(choices=[], usage={"total_tokens": 30, "prompt_tokens": 20}))
 
         fake_stream = _AsyncChunkStream(chunks)
         mock_client = MagicMock()
@@ -90,7 +93,71 @@ def test_chat_engine_does_not_emit_tool_call_done_on_non_tool_calls_finish_reaso
         assert any(isinstance(e, EventToolCallStart) for e in events)
         assert any(isinstance(e, EventToolCallDelta) for e in events)
         assert not any(isinstance(e, EventToolCallDone) for e in events)
+        if bad_finish_reason == "length":
+            assert "".join(e.delta for e in events if isinstance(e, EventText)) == "部分文字"
+            assert events[-2:] == [EventUsage(total_tokens=30, input_tokens=20), EventIncomplete(reason="length")]
+        else:
+            assert not any(isinstance(e, EventIncomplete) for e in events)
         assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "stop"])
+def test_compact_command_only_commits_a_complete_chat_summary(finish_reason):
+    from copy import deepcopy
+    from unittest.mock import PropertyMock
+
+    from openai import NOT_GIVEN
+
+    from pocket_agent.core.agent import Agent
+    from pocket_agent.core.context_budget import ContextUsage
+    from pocket_agent.frontend.cli.commands.core import CommandContext
+    from pocket_agent.frontend.cli.commands.session import CompactCommand
+    from pocket_agent.system.i18n import t
+
+    async def _run():
+        summary = "已完成規劃。"
+        stream = _AsyncChunkStream([_make_chunk(content=summary), _make_chunk(finish_reason=finish_reason)])
+        client = MagicMock()
+        client.chat.completions.create = AsyncMock(return_value=stream)
+        engine = StandardChatCompletionsEngine(client=client, model="gemini-pro")
+        agent = Agent(client=client, mcp=MagicMock(), model="gemini-pro", is_subagent=True)
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"第 {i} 則：" + "背景與需求。" * 400}
+            for i in range(16)
+        ]
+        snapshot = deepcopy(history)
+        usage = ContextUsage(used_tokens=2048, window=8192, source="test", is_estimate=False)
+        agent.history = history
+        agent.context_usage = usage
+        renderer = MagicMock()
+        ctx = CommandContext(agent=agent, state=MagicMock(), reader=MagicMock(), renderer=renderer, tools=[])
+
+        with patch.object(Agent, "engine", new_callable=PropertyMock, return_value=engine):
+            result = await CompactCommand().execute(ctx, "")
+
+        assert result.action == "handled"
+        client.chat.completions.create.assert_awaited_once()
+        assert client.chat.completions.create.await_args.kwargs["tools"] is NOT_GIVEN
+        assert stream.closed
+        message, color = renderer.message.call_args.args
+        if finish_reason == "length":
+            assert agent.history is history
+            assert agent.history == snapshot
+            assert agent.context_usage is usage
+            assert agent.context_usage.used_tokens == 2048
+            assert (message, color) == (t("session_cmd.compact_incomplete"), "yellow")
+            assert all(call.args[1] != "green" for call in renderer.message.call_args_list)
+        else:
+            assert agent.history is not history
+            summary_item = agent.history[0]
+            assert summary_item["is_compaction"] is True
+            assert summary in summary_item["content"]
+            assert summary_item["compacted_range"] == [0, 12]
+            assert agent.history[1:] == snapshot[-4:]
+            assert agent.context_usage is None
+            assert color == "green"
 
     asyncio.run(_run())
 

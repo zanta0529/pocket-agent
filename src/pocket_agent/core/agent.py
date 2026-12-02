@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 from pocket_agent.core.activity import SessionActivityTracker
 from pocket_agent.core.cancellation import run_sync
+from pocket_agent.core.compaction import CompactionStatus, HistoryCompactor
 from pocket_agent.core.context_budget import (
     DEFAULT_CONTEXT_WINDOW,
     SOURCE_DEFAULT,
@@ -639,31 +640,24 @@ class Agent:
         self.scratch_note_paths.clear()
         self.clear_finished_background_jobs()
 
-    async def compact_history(self, keep_recent: int = 4) -> tuple[bool, int, int]:
-        """對目前會話歷史進行主動式高密度摘要壓縮（供 /compact 指令或主動調度使用）。
-
-        回傳 (是否成功, 壓縮前 tokens, 壓縮後 tokens)。
-        嚴格透過 HistoryCompactor 保障 tool call 與 output 成對關聯，絕不拆散。
-        """
+    async def compact_history(self, keep_recent: int = 4) -> tuple[CompactionStatus, int, int]:
+        """回傳壓縮狀態、舊區段估算 tokens、摘要估算 tokens。"""
         self.cancel_requested = False
         if len(self.history) < 4:
-            return False, 0, 0
-
-        from pocket_agent.core.compaction import HistoryCompactor
+            return CompactionStatus.SKIPPED, 0, 0
 
         compactor = HistoryCompactor(self.engine, keep_recent_messages=keep_recent)
-        new_items, compacted = await compactor.compact_history(
+        new_items, status = await compactor.compact_history(
             self.history,
             cancel_check=lambda: self.cancel_requested,
         )
-        if compacted and new_items:
-            summary_item = next((m for m in new_items if m.get("is_compaction")), None)
-            orig_t = summary_item.get("original_tokens", 0) if summary_item else 0
-            comp_t = summary_item.get("compacted_tokens", 0) if summary_item else 0
-            self.history = list(new_items)
-            self.context_usage = None
-            return True, orig_t, comp_t
-        return False, 0, 0
+        if status is not CompactionStatus.SUCCESS:
+            return status, 0, 0
+
+        summary_item = new_items[0]
+        self.history = list(new_items)
+        self.context_usage = None
+        return status, summary_item["original_tokens"], summary_item["compacted_tokens"]
 
     def check_new_workspace_dir(self, path_str: str) -> tuple[str, str, Path | None]:
         """檢查是否能將外部目錄加入工作區。

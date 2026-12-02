@@ -28,6 +28,13 @@ class EventText:
 
 
 @dataclass
+class EventIncomplete:
+    """供應商回報輸出未完成；已串流的文字仍可用於顯示。"""
+
+    reason: str
+
+
+@dataclass
 class EventToolCallStart:
     call_id: str
     name: str

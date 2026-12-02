@@ -6,17 +6,18 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 
 from pocket_agent.core.agent import Agent
-from pocket_agent.core.compaction import HistoryCompactor
+from pocket_agent.core.compaction import CompactionStatus, HistoryCompactor
 from pocket_agent.core.context_budget import ContextBudget
 from pocket_agent.core.context_pipeline import ContextPipeline
-from pocket_agent.engines.base import BaseEngine, EventText
+from pocket_agent.engines.base import BaseEngine, EventIncomplete, EventText
 
 
 class MockSummaryEngine(BaseEngine):
-    def __init__(self, summary_output: str = "這是摘要內容", fail: bool = False):
+    def __init__(self, summary_output: str = "這是摘要內容", fail: bool = False, incomplete: bool = False):
         super().__init__(client=None, model="mock-model")
         self.summary_output = summary_output
         self.fail = fail
+        self.incomplete = incomplete
         self.stream_called = False
 
     async def stream_chat(self, input_items, instructions, tools, reasoning_param=None, cancel_check=None):
@@ -24,6 +25,8 @@ class MockSummaryEngine(BaseEngine):
         if self.fail:
             raise RuntimeError("API 連線失敗")
         yield EventText(self.summary_output)
+        if self.incomplete:
+            yield EventIncomplete(reason="length")
 
 
 def _sample_long_history(keep_idx: int = 1) -> list[dict]:
@@ -69,8 +72,8 @@ def test_compact_history_success():
         compactor = HistoryCompactor(engine, keep_recent_messages=2)
         history = _sample_long_history()
 
-        new_hist, success = await compactor.compact_history(history)
-        assert success is True
+        new_hist, status = await compactor.compact_history(history)
+        assert status is CompactionStatus.SUCCESS
         assert len(new_hist) == 3  # 1 則摘要 + 2 則保留
         assert "高密度摘要" in new_hist[0]["content"]
         assert new_hist[0].get("is_compaction") is True
@@ -83,15 +86,15 @@ def test_compact_history_success():
 
 
 @pytest.mark.parametrize(
-    ("summary_output", "fail"),
+    ("summary_output", "fail", "expected_status"),
     [
-        ("這是摘要內容", True),
-        ("長篇摘要 " * 760, False),
-        ("", False),
+        ("這是摘要內容", True, CompactionStatus.FAILED),
+        ("長篇摘要 " * 760, False, CompactionStatus.SKIPPED),
+        ("", False, CompactionStatus.FAILED),
     ],
 )
-def test_compact_history_fallback_preserves_history(summary_output: str, fail: bool):
-    """串流失敗、壓縮效益不足或空摘要時，應保持原始歷史不變並回傳 False。"""
+def test_compact_history_fallback_preserves_history(summary_output: str, fail: bool, expected_status: CompactionStatus):
+    """串流失敗、壓縮效益不足或空摘要時，應保持原始歷史並區分原因。"""
 
     async def _test():
         engine = MockSummaryEngine(summary_output=summary_output, fail=fail)
@@ -99,9 +102,10 @@ def test_compact_history_fallback_preserves_history(summary_output: str, fail: b
         history = _sample_long_history()
         orig_snapshot = [dict(m) for m in history]
 
-        new_hist, success = await compactor.compact_history(history)
+        new_hist, status = await compactor.compact_history(history)
         assert engine.stream_called is True
-        assert success is False
+        assert status is expected_status
+        assert new_hist is history
         assert new_hist == orig_snapshot
 
     asyncio.run(_test())
@@ -135,10 +139,10 @@ def test_compact_history_mid_stream_cancel_aborts_cleanly():
 
         engine_mid_cancel = MidStreamCancelEngine()
         compactor_cancel = HistoryCompactor(engine_mid_cancel, keep_recent_messages=2)
-        new_hist, success = await compactor_cancel.compact_history(history, cancel_check=lambda: cancelled)
+        new_hist, status = await compactor_cancel.compact_history(history, cancel_check=lambda: cancelled)
         assert stream_entered is True
         assert stream_closed is True
-        assert success is False
+        assert status is CompactionStatus.CANCELLED
         assert new_hist is history
         assert new_hist == orig_snapshot
 
@@ -196,7 +200,10 @@ def test_ensure_paired_tool_calls():
     assert cleaned[3]["role"] == "assistant"
 
 
-def test_agent_compact_history_and_cli_command():
+@pytest.mark.parametrize("locale", ["zh_TW", "en_US"])
+def test_agent_compact_history_and_cli_command(locale: str):
+    from pocket_agent.system.i18n import get_locale, set_locale
+
     async def _test():
         from pocket_agent.frontend.cli.commands.core import CommandContext
         from pocket_agent.frontend.cli.commands.session import CompactCommand
@@ -208,8 +215,8 @@ def test_agent_compact_history_and_cli_command():
             agent.history = _sample_long_history(1)
 
             # 1. 測試 Agent.compact_history 直接更新 agent.history
-            success, orig, comp = await agent.compact_history(keep_recent=2)
-            assert success is True
+            status, orig, comp = await agent.compact_history(keep_recent=2)
+            assert status is CompactionStatus.SUCCESS
             assert orig > comp
             assert len(agent.history) == 3
             assert "高密度" in agent.history[0]["content"]
@@ -228,10 +235,21 @@ def test_agent_compact_history_and_cli_command():
             res = await cmd.execute(ctx, "")
             assert res.action == "handled"
             assert len(agent.history) == 3
-            renderer.message.assert_called()
-            last_msg = renderer.message.call_args[0][0]
-            assert "已壓縮" in last_msg
-            assert "釋放約" in last_msg
+            summary_item = agent.history[0]
+            old_tokens = summary_item["original_tokens"]
+            summary_tokens = summary_item["compacted_tokens"]
+            saved = old_tokens - summary_tokens
+            assert old_tokens == orig and summary_tokens == comp
+            last_msg, color = renderer.message.call_args.args
+            assert color == "green"
+            if locale == "zh_TW":
+                assert "整段對話：6 則 → 3 則" in last_msg
+                assert f"舊區段（約 {old_tokens:,} tokens）→ 摘要（約 {summary_tokens:,} tokens）" in last_msg
+                assert f"釋放約 {saved:,} tokens" in last_msg
+            else:
+                assert "Whole conversation: 6 → 3 messages" in last_msg
+                assert f"older messages (~{old_tokens:,} tokens) → summary (~{summary_tokens:,} tokens)" in last_msg
+                assert f"saved ~{saved:,} tokens" in last_msg
 
             # 3. 測試歷程不足 6 則時提示無需壓縮
             agent.history = [
@@ -240,6 +258,73 @@ def test_agent_compact_history_and_cli_command():
             ]
             await cmd.execute(ctx, "")
             assert len(agent.history) == 2
+
+    previous_locale = get_locale()
+    try:
+        set_locale(locale)
+        asyncio.run(_test())
+    finally:
+        set_locale(previous_locale)
+
+
+@pytest.mark.parametrize(
+    ("fail", "expected_key", "expected_color"),
+    [
+        (True, "session_cmd.compact_generation_failed", "red"),
+        (False, "session_cmd.compact_no_gain", "yellow"),
+    ],
+)
+def test_compact_command_distinguishes_generation_failure_from_low_gain(
+    fail: bool,
+    expected_key: str,
+    expected_color: str,
+):
+    from pocket_agent.frontend.cli.commands.core import CommandContext
+    from pocket_agent.frontend.cli.commands.session import CompactCommand
+    from pocket_agent.system.i18n import t
+
+    async def _test():
+        agent = Agent(client=MagicMock(), mcp=MagicMock(), model="mock-model")
+        history = _sample_long_history()
+        agent.history = history
+        engine = MockSummaryEngine(summary_output="長篇摘要 " * 760, fail=fail)
+        renderer = MagicMock()
+        ctx = CommandContext(agent=agent, state=MagicMock(), reader=MagicMock(), renderer=renderer, tools=[])
+
+        with patch.object(Agent, "engine", new_callable=PropertyMock, return_value=engine):
+            result = await CompactCommand().execute(ctx, "")
+
+        assert result.action == "handled"
+        assert engine.stream_called
+        assert agent.history is history
+        assert t("session_cmd.compact_generation_failed") != t("session_cmd.compact_no_gain")
+        renderer.message.assert_called_with(t(expected_key), expected_color)
+
+    asyncio.run(_test())
+
+
+def test_context_pipeline_discards_incomplete_summary_and_uses_sliding_window():
+    async def _test():
+        partial_summary = "不應保留的半截摘要"
+        engine = MockSummaryEngine(summary_output=partial_summary, incomplete=True)
+        pipeline = ContextPipeline(ContextBudget(window=1000, reserve_output=0, safety_margin=0), engine)
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"訊息 {i}：" + "背景資料" * 125}
+            for i in range(6)
+        ] + [{"role": "user" if i % 2 == 0 else "assistant", "content": f"最近訊息 {i}"} for i in range(10)]
+        original = list(history)
+
+        result = await pipeline.prepare(list(history), history, instructions="", tools=[], cancel_check=lambda: False)
+
+        assert engine.stream_called
+        assert result.overflow_error is None
+        assert result.input_items == history
+        assert len(history) == 12
+        assert history[0] == original[0]
+        assert history[1]["role"] == "system"
+        assert "對話歷史已被系統自動截斷" in history[1]["content"]
+        assert history[2:] == original[-10:]
+        assert not any(item.get("is_compaction") or partial_summary in item["content"] for item in history)
 
     asyncio.run(_test())
 
