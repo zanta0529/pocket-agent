@@ -420,6 +420,37 @@ class NewCommand(CliCommand):
         if saved_msg:
             info += f"\n  {saved_msg}"
         ctx.renderer.message(info, "green")
+
+        from pocket_agent.core.scheduler import ScheduleManager
+
+        sched_mgr = getattr(ctx.agent, "scheduler", None)
+        if isinstance(sched_mgr, ScheduleManager):
+            active_scheds = sched_mgr.list_active()
+            if active_scheds:
+                ctx.renderer.message(
+                    t("session_cmd.new_active_schedules_notice", count=len(active_scheds)),
+                    "yellow",
+                )
+                keep_label = t("session_cmd.new_schedules_keep")
+                stop_label = t("session_cmd.new_schedules_stop")
+                choice = await ctx.reader.choose(
+                    t("session_cmd.new_schedules_prompt"),
+                    [keep_label, stop_label],
+                )
+                if choice == stop_label:
+                    stopped = await ctx.agent.cancel_all_schedules()
+                    from pocket_agent.frontend.cli.commands.schedule import sync_schedule_state
+
+                    sync_schedule_state(ctx)
+                    ctx.renderer.message(
+                        t("session_cmd.new_schedules_stopped", count=stopped),
+                        "yellow",
+                    )
+                else:
+                    ctx.renderer.message(
+                        t("session_cmd.new_schedules_kept", count=len(active_scheds)),
+                        "dim",
+                    )
         return CommandResult()
 
 

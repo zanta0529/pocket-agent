@@ -22,6 +22,7 @@
 
 ### 📑 目錄 (Table of Contents)
 
+- [🆕 本次改版重點 (What's New)](#-本次改版重點-whats-new)
 - [🚀 初次安裝與快速啟動 (Installation & First Run)](#-初次安裝與快速啟動-installation--first-run)
   - [一鍵安裝 (One-Line Install)](#一鍵安裝-one-line-install)
   - [首次設定精靈 (First-Time Setup)](#首次設定精靈-first-time-setup)
@@ -43,6 +44,22 @@
 - [📦 發布與建置 (Build & Deployment)](#-發布與建置-build--deployment)
 - [⚠️ 免責聲明 (Disclaimer)](#️-免責聲明-disclaimer)
 - [📜 授權條款 (License)](#-授權條款-license)
+
+---
+
+## 🆕 本次改版重點 (What's New)
+
+### 重點摘要
+
+- **新增功能 — 會話內背景排程引擎 (`/schedule`)**：
+  - **單次計時與 5 欄位 Cron 週期排程**：支援零 Token 結構化語法（`/schedule in 5m ...`、`/schedule every "*/10 * * * *" ...`），亦支援直接輸入自然語言（例如 `/schedule 每 10 分鐘幫我查一次 CI 狀態`）交由主代理透過 `schedule_task`／`manage_schedule` 工具自動解析建立。
+  - **雙執行策略（純提醒 vs 背景唯讀子代理）**：預設為 **0 Token 純提醒通知**；加上 `--bg <subagent>`（如 `verifier`、`researcher`、`finder`）即可在到期時於背景啟動唯讀子代理巡檢或研究，並沿用 `/jobs show` 與 `/jobs collect` 管理報告，不污染主對話 Context。
+- **安全防護與互動體驗升級**：
+  - **唯讀隔離與防重疊機制**：排程啟動的子代理嚴格繼承唯讀免確認工具白名單（`on_confirm=None`）；若前一次觸發的子代理仍在執行中，會自動略過本次觸發以避免疊加消耗配額，並內建最小間隔、活躍數量上限與 Cron 預設執行次數上限保護。
+  - **即時狀態列與 `/new` 貼心確認**：底部狀態列即時顯示活躍排程數與下次觸發時間，觸發時以非侵入式通知提示；執行 `/new` 開啟新對話時，若仍有進行中的排程會主動提示，讓您選擇「保留繼續」或「一鍵停止」。
+- **適用邊界與向下相容**：
+  - **會話內生命週期**：排程僅於目前 CLI 開啟期間有效，正常離開或 `/exit` 時自動收斂停止（不含離線常駐 Daemon）。
+  - **零新增第三方依賴**：Cron 解析與排程管理完全以 Python 3.14 標準庫實作，完全向下相容既有 `config.json`、`mcp_config.yaml` 與簽章會話紀錄。
 
 ---
 
@@ -186,6 +203,7 @@ pocket setup
 - `/parallel <name:task> | <name:task>`：於前景平行啟動多個子代理進行分工（Map 階段），並由背景自動總結彙整成單一最終報告（Reduce 階段）。_注意：代理間請使用直線符號 `|` 分隔_。
 - `/bg <name> <任務>`：**非阻塞背景子代理**——於背景啟動唯讀子代理執行研究任務（最多同時 3 個），終端機立即交還輸入框，可持續進行其他前景對話。
 - `/jobs [list | all | show [id] | collect [id|all] | cancel <id|all> | clear]`：管理背景子代理工作；預設僅顯示執行中與待取回項目，`all` 查看完整歷史，`show`／`collect` 省略 `id` 時開啟互動選單（`show` 僅預覽不耗用主對話 Token，`collect` 將完成報告注入主對話歷史，或用 `collect all` 一次全收），`clear` 清除已結束紀錄。
+- `/schedule [in <時間> [--bg <子代理>] <內容> | every "<cron>" [--bg <子代理>] [--max <次數>] [--exact] <內容> | list | all | pause [id] | resume [id] | cancel [id|all] | clear | <自然語言>]`：**會話內背景排程**——建立零 Token 單次計時器或 5 欄位 Cron 週期排程（支援純提醒或唯讀背景子代理），亦可直接輸入自然語言交由主代理自動建立；僅於本次 CLI 開啟期間有效，執行 `/new` 時可選擇保留或停止。
 - `/skills [name]`：列出當前所有可用的全域與專案專屬技能 (Skills)，或檢視特定技能 SOP。
 - `/learn`：由 AI 分析當前對話脈絡，互動式萃取並存為可重複呼叫的新技能。
 

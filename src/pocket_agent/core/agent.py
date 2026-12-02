@@ -27,6 +27,7 @@ from pocket_agent.core.context_budget import (
     resolve_context_window,
 )
 from pocket_agent.core.files import FileUploader
+from pocket_agent.core.scheduler import ScheduledJob, ScheduleManager, schedule_tools
 from pocket_agent.core.subagents import (
     BUILTIN_READONLY_SUBAGENT_TOOLS,
     STATEFUL_MCP_SERVER_NAMES,
@@ -369,6 +370,7 @@ class Agent:
         self.background_jobs: BackgroundSubagentManager | None = (
             None if is_subagent else BackgroundSubagentManager(self)
         )
+        self.scheduler: ScheduleManager | None = None if is_subagent else ScheduleManager(self)
 
         # 串流回呼：callable(kind, data)，從背景 asyncio thread 呼叫，
         # GUI 端需自行轉回主執行緒。kind 與 data 的對應：
@@ -627,6 +629,9 @@ class Agent:
         if self._current_task is not None and not self._current_task.done():
             self._current_task.cancel()
 
+        if self.scheduler is not None:
+            await self.scheduler.shutdown(timeout=timeout)
+
         if self.background_jobs is not None:
             await self.background_jobs.shutdown(timeout=timeout)
 
@@ -720,6 +725,7 @@ class Agent:
         self.last_files.clear()
         self.scratch_note_paths.clear()
         self.clear_finished_background_jobs()
+        self.clear_finished_schedules()
 
     async def compact_history(self, keep_recent: int = 4) -> tuple[CompactionStatus, int, int]:
         """回傳壓縮狀態、舊區段估算 tokens、摘要估算 tokens。"""
@@ -900,6 +906,77 @@ class Agent:
             return 0
         return self.background_jobs.clear_finished()
 
+    def create_schedule(
+        self,
+        *,
+        prompt: str,
+        duration_seconds: int | None = None,
+        cron_expression: str | None = None,
+        mode: str = "notify",
+        subagent_name: str | None = None,
+        max_iterations: int | None = None,
+        exact_timing: bool = False,
+        cancel_on_job_id: str | None = None,
+    ) -> ScheduledJob:
+        """公開介面：建立會話內背景排程（單次計時或 Cron）。"""
+        if self.scheduler is None:
+            raise RuntimeError("子代理不可建立背景排程。")
+        return self.scheduler.create(
+            prompt=prompt,
+            duration_seconds=duration_seconds,
+            cron_expression=cron_expression,
+            mode=mode,
+            subagent_name=subagent_name,
+            max_iterations=max_iterations,
+            exact_timing=exact_timing,
+            cancel_on_job_id=cancel_on_job_id,
+        )
+
+    def list_schedules(self) -> list[ScheduledJob]:
+        if self.scheduler is None:
+            return []
+        return self.scheduler.list_schedules()
+
+    def list_active_schedules(self) -> list[ScheduledJob]:
+        if self.scheduler is None:
+            return []
+        return self.scheduler.list_active()
+
+    def get_schedule(self, schedule_id: str) -> ScheduledJob | None:
+        if self.scheduler is None:
+            return None
+        return self.scheduler.get(schedule_id)
+
+    def schedule_counts(self) -> tuple[int, int]:
+        if self.scheduler is None:
+            return 0, 0
+        return self.scheduler.counts()
+
+    def pause_schedule(self, schedule_id: str) -> bool:
+        if self.scheduler is None:
+            return False
+        return self.scheduler.pause(schedule_id)
+
+    def resume_schedule(self, schedule_id: str) -> bool:
+        if self.scheduler is None:
+            return False
+        return self.scheduler.resume(schedule_id)
+
+    async def cancel_schedule(self, schedule_id: str) -> bool:
+        if self.scheduler is None:
+            return False
+        return await self.scheduler.cancel(schedule_id)
+
+    async def cancel_all_schedules(self) -> int:
+        if self.scheduler is None:
+            return 0
+        return await self.scheduler.cancel_all()
+
+    def clear_finished_schedules(self) -> int:
+        if self.scheduler is None:
+            return 0
+        return self.scheduler.clear_finished()
+
     async def extract_skill(self) -> str:
         """非同步呼叫 LLM 總結對話為 Skill Markdown。"""
         from pocket_agent.core.auto_learn import AutoLearnService
@@ -1039,6 +1116,10 @@ class Agent:
             tools.append(run_subagents_parallel)
             tools += subagent_tools()
             tools += background_subagent_tools()
+            readonly_subs = [
+                a["name"] for a in list_subagents() if self.resolve_readonly_subagent_tools(a.get("allowed_tools"))
+            ]
+            tools += schedule_tools(readonly_subagents=readonly_subs)
 
         if extra_tools:
             tools.extend(extra_tools)

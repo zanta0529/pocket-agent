@@ -50,6 +50,8 @@
     "phase_executor_banner": "↳ Handed off to [Executor · {model} ({effort})]",
     "phase_replan_banner": "↻ [Re-plan {attempt}/{max_replans}] Executor reported an issue, returning to Planner ({model})...",
     "toolbar_update_ready": " · ✨ Update ({version}) ready",
+    "toolbar_schedules": " · ⏰ {count} sched",
+    "toolbar_schedules_next": " · ⏰ {count} sched ({next_time})",
     "toolbar_bg_running": " · BG {running} running",
     "toolbar_bg_done": " · BG {done} ready",
     "toolbar_bg_both": " · BG {running} running/{done} ready",
@@ -204,6 +206,15 @@
     "reasoning_role_executor": "Set Auto-Route Executor reasoning effort",
     "mcp_sub_enable": "Hot-mount an inactive MCP server for this session",
     "mcp_sub_disable": "Hot-unload an active MCP server for this session",
-    "mcp_sub_toggle": "Interactively toggle MCP servers on/off"
+    "mcp_sub_toggle": "Interactively toggle MCP servers on/off",
+    "schedule_sub_in": "Create a one-shot timer (/schedule in 5m [--bg <subagent>] <prompt>)",
+    "schedule_sub_every": "Create a recurring Cron schedule (/schedule every \"*/10 * * * *\" <prompt>)",
+    "schedule_sub_list": "List active session schedules",
+    "schedule_sub_all": "List full schedule history",
+    "schedule_sub_pause": "Pause an active schedule",
+    "schedule_sub_resume": "Resume a paused schedule",
+    "schedule_sub_cancel": "Cancel active schedule(s)",
+    "schedule_sub_clear": "Clear finished schedule records",
+    "schedule_all_cancel": "Cancel all {count} active schedule(s)"
   }
 }

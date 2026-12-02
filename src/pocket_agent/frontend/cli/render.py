@@ -290,6 +290,14 @@ def toolbar(state: CliState, width: int) -> FormattedText:
     if getattr(state, "staged_update_version", None):
         status_parts.append(t("cli.toolbar_update_ready", version=state.staged_update_version))
 
+    sched_count = getattr(state, "active_schedules_count", 0)
+    if isinstance(sched_count, int) and not isinstance(sched_count, bool) and sched_count > 0:
+        next_time = str(getattr(state, "next_schedule_time", "") or "").strip()
+        if next_time:
+            status_parts.append(t("cli.toolbar_schedules_next", count=sched_count, next_time=next_time))
+        else:
+            status_parts.append(t("cli.toolbar_schedules", count=sched_count))
+
     status_suffix = plain("".join(status_parts))
     model_budget = max(0, width - cell_len(status_suffix))
     if model_budget > 0:

@@ -22,6 +22,7 @@ Its key advantage is **OAuth PKCE authentication directly integrated with the Ch
 
 ### 📑 Table of Contents
 
+- [🆕 What's New](#-whats-new)
 - [🚀 Installation & First Run](#-installation--first-run)
   - [One-Line Install](#one-line-install)
   - [First-Time Setup](#first-time-setup)
@@ -43,6 +44,22 @@ Its key advantage is **OAuth PKCE authentication directly integrated with the Ch
 - [📦 Build & Deployment](#-build--deployment)
 - [⚠️ Disclaimer](#️-disclaimer)
 - [📜 License](#-license)
+
+---
+
+## 🆕 What's New
+
+### Key Highlights
+
+- **New Feature — Session-Scoped Background Scheduling (`/schedule`)**:
+  - **One-Shot Timers & 5-Field Cron**: Run `/schedule in 5m ...` for one-off reminders or `/schedule every "*/10 * * * *" ...` for recurring schedules using zero-token structured syntax, or describe your intent in natural language (`/schedule check CI every 10 minutes`) and let the agent configure it via `schedule_task` / `manage_schedule`.
+  - **Dual Execution Modes**: Choose between **0-token pure reminders** (`notify`) and **read-only background subagents** (`--bg <subagent>`, e.g., `verifier`, `researcher`, `finder`), reusing `/jobs show` and `/jobs collect` without polluting main conversation context.
+- **Safety Guardrails & Interactive UX**:
+  - **Read-Only & Non-Overlap Protection**: Scheduled subagents strictly inherit read-only tool allowlists (`on_confirm=None`), automatically skip overlapping runs when a previous job is still active, and enforce minimum intervals, active schedule caps, and default Cron iteration limits.
+  - **Live Status & Session Handoff**: Displays active schedule count and next trigger time in the bottom toolbar, delivers non-invasive terminal notifications, and prompts interactively to **keep or stop** active schedules when switching to a fresh session with `/new`.
+- **Scope & Compatibility**:
+  - **Session-Scoped Lifecycle**: Schedules run inside the active CLI process and stop cleanly on `/exit` (no offline OS daemon required).
+  - **Zero New Dependencies**: Built purely on the Python 3.14 standard library, preserving full backward compatibility with existing `config.json`, `mcp_config.yaml`, and signed `sessions/*.json`.
 
 ---
 
@@ -186,6 +203,7 @@ Type any of the following `/` commands at the prompt:
 - `/parallel <name:task> | <name:task>`: Run multiple subagents in parallel in the foreground (Map) and automatically synthesize their reports into one final summary (Reduce). _Separate tasks with `|`_.
 - `/bg <name> <task>`: **Non-blocking Background Subagent** — launches a strictly read-only subagent in the background (up to 3 concurrent jobs) and immediately returns the prompt so you can keep chatting.
 - `/jobs [list | all | show [id] | collect [id|all] | cancel <id|all> | clear]`: Manage background subagent jobs; defaults to active/uncollected jobs (`all` shows full history, `show`/`collect` open an interactive selector when `id` is omitted, `show` previews results without spending main-context tokens, `collect` injects completed reports into main conversation history or use `collect all`, and `clear` removes finished records).
+- `/schedule [in <duration> [--bg <subagent>] <prompt> | every "<cron>" [--bg <subagent>] [--max <n>] [--exact] <prompt> | list | all | pause [id] | resume [id] | cancel [id|all] | clear | <natural language>]`: **Session-Scoped Background Scheduling** — create 0-token one-shot timers or 5-field Cron schedules (pure reminders or read-only background subagent runs), or describe a schedule in natural language for the agent to configure. Active schedules are bounded to the running CLI session and can be kept or stopped interactively on `/new`.
 - `/skills [name]`: List all available global and workspace skills, or view a specific skill's SOP.
 - `/learn`: Analyze recent conversation context and interactively extract a reusable skill.
 

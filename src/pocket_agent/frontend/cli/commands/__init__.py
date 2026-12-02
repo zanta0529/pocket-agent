@@ -18,6 +18,7 @@ from pocket_agent.frontend.cli.commands.misc import (
     UpdateCommand,
     UsageCommand,
 )
+from pocket_agent.frontend.cli.commands.schedule import ScheduleCommand
 from pocket_agent.frontend.cli.commands.session import (
     ActivityCommand,
     CompactCommand,
@@ -81,6 +82,7 @@ def _build_registry() -> CliCommandRegistry:
     registry.register("agents", AgentsCommand())
     registry.register("bg", BgCommand())
     registry.register("jobs", JobsCommand())
+    registry.register("schedule", ScheduleCommand())
     registry.register("subagent", SubagentCommand())
     registry.register("parallel", ParallelCommand())
     mcp_cmd = McpCommand()
