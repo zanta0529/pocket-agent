@@ -11,11 +11,14 @@ from pocket_agent.engines.azure_engine import AzureEngine
 from pocket_agent.engines.cerebras_engine import CerebrasEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
 from pocket_agent.engines.factory import EngineFactory
+from pocket_agent.engines.gemini_engine import GeminiEngine
 from pocket_agent.system.auth import CODEX_BASE_URL, fetch_available_models, get_provider_client
 from pocket_agent.system.config import DEFAULT_CONFIG, AuthException, EnvConfigProvider, MissingKeyException, config
 from pocket_agent.system.constants import (
     PROVIDER_AZURE,
     PROVIDER_CEREBRAS,
+    PROVIDER_GEMINI,
+    PROVIDER_GEMINI_OAUTH,
     PROVIDER_OLLAMA,
     PROVIDER_OPENAI_COMPATIBLE,
     SENSITIVE_ENV_EXACT_KEYS,
@@ -113,6 +116,14 @@ def test_engine_factory_creates_provider_engines():
     assert cer.provider_name == PROVIDER_CEREBRAS
     assert cer.supports_image_generation is False
     assert cer.supports_stream_usage is False
+
+    gem = EngineFactory.create(PROVIDER_GEMINI, dummy_client, "gemini-4-neon")
+    assert isinstance(gem, GeminiEngine)
+    assert gem.supports_reasoning_effort is True
+
+    gem_oauth = EngineFactory.create(PROVIDER_GEMINI_OAUTH, dummy_client, "gemini-4-hydrogen")
+    assert isinstance(gem_oauth, GeminiEngine)
+    assert gem_oauth.supports_reasoning_effort is True
 
 
 # ── Azure OpenAI Provider ─────────────────────────────────

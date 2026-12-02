@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from pocket_agent.system import paths
 from pocket_agent.system.constants import (
+    DEFAULT_AUTO_ROUTE_MAX_REPLANS,
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_HOUSEKEEPING_BACKUP_MAX_SIZE_MB,
@@ -71,6 +72,11 @@ DEFAULT_CONFIG = {
     "active_provider": "openai",
     "active_model": "gpt-6-astra",
     "locale": "zh_TW",
+    "auto_route": {
+        "enabled": False,
+        "max_replans": DEFAULT_AUTO_ROUTE_MAX_REPLANS,
+        "profiles": {},
+    },
     "system": {
         "max_tool_rounds": DEFAULT_MAX_TOOL_ROUNDS,
         "reasoning_effort": DEFAULT_REASONING_EFFORT,

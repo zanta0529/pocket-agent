@@ -6,6 +6,7 @@ from pocket_agent.engines.azure_engine import AzureEngine
 from pocket_agent.engines.base import BaseEngine
 from pocket_agent.engines.cerebras_engine import CerebrasEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
+from pocket_agent.engines.gemini_engine import GeminiEngine
 from pocket_agent.engines.groq_engine import GroqEngine
 from pocket_agent.engines.mistral_engine import MistralEngine
 from pocket_agent.engines.ollama_engine import OllamaChatEngine
@@ -36,8 +37,8 @@ ENGINE_MAP = {
     PROVIDER_OPENROUTER: OpenRouterEngine,
     PROVIDER_OPENAI: OpenAIResponsesEngine,
     PROVIDER_OPENAI_API: OpenAIResponsesEngine,
-    PROVIDER_GEMINI: StandardChatCompletionsEngine,
-    PROVIDER_GEMINI_OAUTH: StandardChatCompletionsEngine,
+    PROVIDER_GEMINI: GeminiEngine,
+    PROVIDER_GEMINI_OAUTH: GeminiEngine,
     PROVIDER_GROQ: GroqEngine,
     PROVIDER_MISTRAL: MistralEngine,
     PROVIDER_SAMBANOVA: SambaNovaEngine,

@@ -22,6 +22,8 @@ from pocket_agent.core.subagents import (
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.extensions.skills import call_skill_tool, is_skill_tool
 from pocket_agent.system.constants import (
+    AUTO_ROUTE_HANDOFF_TOOL,
+    AUTO_ROUTE_REPORT_TOOL,
     DEFAULT_BG_JOB_TASK_PREVIEW_CHARS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
     TOOL_NOT_FOUND_PREFIX,
@@ -83,6 +85,7 @@ class ToolExecutionResult:
     existed_before: bool | None = None
     short_circuit: bool = False
     ok_override: bool | None = None
+    stop_loop: bool = False
 
 
 class ToolHandler(ABC):
@@ -109,6 +112,44 @@ class ToolHandler(ABC):
     @abstractmethod
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
         """執行工具並回傳統一結果。"""
+
+
+class HandoffToExecutorHandler(ToolHandler):
+    """Auto-Route Planner 交棒給 Executor 執行之內部控制工具轉接器。"""
+
+    def matches(self, name: str) -> bool:
+        return name == AUTO_ROUTE_HANDOFF_TOOL
+
+    async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        plan = str(args.get("plan") or "").strip()
+        if not plan:
+            return ToolExecutionResult(output="[ERROR] plan 參數不可為空。")
+        agent._phase_signal = {
+            "type": "handoff",
+            "plan": plan,
+            "replan_criteria": str(args.get("replan_criteria") or "").strip(),
+            "summary": str(args.get("summary") or "").strip(),
+        }
+        return ToolExecutionResult(output="[AUTO_ROUTE] 已交棒給 Executor 執行。", stop_loop=True)
+
+
+class ReportToPlannerHandler(ToolHandler):
+    """Auto-Route Executor 內部回報 Planner 重新規劃之控制工具轉接器。"""
+
+    def matches(self, name: str) -> bool:
+        return name == AUTO_ROUTE_REPORT_TOOL
+
+    async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        issue = str(args.get("issue") or "").strip()
+        if not issue:
+            return ToolExecutionResult(output="[ERROR] issue 參數不可為空。")
+        agent._phase_signal = {
+            "type": "replan",
+            "issue": issue,
+            "completed_steps": str(args.get("completed_steps") or "").strip(),
+            "evidence": str(args.get("evidence") or "").strip(),
+        }
+        return ToolExecutionResult(output="[AUTO_ROUTE] 已內部回報給 Planner 重新規劃。", stop_loop=True)
 
 
 class SkillToolHandler(ToolHandler):
@@ -518,6 +559,8 @@ class ToolRegistry:
 
 default_tool_registry = ToolRegistry(
     handlers=[
+        HandoffToExecutorHandler(),
+        ReportToPlannerHandler(),
         SkillToolHandler(),
         ParallelSubagentsToolHandler(),
         AskQuestionToolHandler(),

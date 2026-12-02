@@ -34,6 +34,13 @@ class CliState:
     bg_jobs_running: int = 0
     bg_jobs_done: int = 0
     bg_job_summaries: list[dict[str, object]] = field(default_factory=list)
+    auto_route_enabled: bool = False
+    planner_model: str = ""
+    planner_effort: str = "auto"
+    executor_model: str = ""
+    executor_effort: str = "auto"
+    active_phase: str | None = None
+    last_turn_route_summary: str = ""
 
     def add_files(self, paths: list[str]) -> list[str]:
         # Validate the whole batch before committing, including readability.

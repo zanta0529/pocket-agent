@@ -48,6 +48,18 @@ class UsageCommand(CliCommand):
         if args:
             raise ValueError(t("misc_cmd.usage_no_args"))
         ctx.renderer.message(t("misc_cmd.usage_tokens", tokens=ctx.state.session_tokens), "cyan")
+        if getattr(ctx.state, "auto_route_enabled", False):
+            ctx.renderer.message(
+                t(
+                    "misc_cmd.usage_auto_route",
+                    provider=ctx.state.provider,
+                    planner=ctx.state.planner_model,
+                    planner_effort=str(ctx.state.planner_effort or "auto").capitalize(),
+                    executor=ctx.state.executor_model,
+                    executor_effort=str(ctx.state.executor_effort or "auto").capitalize(),
+                ),
+                "cyan",
+            )
 
         usage = getattr(ctx.agent, "context_usage", None)
         if usage is None:

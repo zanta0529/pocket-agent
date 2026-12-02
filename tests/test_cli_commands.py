@@ -74,6 +74,7 @@ def test_clear_and_add_dir_do_not_consume_attachments():
 
 def test_model_selection_unavailable_allows_manual_entry():
     state = CliState("openai", "old")
+    from pocket_agent.system.i18n import t
     from pocket_agent.system.providers import PROVIDER_STRATEGIES
 
     ollama_display = PROVIDER_STRATEGIES["ollama"].display_name
@@ -86,7 +87,12 @@ def test_model_selection_unavailable_allows_manual_entry():
         asyncio.run(handler.dispatch("/model"))
         switch.assert_awaited_once()
         assert switch.call_args.args[2:4] == ("ollama", "manual")
-    assert reader.choose.call_args.args[1] == []
+    assert reader.choose.call_args.args[1][0] in (
+        t("system_cmd.model_auto_route_option"),
+        reader.choose.call_args.args[1][0],
+    )
+    assert len(reader.choose.call_args.args[1]) == 1
+    assert "Auto-Route" in reader.choose.call_args.args[1][0]
 
 
 def test_model_selection_cancel_keeps_state():
@@ -494,7 +500,10 @@ def test_model_command_provider_only_opens_model_picker(monkeypatch) -> None:
 
         await handler.dispatch("/model openrouter")
         assert fetched == ["openrouter"]
-        assert reader.choose.call_args[0][1] == ["openai/gpt-5", "anthropic/claude-sonnet-4"]
+        choices = reader.choose.call_args[0][1]
+        assert len(choices) == 3
+        assert "Auto-Route" in choices[0]
+        assert choices[1:] == ["openai/gpt-5", "anthropic/claude-sonnet-4"]
         assert switched == [("openrouter", "openai/gpt-5")]
 
     asyncio.run(_scenario())

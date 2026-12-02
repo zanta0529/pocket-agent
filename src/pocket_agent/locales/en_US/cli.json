@@ -14,6 +14,9 @@
     "sensitive_session_warning": "【Security Notice】This session involves sensitive diagnostics and will not be persisted to disk per security policy.",
     "status_starting": "Starting...",
     "status_thinking": "Thinking...",
+    "status_planning": "Planner planning...",
+    "status_executing": "Executor running...",
+    "status_replanning": "Planner re-planning...",
     "status_completed": "Completed",
     "status_error": "Error",
     "status_failed": "Failed",
@@ -32,11 +35,17 @@
     "mcp_partial_ready": "MCP partially ready: {ready} succeeded ({tools} tool(s) loaded); {failed} failed.",
     "mcp_init_failed": "MCP initialization failed, please check settings or errors above.",
     "welcome_status": "[ {provider} ] {model} · {tool_count} MCP tool(s) · Ready",
+    "welcome_status_auto_route": "[ {provider} ] Auto-Route (Planner: {planner} [{planner_effort}] → Executor: {executor} [{executor_effort}]) · {tool_count} MCP tool(s) · Ready",
     "welcome_shortcuts": "/ Commands · @ Files · Tab Complete · Shift+Tab Accept-edits · Enter Send · Esc+Enter Newline",
     "reply_footer": "Completed in {seconds:.1f}s · {tokens} tokens",
+    "reply_footer_route": " · Auto-Route ({summary})",
     "toolbar_pending": "Files {count}",
     "toolbar_quota": " · Quota ${used:.3f}/${limit:.3f}",
     "toolbar_reasoning": " · Reasoning: {reasoning} · Accept-edits: {accept}",
+    "toolbar_accept_only": " · Accept-edits: {accept}",
+    "phase_planner_banner": "◆ [Planner · {model} ({effort})]",
+    "phase_executor_banner": "↳ Handed off to [Executor · {model} ({effort})]",
+    "phase_replan_banner": "↻ [Re-plan {attempt}/{max_replans}] Executor reported an issue, returning to Planner ({model})...",
     "toolbar_update_ready": " · ✨ Update ({version}) ready",
     "toolbar_bg_running": " · BG {running} running",
     "toolbar_bg_done": " · BG {done} ready",
@@ -189,6 +198,8 @@
     "session_sub_prune": "Clean up expired or excess sessions",
     "attachments_sub_clear": "Clear pending attachment queue",
     "attachments_sub_remove": "Remove a pending attachment by index",
-    "prune_opt_keep": "Keep only latest N sessions (e.g. --keep 20)"
+    "prune_opt_keep": "Keep only latest N sessions (e.g. --keep 20)",
+    "reasoning_role_planner": "Set Auto-Route Planner reasoning effort",
+    "reasoning_role_executor": "Set Auto-Route Executor reasoning effort"
   }
 }

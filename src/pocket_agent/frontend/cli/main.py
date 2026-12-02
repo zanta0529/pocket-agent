@@ -371,17 +371,20 @@ async def send_turn(
                 # 確保串流狀態停止，並卸載回呼防止殘餘事件
                 agent.on_stream = None
                 renderer._stop_status()
+                state.active_phase = None
 
     except OperationInterrupted, asyncio.CancelledError:
         agent.request_stop()
         agent.on_stream = None
         renderer._stop_status()
+        state.active_phase = None
         state.last_failed_input = raw
         renderer.message(t("cli.stopped_main"), "yellow")
         return
     except Exception as exc:
         agent.on_stream = None
         renderer._stop_status()
+        state.active_phase = None
         state.last_failed_input = raw
         renderer._ensure_newline()
 
@@ -418,6 +421,7 @@ async def send_turn(
             state.context_window = budget_obj.window
 
         _sync_bg_state(agent, state)
+        state.last_turn_route_summary = getattr(agent, "last_turn_route_summary", "")
         renderer.reply(reply, monotonic() - started, turn_tokens, streamed=True)
 
         # 背景非同步更新額度資訊，避免網路請求阻塞本輪結算與耗時計算
@@ -739,6 +743,20 @@ class CliFrontend(FrontendStrategy):
                 session_id=state.session_id,
             )
             state.reasoning_effort = getattr(agent, "reasoning_effort", "auto")
+
+            from pocket_agent.core.routing import is_auto_route_enabled, load_auto_route_profile
+
+            if is_auto_route_enabled():
+                ar_cfg = load_auto_route_profile(state.provider)
+                if ar_cfg is not None:
+                    agent.set_auto_route(ar_cfg)
+                    state.auto_route_enabled = True
+                    state.planner_model = ar_cfg.planner.model
+                    state.planner_effort = ar_cfg.planner.reasoning_effort
+                    state.executor_model = ar_cfg.executor.model
+                    state.executor_effort = ar_cfg.executor.reasoning_effort
+                    state.model = ar_cfg.planner.model
+                    state.reasoning_effort = ar_cfg.planner.reasoning_effort
 
             from pocket_agent.core.subagents import BackgroundSubagentManager
 
