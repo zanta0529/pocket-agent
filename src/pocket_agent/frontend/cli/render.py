@@ -7,6 +7,7 @@ from time import monotonic, time
 from typing import Any
 
 from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.utils import get_cwidth
 from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
@@ -212,6 +213,39 @@ def _format_bg_status_line(state: CliState, width: int) -> tuple[str, str] | Non
     return ("bold ansigreen", clip(f"{prefix}{suffix}", width))
 
 
+_EFFORT_SHORT_LABELS: dict[str, str] = {
+    "auto": "A",
+    "high": "H",
+    "medium": "M",
+    "low": "L",
+    "none": "N",
+}
+
+
+def _short_effort(effort: str | None) -> str:
+    return _EFFORT_SHORT_LABELS.get(str(effort or "auto").strip().lower(), "A")
+
+
+def _format_compact_tokens(count: int) -> str:
+    """將 Token 數格式化為精簡人類可讀字串（例如 12800 -> 12.8k、128000 -> 128k）。"""
+    if count >= 1_000_000:
+        val = f"{count / 1_000_000:.1f}".removesuffix(".0")
+        return f"{val}M"
+    if count >= 10_000:
+        return f"{count // 1_000}k"
+    if count >= 1_000:
+        val = f"{count / 1_000:.1f}".removesuffix(".0")
+        return f"{val}k"
+    return str(count)
+
+
+def _toolbar_display_width(text: str) -> int:
+    """估算工具列在 Windows CJK 終端機的實際顯示寬度（含 East Asian Ambiguous 字元）。"""
+    base = max(cell_len(text), get_cwidth(text))
+    ambiguous_extra = sum(text.count(ch) for ch in ("→", "⏵"))
+    return base + ambiguous_extra
+
+
 def toolbar(state: CliState, width: int) -> FormattedText:
     from pocket_agent.system.i18n import t
 
@@ -219,16 +253,23 @@ def toolbar(state: CliState, width: int) -> FormattedText:
     if width <= 0:
         return FormattedText([("", "")])
 
-    count = t("cli.toolbar_pending", count=len(state.pending_files) if state.pending_files else 0)
+    if getattr(state, "auto_route_enabled", False):
+        p_m = getattr(state, "planner_model", "") or state.model
+        e_m = getattr(state, "executor_model", "") or state.model
+        p_e = _short_effort(getattr(state, "planner_effort", "auto"))
+        e_e = _short_effort(getattr(state, "executor_effort", "auto"))
+        model_part = plain(f"⚡ {state.provider} · {p_m} ({p_e}) → {e_m} ({e_e})")
+    else:
+        reasoning_val = str(getattr(state, "reasoning_effort", "auto") or "auto").strip().capitalize()
+        model_part = plain(f"{state.provider} · {state.model} ({reasoning_val})")
 
+    status_parts: list[str] = []
     if state.session_tokens > 0:
         max_tokens = max(1, getattr(state, "context_window", DEFAULT_CONTEXT_WINDOW) or DEFAULT_CONTEXT_WINDOW)
-        ratio = min(1.0, state.session_tokens / max_tokens)
-        filled = int(ratio * 10)
-        bar = "█" * filled + "░" * (10 - filled)
-        tokens_str = f" · {state.session_tokens} tokens [{bar}]"
-    else:
-        tokens_str = ""
+        pct = min(100, int(round(state.session_tokens * 100 / max_tokens)))
+        status_parts.append(
+            f" · {_format_compact_tokens(state.session_tokens)}/{_format_compact_tokens(max_tokens)} ({pct}%)"
+        )
 
     if (
         getattr(state, "quota_supported", False)
@@ -236,27 +277,38 @@ def toolbar(state: CliState, width: int) -> FormattedText:
         and getattr(state, "quota_remaining", None) is not None
     ):
         used = state.quota_limit - state.quota_remaining
-        tokens_str += t("cli.toolbar_quota", used=used, limit=state.quota_limit)
+        status_parts.append(t("cli.toolbar_quota", used=used, limit=state.quota_limit))
 
-    accept_status = "ON" if getattr(state, "accept_edits", False) else "OFF"
-    reasoning_val = str(getattr(state, "reasoning_effort", "auto") or "auto").strip().capitalize()
-    tokens_str += t("cli.toolbar_reasoning", reasoning=reasoning_val, accept=accept_status)
+    pending_count = len(state.pending_files) if state.pending_files else 0
+    if pending_count > 0:
+        status_parts.append(f" · {t('cli.toolbar_pending', count=pending_count)}")
+
+    status_parts.append(
+        t("cli.toolbar_accept_on") if getattr(state, "accept_edits", False) else t("cli.toolbar_accept_off")
+    )
 
     if getattr(state, "staged_update_version", None):
-        tokens_str += t("cli.toolbar_update_ready", version=state.staged_update_version)
+        status_parts.append(t("cli.toolbar_update_ready", version=state.staged_update_version))
 
-    model = f"[ {state.provider} ] {state.model}"
-    budget = max(0, width - cell_len(count) - cell_len(tokens_str) - 3)
-    line = f"{clip(model, budget)} · {count}{tokens_str}" if budget else f"{count}{tokens_str}"
+    status_suffix = plain("".join(status_parts))
+    model_budget = max(0, width - cell_len(status_suffix))
+    if model_budget > 0:
+        left = f"{clip(model_part, model_budget)}{status_suffix}"
+    else:
+        left = clip(status_suffix.lstrip(" ·"), width)
 
-    for extra in [
-        t("cli.toolbar_hint_cmd"),
-        t("cli.toolbar_hint_accept"),
-        t("cli.toolbar_hint_keys"),
-        f" · {Path.cwd().name}",
-    ]:
-        if cell_len(plain(line + extra)) <= width:
-            line += extra
+    cwd_name = plain(Path.cwd().name)
+    help_hint = plain(t("cli.toolbar_hint_help"))
+    right_candidates = [cand for cand in (f"{cwd_name}{help_hint}", cwd_name, help_hint.lstrip(" ·")) if cand]
+
+    line = clip(left, width)
+    left_len = _toolbar_display_width(left)
+    right_edge = max(0, width - 2)
+    for cand in right_candidates:
+        gap = right_edge - left_len - _toolbar_display_width(cand)
+        if gap >= 2:
+            line = f"{left}{' ' * gap}{cand}"
+            break
 
     bg_line = _format_bg_status_line(state, width)
     if bg_line is not None:
@@ -412,6 +464,8 @@ class CliRenderer:
         )
         self._last_thinking_update: float = 0.0
         self._auto_multi_status: bool = False
+        self._active_phase_label: str | None = None
+        self._active_phase_model: str | None = None
 
     def _stop_status(self) -> None:
         """停止思考中 spinner（若仍在執行），確保不與串流輸出衝突。"""
@@ -571,14 +625,27 @@ class CliRenderer:
     def welcome(self, state: CliState, tools: list[str]) -> None:
         from pocket_agent.system.i18n import t
 
-        self.message(
-            t(
-                "cli.welcome_status",
-                provider=state.provider,
-                model=state.model,
-                tool_count=len(tools),
+        if getattr(state, "auto_route_enabled", False):
+            self.message(
+                t(
+                    "cli.welcome_status_auto_route",
+                    provider=state.provider,
+                    planner=state.planner_model,
+                    planner_effort=str(state.planner_effort or "auto").capitalize(),
+                    executor=state.executor_model,
+                    executor_effort=str(state.executor_effort or "auto").capitalize(),
+                    tool_count=len(tools),
+                )
             )
-        )
+        else:
+            self.message(
+                t(
+                    "cli.welcome_status",
+                    provider=state.provider,
+                    model=state.model,
+                    tool_count=len(tools),
+                )
+            )
         self.message(t("cli.welcome_shortcuts"))
 
     def user(self, raw: str) -> None:
@@ -606,9 +673,15 @@ class CliRenderer:
         self._round_text_printed = False
         self._stream_has_content = False
         self._thinking_buffer = ""
+        self._active_phase_label = None
+        self._active_phase_model = None
         from pocket_agent.system.i18n import t
 
         footer = t("cli.reply_footer", seconds=seconds, tokens=tokens)
+        if self._state is not None and getattr(self._state, "auto_route_enabled", False):
+            route_summary = getattr(self._state, "last_turn_route_summary", "")
+            if route_summary:
+                footer += t("cli.reply_footer_route", summary=route_summary)
         bg_badge = _bg_status_badge(self._state)
         if bg_badge:
             footer += bg_badge
@@ -669,7 +742,12 @@ class CliRenderer:
             # 第一個 token 到來：先停止思考中 spinner，再印標頭
             self._stop_status()
             self.console.print()  # 與上一條訊息間隔
-            label = f"● Pocket Agent ({self._state.model})" if self._state is not None else "● Pocket Agent"
+            if self._active_phase_label and self._active_phase_model:
+                label = f"● Pocket Agent · {self._active_phase_label} ({self._active_phase_model})"
+            elif self._state is not None:
+                label = f"● Pocket Agent ({self._state.model})"
+            else:
+                label = "● Pocket Agent"
             self.console.print(Text(label, style="bold #B8860B"))
             self._stream_header_printed = True
             self._round_text_printed = True
@@ -944,12 +1022,63 @@ class CliRenderer:
             self._active_status = Status(t("cli.status_thinking"), spinner="dots", console=self.console)
             self._active_status.start()
 
+    def _on_phase_change(self, data: object) -> None:
+        from pocket_agent.system.i18n import t
+
+        self._ensure_newline()
+        self._stop_status()
+        self._text_strategy.reset()
+        self._stream_header_printed = False
+        self._round_text_printed = False
+        self._stream_has_content = False
+        self._thinking_buffer = ""
+
+        info = data if isinstance(data, dict) else {}
+        phase = str(info.get("phase") or "").strip().lower()
+        model = str(info.get("model") or "")
+        effort = str(info.get("effort") or "auto").capitalize()
+        if self._state is not None:
+            self._state.active_phase = phase or None
+
+        if phase == "planner":
+            self._active_phase_label = "Planner"
+            self._active_phase_model = model
+            self.console.print()
+            self.message(t("cli.phase_planner_banner", model=model, effort=effort), "bold magenta")
+            spinner_msg = t("cli.status_planning")
+        elif phase == "executor":
+            self._active_phase_label = "Executor"
+            self._active_phase_model = model
+            self.console.print()
+            self.message(t("cli.phase_executor_banner", model=model, effort=effort), "bold cyan")
+            spinner_msg = t("cli.status_executing")
+        elif phase == "replan":
+            self._active_phase_label = "Planner"
+            self._active_phase_model = model
+            attempt = int(info.get("attempt") or 1)
+            max_replans = int(info.get("max_replans") or 3)
+            self.console.print()
+            self.message(
+                t("cli.phase_replan_banner", attempt=attempt, max_replans=max_replans, model=model),
+                "bold yellow",
+            )
+            spinner_msg = t("cli.status_replanning")
+        else:
+            return
+
+        if self.console.is_terminal:
+            from rich.status import Status
+
+            self._active_status = Status(spinner_msg, spinner="dots", console=self.console)
+            self._active_status.start()
+
     _EVENT_HANDLERS: dict[str, Callable[["CliRenderer", object], None]] = {
         "system": _on_system,
         "error_panel": _on_error_panel,
         "image_saved": _on_file_saved,
         "file_saved": _on_file_saved,
         "round_start": _on_round_start,
+        "phase_change": _on_phase_change,
         "text": _on_text,
         "parallel_subagents_start": _on_parallel_subagents_start,
         "parallel_subagents_done": _on_parallel_subagents_done,

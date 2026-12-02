@@ -102,6 +102,7 @@ pocket-agent/
 ├── src/pocket_agent/           # 核心原始碼
 │   ├── core/                   # 核心業務邏輯
 │   │   ├── agent.py            # Agent 主迴圈
+│   │   ├── routing.py          # Auto-Route 雙模型自動路由策略
 │   │   ├── tool_registry.py    # 工具派發註冊表
 │   │   ├── context_budget.py   # 上下文預算管理
 │   │   ├── compaction.py       # 歷史摘要壓縮
@@ -119,7 +120,8 @@ pocket-agent/
 │   │   ├── openai_engine.py    # OpenAI Responses / ChatGPT OAuth
 │   │   ├── openrouter_engine.py # OpenRouter
 │   │   ├── ollama_engine.py    # Ollama (含 think 狀態機)
-│   │   └── chat_engine.py      # Standard Chat Completions (Gemini/Groq/Mistral/SambaNova)
+│   │   ├── gemini_engine.py    # Google Gemini (含 reasoning_effort)
+│   │   └── chat_engine.py      # Standard Chat Completions 基底 (各雲端薄子類別共用)
 │   ├── extensions/             # 擴充功能
 │   │   ├── mcp.py              # MCPManager (核心)
 │   │   ├── skills.py           # Skills 載入/遮蔽
@@ -164,9 +166,9 @@ pocket-agent/
 │   │   ├── updater.py          # 線上更新
 │   │   ├── compat.py           # 相容處理
 │   │   └── i18n.py             # 多語系
-│   └── locales/                # 語系檔
-│       ├── en_US.json
-│       └── zh_TW.json
+│   └── locales/                # 多語系檔目錄 (依領域拆分)
+│       ├── en_US/
+│       └── zh_TW/
 ├── subagents/                  # 內建子代理人設
 │   └── researcher.md
 ├── tests/                      # 測試碼 (pytest)

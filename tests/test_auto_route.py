@@ -1,0 +1,698 @@
+"""離線測試：Auto-Route 雙模型自動路由、GeminiEngine 推理參數、CLI 選單與階段渲染。"""
+
+import asyncio
+import json
+from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+
+import pytest
+from prompt_toolkit.formatted_text import fragment_list_to_text
+from rich.cells import cell_len
+from rich.console import Console
+
+from pocket_agent.core.agent import Agent
+from pocket_agent.core.routing import (
+    AutoRouteConfig,
+    RoleModelConfig,
+    is_auto_route_enabled,
+    load_auto_route_profile,
+    save_auto_route_profile,
+    set_auto_route_enabled,
+)
+from pocket_agent.engines.base import (
+    EventText,
+    EventThinking,
+    EventToolCallDone,
+    EventToolCallStart,
+    EventUsage,
+)
+from pocket_agent.engines.factory import EngineFactory
+from pocket_agent.engines.gemini_engine import GeminiEngine
+from pocket_agent.frontend.cli.commands import CommandHandler
+from pocket_agent.frontend.cli.render import CliRenderer, toolbar
+from pocket_agent.frontend.cli.state import CliState
+from pocket_agent.system.config import ConfigManager
+from pocket_agent.system.constants import (
+    AUTO_ROUTE_HANDOFF_TOOL,
+    AUTO_ROUTE_REPORT_TOOL,
+    PROVIDER_GEMINI,
+    PROVIDER_GEMINI_OAUTH,
+    PROVIDER_OPENAI,
+)
+from pocket_agent.system.i18n import t
+
+
+def _make_dummy_mcp() -> MagicMock:
+    mcp = MagicMock()
+    mcp.openai_tools.return_value = []
+    mcp.list_tools.return_value = []
+    mcp.is_sensitive_tool.return_value = False
+    return mcp
+
+
+def test_auto_route_config_validation_and_same_model_allowed():
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_GEMINI,
+        planner=RoleModelConfig(model="gemini-4-neon", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gemini-4-neon", reasoning_effort="low"),
+    )
+    assert cfg.provider == PROVIDER_GEMINI
+    assert cfg.planner.model == "gemini-4-neon"
+    assert cfg.executor.model == "gemini-4-neon"
+    assert cfg.planner.reasoning_effort == "high"
+    assert cfg.executor.reasoning_effort == "low"
+
+    with pytest.raises(ValueError, match="供應商"):
+        AutoRouteConfig(
+            provider="unknown-provider",
+            planner=RoleModelConfig(model="m1", reasoning_effort="high"),
+            executor=RoleModelConfig(model="m2", reasoning_effort="medium"),
+        )
+
+    with pytest.raises(ValueError, match="模型名稱"):
+        RoleModelConfig(model="bad model", reasoning_effort="high")
+
+    with pytest.raises(ValueError, match="推理強度"):
+        RoleModelConfig(model="m1", reasoning_effort="ultra")
+
+
+def test_auto_route_profile_persistence(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    assert is_auto_route_enabled() is False
+    assert load_auto_route_profile(PROVIDER_GEMINI) is None
+
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_GEMINI,
+        planner=RoleModelConfig(model="gemini-4-neon", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gemini-4-hydrogen", reasoning_effort="medium"),
+    )
+    save_auto_route_profile(cfg)
+    set_auto_route_enabled(True)
+
+    loaded = load_auto_route_profile(PROVIDER_GEMINI)
+    assert loaded is not None
+    assert loaded.provider == PROVIDER_GEMINI
+    assert loaded.planner == RoleModelConfig("gemini-4-neon", "high")
+    assert loaded.executor == RoleModelConfig("gemini-4-hydrogen", "medium")
+    assert is_auto_route_enabled() is True
+
+
+def test_agent_set_auto_route_rejects_cross_provider():
+    client = MagicMock()
+    client.base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    agent = Agent(
+        client=client,
+        mcp=_make_dummy_mcp(),
+        model="gemini-4-neon",
+        provider=PROVIDER_GEMINI,
+    )
+    bad_cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig(model="gpt-5.5", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gpt-5.5-mini", reasoning_effort="medium"),
+    )
+    with pytest.raises(ValueError, match="不可跨供應商"):
+        agent.set_auto_route(bad_cfg)
+
+
+def test_gemini_engine_reasoning_param_and_factory():
+    dummy_client = MagicMock()
+    eng = EngineFactory.create(PROVIDER_GEMINI, dummy_client, "gemini-4-neon")
+    eng_oauth = EngineFactory.create(PROVIDER_GEMINI_OAUTH, dummy_client, "gemini-4-hydrogen")
+
+    assert isinstance(eng, GeminiEngine)
+    assert isinstance(eng_oauth, GeminiEngine)
+    assert eng.supports_reasoning_effort is True
+    assert eng.format_reasoning_param("auto") is None
+    assert eng._build_extra_body(eng.format_reasoning_param("auto")) is None
+    assert eng.format_reasoning_param("high") == "high"
+    assert eng._build_extra_body("high") == {"reasoning_effort": "high"}
+    assert eng._build_extra_body("medium") == {"reasoning_effort": "medium"}
+    assert eng._build_extra_body("none") == {"reasoning_effort": "none"}
+
+
+class _ScriptedEngine:
+    """可依呼叫順序回放串流事件的離線假引擎。"""
+
+    supports_image_generation = False
+    supports_reasoning_effort = True
+
+    def __init__(self, model: str, scripts: list[list[object]]) -> None:
+        self.model = model
+        self.provider_name = PROVIDER_GEMINI
+        self._scripts = list(scripts)
+        self.calls: list[dict] = []
+
+    def context_window(self) -> int:
+        return 128_000
+
+    async def fetch_context_window(self) -> int:
+        return 128_000
+
+    def format_reasoning_param(self, reasoning_effort: str | None) -> str | None:
+        return reasoning_effort
+
+    def is_non_retryable_error(self, _exc: Exception) -> bool:
+        return False
+
+    def is_context_overflow(self, _exc: Exception) -> bool:
+        return False
+
+    def is_invalid_tool_call_error(self, _exc: Exception) -> bool:
+        return False
+
+    def connection_error_hint(self, _exc: Exception) -> str | None:
+        return None
+
+    async def stream_chat(
+        self,
+        input_items: list,
+        instructions: str,
+        tools: list,
+        reasoning_param: object,
+        cancel_check=None,
+        build_tools_callback=None,
+    ):
+        self.calls.append(
+            {
+                "model": self.model,
+                "reasoning_param": reasoning_param,
+                "tool_names": [tool.get("name") for tool in tools],
+                "instructions": instructions,
+                "input_items": list(input_items),
+            }
+        )
+        events = self._scripts.pop(0)
+        for ev in events:
+            yield ev
+
+
+def _make_auto_route_agent(planner_engine: _ScriptedEngine, executor_engine: _ScriptedEngine) -> Agent:
+    client = MagicMock()
+    client.base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    agent = Agent(
+        client=client,
+        mcp=_make_dummy_mcp(),
+        model=planner_engine.model,
+        provider=PROVIDER_GEMINI,
+    )
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_GEMINI,
+        planner=RoleModelConfig(model=planner_engine.model, reasoning_effort="high"),
+        executor=RoleModelConfig(model=executor_engine.model, reasoning_effort="medium"),
+        max_replans=2,
+    )
+    agent.auto_route = cfg
+    agent.model = cfg.planner.model
+    agent.reasoning_effort = cfg.planner.reasoning_effort
+    engines = {
+        planner_engine.model: planner_engine,
+        executor_engine.model: executor_engine,
+    }
+    agent.get_engine_for_model = lambda model=None: engines[model or agent.model]  # type: ignore[method-assign]
+    return agent
+
+
+def test_auto_route_pure_qa_skips_executor():
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventThinking("Analyzing question..."),
+                EventText("這是純問答回覆，不需交棒。"),
+                EventUsage(total_tokens=42, input_tokens=20),
+            ]
+        ],
+    )
+    executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+
+    emitted: list[tuple[str, object]] = []
+    agent.on_stream = lambda kind, data: emitted.append((kind, data))
+
+    _, reply, _ = asyncio.run(agent.chat("什麼是 Strategy Pattern？"))
+    assert "純問答回覆" in reply
+    assert len(planner_eng.calls) == 1
+    assert len(executor_eng.calls) == 0
+    assert planner_eng.calls[0]["reasoning_param"] == "high"
+    assert "write_to_file" not in planner_eng.calls[0]["tool_names"]
+    assert AUTO_ROUTE_HANDOFF_TOOL in planner_eng.calls[0]["tool_names"]
+    phases = [d["phase"] for k, d in emitted if k == "phase_change" and isinstance(d, dict)]
+    assert phases == ["planner"]
+    assert agent.last_turn_route_summary == "P"
+
+
+def test_auto_route_handoff_and_replan_keeps_clean_history():
+    handoff_args = json.dumps(
+        {
+            "plan": "1. Edit target file.",
+            "replan_criteria": "If file is missing, report back.",
+            "summary": "Edit target file",
+        }
+    )
+    replan_args = json.dumps(
+        {
+            "issue": "Target file does not exist.",
+            "completed_steps": "None",
+            "evidence": "FileNotFoundError",
+        }
+    )
+    revised_handoff_args = json.dumps(
+        {
+            "plan": "1. Create new file instead.",
+            "summary": "Create new file",
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("c1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("c1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+                EventUsage(total_tokens=50, input_tokens=25),
+            ],
+            [
+                EventToolCallStart("c3", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("c3", AUTO_ROUTE_HANDOFF_TOOL, revised_handoff_args),
+                EventUsage(total_tokens=40, input_tokens=20),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("c2", AUTO_ROUTE_REPORT_TOOL),
+                EventToolCallDone("c2", AUTO_ROUTE_REPORT_TOOL, replan_args),
+                EventUsage(total_tokens=30, input_tokens=15),
+            ],
+            [
+                EventText("已完成檔案建立與說明。"),
+                EventUsage(total_tokens=60, input_tokens=30),
+            ],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+
+    emitted: list[tuple[str, object]] = []
+    agent.on_stream = lambda kind, data: emitted.append((kind, data))
+
+    _, reply, _ = asyncio.run(agent.chat("幫我修改目標檔案"))
+    assert "已完成檔案建立" in reply
+    assert len(planner_eng.calls) == 2
+    assert len(executor_eng.calls) == 2
+    assert executor_eng.calls[0]["reasoning_param"] == "medium"
+    assert AUTO_ROUTE_REPORT_TOOL in executor_eng.calls[0]["tool_names"]
+    assert "write_to_file" in executor_eng.calls[0]["tool_names"]
+
+    phases = [d["phase"] for k, d in emitted if k == "phase_change" and isinstance(d, dict)]
+    assert phases == ["planner", "executor", "replan", "planner", "executor"]
+    assert agent.last_turn_route_summary == "P→E, 1 replan"
+    assert agent.total_tokens == 180
+
+    # 持久化歷史不可殘留內部交接／回報工具呼叫
+    serialized = json.dumps(agent.history, ensure_ascii=False)
+    assert AUTO_ROUTE_HANDOFF_TOOL not in serialized
+    assert AUTO_ROUTE_REPORT_TOOL not in serialized
+    assert [m.get("role") for m in agent.history] == ["user", "assistant"]
+
+
+def test_auto_route_planner_blocks_write_tools():
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("w1", "write_to_file"),
+                EventToolCallDone("w1", "write_to_file", '{"path": "a.txt", "content": "x"}'),
+            ],
+            [
+                EventText("已結束。"),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+
+    _, reply, _ = asyncio.run(agent.chat("測試唯讀邊界"))
+    assert "已結束" in reply
+    assert len(planner_eng.calls) == 2
+    assert len(executor_eng.calls) == 0
+
+
+def test_auto_route_max_replans_guard():
+    handoff = json.dumps({"plan": "Step 1"})
+    replan = json.dumps({"issue": "Still broken"})
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff),
+            ],
+            [
+                EventToolCallStart("p2", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p2", AUTO_ROUTE_HANDOFF_TOOL, handoff),
+            ],
+            [
+                EventToolCallStart("p3", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p3", AUTO_ROUTE_HANDOFF_TOOL, handoff),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [EventToolCallStart("e1", AUTO_ROUTE_REPORT_TOOL), EventToolCallDone("e1", AUTO_ROUTE_REPORT_TOOL, replan)],
+            [EventToolCallStart("e2", AUTO_ROUTE_REPORT_TOOL), EventToolCallDone("e2", AUTO_ROUTE_REPORT_TOOL, replan)],
+            [EventText("已達最大重規劃次數，已收斂回報阻塞點。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    _, reply, _ = asyncio.run(agent.chat("測試重規劃上限"))
+    assert "已收斂" in reply
+    # 第 3 次 Executor 階段不應再注入 report_to_planner
+    assert AUTO_ROUTE_REPORT_TOOL not in executor_eng.calls[-1]["tool_names"]
+
+
+def test_model_menu_auto_route_plan_b_and_reasoning_dual_role(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system.providers import PROVIDER_STRATEGIES
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    old_client = SimpleNamespace(close=AsyncMock())
+    new_client = SimpleNamespace(close=AsyncMock())
+    agent = Agent(
+        client=old_client,
+        mcp=_make_dummy_mcp(),
+        model="gemini-4-neon",
+        provider=PROVIDER_GEMINI,
+    )
+    state = CliState(PROVIDER_GEMINI, "gemini-4-neon")
+    renderer = Mock()
+
+    gemini_display = PROVIDER_STRATEGIES[PROVIDER_GEMINI].display_name
+    ar_option = t("system_cmd.model_auto_route_option")
+    high_label = t("system_cmd.reasoning_high")
+    med_label = t("system_cmd.reasoning_medium")
+
+    reader = SimpleNamespace(
+        choose=AsyncMock(
+            side_effect=[
+                gemini_display,
+                ar_option,
+                "gemini-4-neon",
+                high_label,
+                "gemini-4-hydrogen",
+                med_label,
+            ]
+        )
+    )
+    handler = CommandHandler(agent, state, reader, renderer, [])
+
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["gemini-4-neon", "gemini-4-hydrogen"]),
+        patch("pocket_agent.system.auth.get_provider_client", return_value=new_client),
+    ):
+        asyncio.run(handler.dispatch("/model"))
+
+    # 驗證第二層選單第 1 個位置固定為 Auto-Route
+    second_level_choices = reader.choose.call_args_list[1].args[1]
+    assert second_level_choices[0] == ar_option
+    assert second_level_choices[1:] == ["gemini-4-neon", "gemini-4-hydrogen"]
+
+    assert state.auto_route_enabled is True
+    assert state.planner_model == "gemini-4-neon"
+    assert state.planner_effort == "high"
+    assert state.executor_model == "gemini-4-hydrogen"
+    assert state.executor_effort == "medium"
+    assert agent.auto_route is not None
+    assert load_auto_route_profile(PROVIDER_GEMINI) is not None
+
+    # 透過 /reasoning 調整 Executor 強度
+    asyncio.run(handler.dispatch("/reasoning executor low"))
+    assert state.executor_effort == "low"
+    assert agent.auto_route.executor.reasoning_effort == "low"
+
+    # 切回單一模型時停用 Auto-Route，但保留既有 Profile
+    with patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())):
+        asyncio.run(handler.dispatch("/model gemini gemini-4-hydrogen"))
+    assert state.auto_route_enabled is False
+    assert agent.auto_route is None
+    assert load_auto_route_profile(PROVIDER_GEMINI) is not None
+
+
+def test_renderer_phase_change_and_toolbar():
+    stream = StringIO()
+    state = CliState(
+        PROVIDER_GEMINI,
+        "gemini-4-neon",
+        auto_route_enabled=True,
+        planner_model="gemini-4-neon",
+        planner_effort="high",
+        executor_model="gemini-4-hydrogen",
+        executor_effort="medium",
+    )
+    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=100))
+    renderer._state = state
+
+    renderer.event("phase_change", {"phase": "planner", "model": "gemini-4-neon", "effort": "high"})
+    renderer.event("text", "Planning output")
+    renderer.event("phase_change", {"phase": "executor", "model": "gemini-4-hydrogen", "effort": "medium"})
+    renderer.event("text", "Execution output")
+    state.last_turn_route_summary = "P→E"
+    renderer.reply("Execution output", 1.2, 100, streamed=True)
+
+    output = stream.getvalue()
+    assert "Planner · gemini-4-neon (High)" in output
+    assert "● Pocket Agent · Planner (gemini-4-neon)" in output
+    assert "Executor · gemini-4-hydrogen (Medium)" in output
+    assert "● Pocket Agent · Executor (gemini-4-hydrogen)" in output
+    assert "Auto-Route (P→E)" in output
+
+    tb_text = fragment_list_to_text(toolbar(state, 120))
+    assert "⚡ gemini · gemini-4-neon (H) → gemini-4-hydrogen (M)" in tb_text
+    assert "待送 0" not in tb_text
+    assert "/help" in tb_text
+    assert "Accept-edits: OFF" in tb_text
+    assert cell_len(tb_text) <= 118
+
+    state.pending_files = ["a.txt"]
+    state.accept_edits = True
+    state.session_tokens = 12800
+    tb_active = fragment_list_to_text(toolbar(state, 120))
+    assert "待送 1" in tb_active
+    assert "⏵⏵ Accept-edits: ON" in tb_active
+    assert "12k/128k (10%)" in tb_active
+
+
+def test_switch_model_and_auto_route_persist_paired_active_provider_and_model(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("active_provider", "openrouter")
+    isolated.set("active_model", "openrouter/free")
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    old_client = SimpleNamespace(close=AsyncMock())
+    agent = Agent(
+        client=old_client,
+        mcp=_make_dummy_mcp(),
+        model="openrouter/free",
+        provider="openrouter",
+    )
+    state = CliState("openrouter", "openrouter/free")
+    renderer = Mock()
+
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig(model="gpt-6.2-astra", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gpt-6.2-sol", reasoning_effort="medium"),
+    )
+
+    from pocket_agent.frontend.cli.commands.system import switch_auto_route, switch_model
+
+    with patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())):
+        asyncio.run(switch_auto_route(agent, state, cfg, renderer))
+
+    assert isolated.get("active_provider") == PROVIDER_OPENAI
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+    assert isolated.get("auto_route.enabled") is True
+
+    # 切回單模型時，active_provider 與 active_model 一併更新，且保留 openai 的 Auto-Route Profile
+    with patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())):
+        asyncio.run(switch_model(agent, state, "openrouter", "openrouter/free", renderer))
+
+    assert isolated.get("active_provider") == "openrouter"
+    assert isolated.get("active_model") == "openrouter/free"
+    assert isolated.get("auto_route.enabled") is False
+    assert load_auto_route_profile(PROVIDER_OPENAI) is not None
+
+
+def test_wizard_step_model_resets_auto_route_enabled(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system import wizard
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig(model="gpt-6.2-astra", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gpt-6.2-sol", reasoning_effort="medium"),
+    )
+    save_auto_route_profile(cfg)
+    set_auto_route_enabled(True)
+
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["openrouter/free"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["2", "2"]),
+    ):
+        wizard._step_model("openrouter")
+
+    assert isolated.get("active_model") == "openrouter/free"
+    assert isolated.get("auto_route.enabled") is False
+    assert isolated.get("system.reasoning_effort") == "high"
+    assert load_auto_route_profile(PROVIDER_OPENAI) is not None
+
+
+def test_wizard_step_model_single_model_skips_reasoning_when_unsupported(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system import wizard
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["qwen3:8b"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["2"]) as ask_mock,
+    ):
+        wizard._step_model("ollama")
+
+    assert ask_mock.call_count == 1
+    assert isolated.get("active_model") == "qwen3:8b"
+    assert isolated.get("auto_route.enabled") is False
+
+
+def test_wizard_step_model_auto_route_configure_and_reuse(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system import wizard
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    # 第一次設定 Auto-Route：
+    # 1(Auto-Route) -> 1(planner:gpt-6.2-astra) -> 2(high) -> 2(executor:gpt-6.2-sol) -> 3(medium)
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["gpt-6.2-astra", "gpt-6.2-sol"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["1", "1", "2", "2", "3"]),
+    ):
+        wizard._step_model(PROVIDER_OPENAI)
+
+    assert isolated.get("auto_route.enabled") is True
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+    saved = load_auto_route_profile(PROVIDER_OPENAI)
+    assert saved is not None
+    assert saved.planner == RoleModelConfig("gpt-6.2-astra", "high")
+    assert saved.executor == RoleModelConfig("gpt-6.2-sol", "medium")
+
+    # 再次執行精靈並選擇 1(Auto-Route) -> 1(沿用既有設定)
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["gpt-6.2-astra", "gpt-6.2-sol"]),
+        patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["1", "1"]),
+    ):
+        wizard._step_model(PROVIDER_OPENAI)
+
+    assert isolated.get("auto_route.enabled") is True
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+
+
+def test_single_model_reasoning_command_persists_to_config(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    agent = Agent(
+        client=MagicMock(),
+        mcp=_make_dummy_mcp(),
+        model="gpt-6.2-astra",
+        provider=PROVIDER_OPENAI,
+    )
+    state = CliState(PROVIDER_OPENAI, "gpt-6.2-astra")
+    handler = CommandHandler(agent, state, Mock(), Mock(), [])
+
+    asyncio.run(handler.dispatch("/reasoning high"))
+    assert agent.reasoning_effort == "high"
+    assert state.reasoning_effort == "high"
+    assert isolated.get("system.reasoning_effort") == "high"
+
+
+def test_startup_model_state_self_heals_stale_active_model_for_auto_route(tmp_path, monkeypatch):
+    from pocket_agent.frontend.cli.main import _resolve_startup_model_state
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("active_provider", PROVIDER_OPENAI)
+    isolated.set("active_model", "openrouter/free")
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig(model="gpt-6.2-astra", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gpt-6.2-sol", reasoning_effort="medium"),
+    )
+    save_auto_route_profile(cfg)
+    set_auto_route_enabled(True)
+
+    renderer = Mock()
+    resolved_model, resolved_ar = _resolve_startup_model_state(
+        PROVIDER_OPENAI,
+        "openrouter/free",
+        ["gpt-6.2-astra", "gpt-6.2-sol"],
+        renderer,
+    )
+
+    assert resolved_model == "gpt-6.2-astra"
+    assert resolved_ar == cfg
+    assert isolated.get("active_model") == "gpt-6.2-astra"
+    renderer.message.assert_not_called()

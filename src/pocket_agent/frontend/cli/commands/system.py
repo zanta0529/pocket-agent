@@ -16,19 +16,30 @@ async def switch_model(
     model: str,
     renderer,
 ) -> None:
+    from pocket_agent.core.routing import set_auto_route_enabled
     from pocket_agent.system.auth import get_provider_client
+    from pocket_agent.system.config import config
     from pocket_agent.system.providers import SUPPORTED_PROVIDERS
 
     if provider not in SUPPORTED_PROVIDERS or not model or any(c.isspace() for c in model):
         raise ValueError(t("system_cmd.model_usage", providers="|".join(SUPPORTED_PROVIDERS)))
     new_client = get_provider_client(provider=provider, model=model)
     old_client = agent.client
+    was_auto_route = bool(getattr(state, "auto_route_enabled", False) or getattr(agent, "auto_route", None) is not None)
     # No await between construction and commit: all consumers see one state.
     agent.client, agent.model, agent.provider = new_client, model, provider
+    if was_auto_route:
+        if callable(getattr(type(agent), "set_auto_route", None)):
+            agent.set_auto_route(None)
+        else:
+            agent.auto_route = None
+        state.auto_route_enabled = False
+        state.active_phase = None
     state.provider, state.model = provider, model
+    config.set("active_provider", provider)
+    config.set("active_model", model)
+    set_auto_route_enabled(False)
     renderer.message(t("system_cmd.model_switched", provider=provider, model=model), "green")
-
-    from pocket_agent.system.config import config
 
     if not config.get("system.context_window"):
         try:
@@ -43,8 +54,263 @@ async def switch_model(
         renderer.message(t("system_cmd.model_close_warn"), "yellow")
 
 
+async def switch_auto_route(
+    agent,
+    state,
+    cfg,
+    renderer,
+) -> None:
+    """原子性切換並持久化 Auto-Route 雙模型路由組態。"""
+    from pocket_agent.core.routing import save_auto_route_profile, set_auto_route_enabled
+    from pocket_agent.system.auth import get_provider_client
+    from pocket_agent.system.config import config
+    from pocket_agent.system.providers import SUPPORTED_PROVIDERS
+
+    if cfg.provider not in SUPPORTED_PROVIDERS:
+        raise ValueError(t("system_cmd.model_usage", providers="|".join(SUPPORTED_PROVIDERS)))
+
+    new_client = get_provider_client(provider=cfg.provider, model=cfg.planner.model)
+    old_client = agent.client
+    # No await between construction and commit: all consumers see one state.
+    agent.client = new_client
+    agent.provider = cfg.provider
+    if callable(getattr(type(agent), "set_auto_route", None)):
+        agent.set_auto_route(cfg)
+    else:
+        agent.auto_route = cfg
+        agent.model = cfg.planner.model
+        agent.reasoning_effort = cfg.planner.reasoning_effort
+
+    state.provider = cfg.provider
+    state.model = cfg.planner.model
+    state.reasoning_effort = cfg.planner.reasoning_effort
+    state.auto_route_enabled = True
+    state.planner_model = cfg.planner.model
+    state.planner_effort = cfg.planner.reasoning_effort
+    state.executor_model = cfg.executor.model
+    state.executor_effort = cfg.executor.reasoning_effort
+    state.active_phase = None
+
+    save_auto_route_profile(cfg)
+    set_auto_route_enabled(True)
+    config.set("active_provider", cfg.provider)
+    config.set("active_model", cfg.planner.model)
+
+    renderer.message(
+        t(
+            "system_cmd.auto_route_switched",
+            provider=cfg.provider,
+            planner=cfg.planner.model,
+            planner_effort=cfg.planner.reasoning_effort.capitalize(),
+            executor=cfg.executor.model,
+            executor_effort=cfg.executor.reasoning_effort.capitalize(),
+        ),
+        "green",
+    )
+
+    try:
+        await old_client.close()
+    except Exception:
+        renderer.message(t("system_cmd.model_close_warn"), "yellow")
+
+
+def _provider_supports_reasoning(provider: str) -> bool:
+    from pocket_agent.engines.factory import ENGINE_MAP
+
+    engine_cls = ENGINE_MAP.get(provider.lower())
+    return bool(getattr(engine_cls, "supports_reasoning_effort", False))
+
+
+async def _choose_role_model(ctx: CommandContext, prompt_key: str, models: list[str]) -> str | None:
+    selected = await ctx.reader.choose(t(prompt_key), models)
+    if not selected:
+        return None
+    cleaned = selected.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(t("system_cmd.auto_route_invalid_model"))
+    return cleaned
+
+
+async def _choose_role_effort(
+    ctx: CommandContext,
+    role_name: str,
+    current_effort: str,
+    *,
+    recommended: str,
+) -> str | None:
+    base_keys = list(ReasoningCommand._CHOICE_KEYS)
+    ordered_keys = sorted(
+        base_keys,
+        key=lambda item: 0 if item[0] == recommended else 1,
+    )
+    choices_resolved = [(key, t(i18n_key)) for key, i18n_key in ordered_keys]
+    labels = [label for _, label in choices_resolved]
+    selected = await ctx.reader.choose(
+        t("system_cmd.auto_route_choose_role_effort", role=role_name, current=current_effort.capitalize()),
+        labels,
+    )
+    if not selected:
+        return None
+    return next((key for key, label in choices_resolved if label == selected), None)
+
+
+async def _configure_auto_route_role(
+    ctx: CommandContext,
+    role_name: str,
+    prompt_key: str,
+    models: list[str],
+    *,
+    current_effort: str = "auto",
+    recommended_effort: str = "auto",
+):
+    from pocket_agent.core.routing import RoleModelConfig
+
+    model = await _choose_role_model(ctx, prompt_key, models)
+    if not model:
+        return None
+    effort = await _choose_role_effort(
+        ctx,
+        role_name,
+        current_effort,
+        recommended=recommended_effort,
+    )
+    if not effort:
+        return None
+    return RoleModelConfig(model=model, reasoning_effort=effort)
+
+
+async def _run_auto_route_wizard(ctx: CommandContext, provider: str, models: list[str]):
+    from pocket_agent.core.routing import AutoRouteConfig
+    from pocket_agent.system.constants import DEFAULT_AUTO_ROUTE_MAX_REPLANS, PROVIDER_OLLAMA
+
+    if not _provider_supports_reasoning(provider):
+        ctx.renderer.message(t("system_cmd.auto_route_reasoning_unsupported", provider=provider), "dim")
+
+    planner = await _configure_auto_route_role(
+        ctx,
+        "Planner",
+        "system_cmd.auto_route_choose_planner_model",
+        models,
+        current_effort="high",
+        recommended_effort="high",
+    )
+    if planner is None:
+        return None
+
+    executor = await _configure_auto_route_role(
+        ctx,
+        "Executor",
+        "system_cmd.auto_route_choose_executor_model",
+        models,
+        current_effort="medium",
+        recommended_effort="medium",
+    )
+    if executor is None:
+        return None
+
+    if provider == PROVIDER_OLLAMA and planner.model != executor.model:
+        ctx.renderer.message(t("system_cmd.auto_route_ollama_vram_hint"), "yellow")
+
+    return AutoRouteConfig(
+        provider=provider,
+        planner=planner,
+        executor=executor,
+        max_replans=DEFAULT_AUTO_ROUTE_MAX_REPLANS,
+    )
+
+
+async def _run_auto_route_menu(ctx: CommandContext, provider: str, models: list[str]):
+    from pocket_agent.core.routing import AutoRouteConfig, load_auto_route_profile
+
+    existing = load_auto_route_profile(provider)
+    if existing is None:
+        return await _run_auto_route_wizard(ctx, provider, models)
+
+    enable_label = t("system_cmd.auto_route_action_enable")
+    edit_p_label = t("system_cmd.auto_route_action_edit_planner")
+    edit_e_label = t("system_cmd.auto_route_action_edit_executor")
+    reconfig_label = t("system_cmd.auto_route_action_reconfigure")
+    cancel_label = t("session_cmd.cancel")
+
+    action = await ctx.reader.choose(
+        t(
+            "system_cmd.auto_route_menu_title",
+            provider=provider,
+            planner=existing.planner.model,
+            planner_effort=existing.planner.reasoning_effort.capitalize(),
+            executor=existing.executor.model,
+            executor_effort=existing.executor.reasoning_effort.capitalize(),
+        ),
+        [enable_label, edit_p_label, edit_e_label, reconfig_label, cancel_label],
+    )
+    if not action or action == cancel_label:
+        return None
+    if action == enable_label:
+        return existing
+    if action == reconfig_label:
+        return await _run_auto_route_wizard(ctx, provider, models)
+    if action == edit_p_label:
+        if not _provider_supports_reasoning(provider):
+            ctx.renderer.message(t("system_cmd.auto_route_reasoning_unsupported", provider=provider), "dim")
+        planner = await _configure_auto_route_role(
+            ctx,
+            "Planner",
+            "system_cmd.auto_route_choose_planner_model",
+            models,
+            current_effort=existing.planner.reasoning_effort,
+            recommended_effort=existing.planner.reasoning_effort,
+        )
+        if planner is None:
+            return None
+        return AutoRouteConfig(
+            provider=provider,
+            planner=planner,
+            executor=existing.executor,
+            max_replans=existing.max_replans,
+        )
+    if action == edit_e_label:
+        if not _provider_supports_reasoning(provider):
+            ctx.renderer.message(t("system_cmd.auto_route_reasoning_unsupported", provider=provider), "dim")
+        executor = await _configure_auto_route_role(
+            ctx,
+            "Executor",
+            "system_cmd.auto_route_choose_executor_model",
+            models,
+            current_effort=existing.executor.reasoning_effort,
+            recommended_effort=existing.executor.reasoning_effort,
+        )
+        if executor is None:
+            return None
+        return AutoRouteConfig(
+            provider=provider,
+            planner=existing.planner,
+            executor=executor,
+            max_replans=existing.max_replans,
+        )
+    return None
+
+
+def _build_model_choices_with_auto_route(provider: str, models: list[str]) -> tuple[str, list[str]]:
+    from pocket_agent.core.routing import load_auto_route_profile
+
+    existing = load_auto_route_profile(provider)
+    if existing is not None:
+        ar_label = t(
+            "system_cmd.model_auto_route_configured",
+            planner=existing.planner.model,
+            planner_effort=existing.planner.reasoning_effort.capitalize(),
+            executor=existing.executor.model,
+            executor_effort=existing.executor.reasoning_effort.capitalize(),
+        )
+    else:
+        ar_label = t("system_cmd.model_auto_route_option")
+    return ar_label, [ar_label, *models]
+
+
 async def do_model_flow(ctx: CommandContext, args: str) -> None:
+    from pocket_agent.core.routing import load_auto_route_profile
     from pocket_agent.system.auth import fetch_available_models
+    from pocket_agent.system.constants import AUTO_ROUTE_MODEL_SENTINEL
     from pocket_agent.system.providers import PROVIDER_STRATEGIES, SUPPORTED_PROVIDERS
 
     if args:
@@ -62,14 +328,47 @@ async def do_model_flow(ctx: CommandContext, args: str) -> None:
                     models = []
                 if not models:
                     ctx.renderer.message(t("system_cmd.model_fetch_failed"), "yellow")
-                model = await ctx.reader.choose(t("system_cmd.model_choose_name"), models)
+                ar_label, choices = _build_model_choices_with_auto_route(provider, models)
+                model = await ctx.reader.choose(t("system_cmd.model_choose_name"), choices)
                 if not model:
                     return
+                if model == ar_label:
+                    cfg = await _run_auto_route_menu(ctx, provider, models)
+                    if cfg is not None:
+                        await switch_auto_route(ctx.agent, ctx.state, cfg, ctx.renderer)
+                    return
+            elif candidate.lower() == AUTO_ROUTE_MODEL_SENTINEL:
+                provider = getattr(ctx.state, "provider", None) or active_provider
+                cfg = load_auto_route_profile(provider)
+                if cfg is None:
+                    try:
+                        models = fetch_available_models(provider)
+                    except Exception:
+                        models = []
+                    cfg = await _run_auto_route_wizard(ctx, provider, models)
+                if cfg is not None:
+                    await switch_auto_route(ctx.agent, ctx.state, cfg, ctx.renderer)
+                return
             else:
                 provider = active_provider
                 model = candidate
         elif len(parts) == 2:
             provider, model = parts
+            if model.lower() == AUTO_ROUTE_MODEL_SENTINEL:
+                if provider not in SUPPORTED_PROVIDERS:
+                    raise ValueError(
+                        t("system_cmd.model_unsupported_provider", providers=", ".join(SUPPORTED_PROVIDERS))
+                    )
+                cfg = load_auto_route_profile(provider)
+                if cfg is None:
+                    try:
+                        models = fetch_available_models(provider)
+                    except Exception:
+                        models = []
+                    cfg = await _run_auto_route_wizard(ctx, provider, models)
+                if cfg is not None:
+                    await switch_auto_route(ctx.agent, ctx.state, cfg, ctx.renderer)
+                return
         else:
             raise ValueError(t("system_cmd.model_usage_opt", providers="|".join(SUPPORTED_PROVIDERS)))
     else:
@@ -90,8 +389,14 @@ async def do_model_flow(ctx: CommandContext, args: str) -> None:
             models = []
         if not models:
             ctx.renderer.message(t("system_cmd.model_fetch_failed"), "yellow")
-        model = await ctx.reader.choose(t("system_cmd.model_choose_name"), models)
+        ar_label, choices = _build_model_choices_with_auto_route(provider, models)
+        model = await ctx.reader.choose(t("system_cmd.model_choose_name"), choices)
         if not model:
+            return
+        if model == ar_label:
+            cfg = await _run_auto_route_menu(ctx, provider, models)
+            if cfg is not None:
+                await switch_auto_route(ctx.agent, ctx.state, cfg, ctx.renderer)
             return
     await switch_model(ctx.agent, ctx.state, provider, model, ctx.renderer)
 
@@ -108,7 +413,69 @@ class ReasoningCommand(CliCommand):
     )
 
     async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
+        from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig, save_auto_route_profile
         from pocket_agent.system.constants import VALID_REASONING_EFFORTS
+
+        if getattr(ctx.state, "auto_route_enabled", False) and getattr(ctx.agent, "auto_route", None) is not None:
+            ar_cfg = ctx.agent.auto_route
+            parts = args.strip().lower().split()
+            if not parts:
+                p_label = t(
+                    "system_cmd.reasoning_role_planner_label",
+                    model=ar_cfg.planner.model,
+                    effort=ar_cfg.planner.reasoning_effort.capitalize(),
+                )
+                e_label = t(
+                    "system_cmd.reasoning_role_executor_label",
+                    model=ar_cfg.executor.model,
+                    effort=ar_cfg.executor.reasoning_effort.capitalize(),
+                )
+                selected_role = await ctx.reader.choose(t("system_cmd.reasoning_choose_role"), [p_label, e_label])
+                if not selected_role:
+                    return CommandResult()
+                role = "planner" if selected_role == p_label else "executor"
+                current = ar_cfg.planner.reasoning_effort if role == "planner" else ar_cfg.executor.reasoning_effort
+                choices_resolved = [(key, t(i18n_key)) for key, i18n_key in self._CHOICE_KEYS]
+                selected = await ctx.reader.choose(
+                    t("system_cmd.reasoning_choose", current=current.capitalize()),
+                    [label for _, label in choices_resolved],
+                )
+                if not selected:
+                    return CommandResult()
+                level = next((key for key, label in choices_resolved if label == selected), None)
+                if not level:
+                    return CommandResult()
+            elif len(parts) == 2 and parts[0] in ("planner", "executor") and parts[1] in VALID_REASONING_EFFORTS:
+                role, level = parts
+            else:
+                raise ValueError(t("system_cmd.reasoning_auto_route_usage", efforts="|".join(VALID_REASONING_EFFORTS)))
+
+            if role == "planner":
+                updated_cfg = AutoRouteConfig(
+                    provider=ar_cfg.provider,
+                    planner=RoleModelConfig(model=ar_cfg.planner.model, reasoning_effort=level),
+                    executor=ar_cfg.executor,
+                    max_replans=ar_cfg.max_replans,
+                )
+                ctx.state.planner_effort = level
+                ctx.state.reasoning_effort = level
+            else:
+                updated_cfg = AutoRouteConfig(
+                    provider=ar_cfg.provider,
+                    planner=ar_cfg.planner,
+                    executor=RoleModelConfig(model=ar_cfg.executor.model, reasoning_effort=level),
+                    max_replans=ar_cfg.max_replans,
+                )
+                ctx.state.executor_effort = level
+
+            ctx.agent.set_auto_route(updated_cfg)
+            save_auto_route_profile(updated_cfg)
+            role_title = "Planner" if role == "planner" else "Executor"
+            ctx.renderer.message(
+                t("system_cmd.reasoning_role_set", role=role_title, level=level.capitalize()),
+                "green",
+            )
+            return CommandResult()
 
         raw = args.strip().lower()
         if not raw:
@@ -129,8 +496,11 @@ class ReasoningCommand(CliCommand):
                 raise ValueError(t("system_cmd.reasoning_usage", efforts="|".join(VALID_REASONING_EFFORTS)))
             level = raw
 
+        from pocket_agent.system.config import config
+
         ctx.agent.reasoning_effort = level
         ctx.state.reasoning_effort = level
+        config.set("system.reasoning_effort", level)
         ctx.renderer.message(t("system_cmd.reasoning_set", level=level.capitalize()), "green")
         return CommandResult()
 

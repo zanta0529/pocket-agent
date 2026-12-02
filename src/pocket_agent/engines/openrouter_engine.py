@@ -13,6 +13,7 @@ class OpenRouterEngine(StandardChatCompletionsEngine):
 
     provider_name = "openrouter"
     supports_stream_usage = True
+    supports_reasoning_effort = True
 
     def format_reasoning_param(self, reasoning_effort: str | None) -> Any:
         """將統一的推理強度轉換為 OpenRouter unified reasoning 參數。"""

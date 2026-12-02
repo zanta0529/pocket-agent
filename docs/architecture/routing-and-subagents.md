@@ -126,3 +126,14 @@ PocketAgent 現已原生支援**非阻塞背景子代理作業**，能在單一 
 - **背景安全不變量**：
   - **嚴格唯讀白名單**：強制過濾並僅保留唯讀免確認工具（排除檔案寫入、Shell、`ask_question` 及 `browser`、`win_rdp` 等有狀態 MCP 工具），純寫入型子代理無法於背景啟動。
   - **並發與取消隔離**：並發上限為 `DEFAULT_MAX_BACKGROUND_SUBAGENTS`（預設 `3`）；每個背景工作皆運行於獨立 `CancellationScope` 中，前景按下 `Ctrl+C` 不會誤殺背景工作，僅能透過 `/jobs cancel`、`cancel_background_subagent` 或結束程式時的 `Agent.shutdown()` 取消並收斂。
+
+---
+
+## 5. 主對話雙模型自動路由 (Auto-Route: Planner / Executor)
+
+除了既有的三層子代理派發外，主對話迴圈亦可透過 `/model`（選完供應商後選擇第一項 `Auto-Route`）啟用 **Planner／Executor 雙模型自動路由**（實作位於 `src/pocket_agent/core/routing.py`）：
+
+- **同供應商雙角色隔離**：強制鎖定同一 `provider` 內預先設定的 `Planner` 與 `Executor` 模型（允許選用同一模型搭配不同 `reasoning_effort` 推理強度），共用單一認證與連線池。
+- **唯讀規劃與全自動交棒**：使用者提問先由 **Planner**（唯讀工具集 ＋ `ask_question`）釐清需求並設計藍圖；純問答由 Planner 直接回覆結束，需實作時則呼叫內部工具 `handoff_to_executor` 全自動交棒給 **Executor**（完整工具權限）。
+- **無介入內部 Re-plan 與歷史潔淨**：Executor 遇計畫不符或連續失敗時可透過 `report_to_planner`（或失敗門檻）內部交回 Planner 修正（上限由 `auto_route.max_replans` 控制）；所有內部交接訊息僅存在於單輪工作區，不會寫入持久化 `sessions/*.json`。
+- **即時階段可視化與雙角色 `/reasoning`**：CLI 透過 `phase_change` 事件於對話區與底部狀態列即時顯示 `Planner`／`Executor`／`Re-plan` 階段，並支援 `/reasoning planner|executor <effort>` 分別調整強度。

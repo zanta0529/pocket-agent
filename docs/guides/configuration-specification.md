@@ -8,7 +8,7 @@
 
 Pocket Agent 採用階層式配置（Layered Configuration），載入優先順序如下（由高至低）：
 
-1. **CLI 執行期即時指令**（例如 `/model <provider> <model>`、`/config set <key> <value>`）
+1. **CLI 執行期即時指令**（例如 `/model <provider> <model>`、`/reasoning`、`/config set <key> <value>`；其中 `/model` 與 `/reasoning` 除即時套用外，亦會同步持久化寫回 `config.json`）
 2. **環境變數 (Environment Variables)**（定義於系統環境或本機 `.env` 檔案中）
 3. **使用者全域設定檔 (`config.json`)**：
    - Windows：`%USERPROFILE%\.pocket-agent\config.json`（例如 `C:\Users\<username>\.pocket-agent\config.json`）
@@ -26,6 +26,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openrouter`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `openai-compatible`） |
 | `active_model`    | `string` | `"gpt-6-astra"` | `OPENAI_MODEL`          | 目前啟用的模型名稱                                                                                                       |
 | `locale`          | `string` | `"zh_TW"`       | `POCKET_AGENT_LANG`     | 介面顯示語系（對應 `src/pocket_agent/locales/*.json`，如 `zh_TW`、`en_US`）；可透過 `setup` 或 `/config` 選單切換。     |
+| `auto_route`      | `object` | `{"enabled": false, "max_replans": 3, "profiles": {}}` | — | Auto-Route 雙模型自動路由設定（各供應商獨立儲存 `planner`／`executor` 的 `model` 與 `reasoning_effort`；透過 `/model` 切換時會同步持久化 `active_provider` 與 `active_model`）。 |
 
 ---
 
@@ -61,7 +62,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | 鍵值 (Key)                 | 型別      | 預設值             | 環境變數                        | 說明                                                                                                      |
 | :------------------------- | :-------- | :----------------- | :------------------------------ | :-------------------------------------------------------------------------------------------------------- |
 | `system.max_tool_rounds`   | `integer` | `20`               | `MAX_TOOL_ROUNDS`               | 單輪對話中允許 Agent 連續調用工具的最大輪次上限。                                                         |
-| `system.reasoning_effort`  | `string`  | `"auto"`           | `POCKET_AGENT_REASONING_EFFORT` | 預設推理強度（`auto`, `high`, `medium`, `low`, `none`），對話中可用 `/reasoning` (或 `/effort`) 即時切換。 |
+| `system.reasoning_effort`  | `string`  | `"auto"`           | `POCKET_AGENT_REASONING_EFFORT` | 預設推理強度（`auto`, `high`, `medium`, `low`, `none`），可於 `pocket setup` 設定，對話中可用 `/reasoning` (或 `/effort`) 即時切換並持久化。 |
 | `system.log_level`         | `string`  | `"WARNING"`        | `POCKET_AGENT_LOG_LEVEL`        | 終端機與檔案的日誌記錄等級（可設 `DEBUG`, `INFO`, `WARNING`, `ERROR`）。檔案儲存於全域 `~/.pocket-agent/logs/agent_YYYY-MM-DD.log`。 |
 | `system.use_sandbox`       | `string`  | `"none"`           | `USE_SANDBOX`                   | 命令列執行沙盒模式（`none` 表示直接本機執行；`docker` 表示透過容器隔離）。                                |
 | `system.sandbox_container` | `string`  | `"pocket_sandbox"` | `SANDBOX_CONTAINER`             | 沙盒 Docker 容器名稱。                                                                                    |
@@ -206,6 +207,33 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
     "housekeeping_ttl_days": 3,
     "housekeeping_max_files": 50,
     "housekeeping_max_size_mb": 20
+  }
+}
+```
+
+### 範例三：Auto-Route 雙模型自動路由
+
+適用於同一供應商內搭配高階規劃模型與高速執行模型（可透過 `pocket setup` 或 `/model` 自動產生並維護）：
+
+```json
+{
+  "active_provider": "gemini",
+  "active_model": "gemini-4-neon",
+  "auto_route": {
+    "enabled": true,
+    "max_replans": 3,
+    "profiles": {
+      "gemini": {
+        "planner": {
+          "model": "gemini-4-neon",
+          "reasoning_effort": "high"
+        },
+        "executor": {
+          "model": "gemini-4-hydrogen",
+          "reasoning_effort": "medium"
+        }
+      }
+    }
   }
 }
 ```

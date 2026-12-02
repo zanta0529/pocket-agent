@@ -371,17 +371,20 @@ async def send_turn(
                 # 確保串流狀態停止，並卸載回呼防止殘餘事件
                 agent.on_stream = None
                 renderer._stop_status()
+                state.active_phase = None
 
     except OperationInterrupted, asyncio.CancelledError:
         agent.request_stop()
         agent.on_stream = None
         renderer._stop_status()
+        state.active_phase = None
         state.last_failed_input = raw
         renderer.message(t("cli.stopped_main"), "yellow")
         return
     except Exception as exc:
         agent.on_stream = None
         renderer._stop_status()
+        state.active_phase = None
         state.last_failed_input = raw
         renderer._ensure_newline()
 
@@ -418,6 +421,7 @@ async def send_turn(
             state.context_window = budget_obj.window
 
         _sync_bg_state(agent, state)
+        state.last_turn_route_summary = getattr(agent, "last_turn_route_summary", "")
         renderer.reply(reply, monotonic() - started, turn_tokens, streamed=True)
 
         # 背景非同步更新額度資訊，避免網路請求阻塞本輪結算與耗時計算
@@ -565,6 +569,53 @@ async def conversation(
     return _autosave_session(agent, state, renderer)
 
 
+def _resolve_startup_model_state(
+    provider: str,
+    configured_model: str,
+    available: list[str],
+    renderer: "CliRenderer",
+) -> tuple[str, object | None]:
+    """依 Auto-Route 狀態與可用模型清單決定啟動時之模型與路由組態。"""
+    from pocket_agent.core.routing import is_auto_route_enabled, load_auto_route_profile
+    from pocket_agent.system.config import config
+    from pocket_agent.system.i18n import t
+
+    startup_auto_route = load_auto_route_profile(provider) if is_auto_route_enabled() else None
+    if startup_auto_route is not None:
+        if available:
+            missing_model = next(
+                (
+                    m
+                    for m in (startup_auto_route.planner.model, startup_auto_route.executor.model)
+                    if m not in available
+                ),
+                None,
+            )
+            if missing_model is not None:
+                renderer.message(
+                    t("cli.model_not_in_list", current=missing_model, fallback=available[0]),
+                    "yellow",
+                )
+                return available[0], None
+        else:
+            renderer.message(t("cli.model_list_unavailable"), "yellow")
+
+        if configured_model != startup_auto_route.planner.model:
+            config.set("active_model", startup_auto_route.planner.model)
+        return startup_auto_route.planner.model, startup_auto_route
+
+    selected_model = configured_model
+    if available and selected_model not in available:
+        renderer.message(
+            t("cli.model_not_in_list", current=selected_model, fallback=available[0]),
+            "yellow",
+        )
+        selected_model = available[0]
+    elif not available:
+        renderer.message(t("cli.model_list_unavailable"), "yellow")
+    return selected_model, None
+
+
 class CliFrontend(FrontendStrategy):
     """Scrollback-first CLI with separate input and rendering phases."""
 
@@ -648,24 +699,24 @@ class CliFrontend(FrontendStrategy):
 
             max_retries = int(config.get("cli.max_retries", CLI_MAX_AUTH_RETRIES))
             retry_count = 0
+            startup_auto_route = None
             while retry_count < max_retries:
                 try:
                     client = get_provider_client()
-                    state = CliState(load_config().get("active_provider", "openai"), get_model())
-                    set_active_session_id(state.session_id)
+                    active_provider = load_config().get("active_provider", "openai")
                     try:
-                        available = await asyncio.to_thread(fetch_available_models, state.provider)
+                        available = await asyncio.to_thread(fetch_available_models, active_provider)
                     except Exception:
                         available = []
 
-                    if available and state.model not in available:
-                        renderer.message(
-                            t("cli.model_not_in_list", current=state.model, fallback=available[0]),
-                            "yellow",
-                        )
-                        state.model = available[0]
-                    elif not available:
-                        renderer.message(t("cli.model_list_unavailable"), "yellow")
+                    resolved_model, startup_auto_route = _resolve_startup_model_state(
+                        active_provider,
+                        get_model(),
+                        available,
+                        renderer,
+                    )
+                    state = CliState(active_provider, resolved_model)
+                    set_active_session_id(state.session_id)
                     break  # 成功取得 client 與模型，跳出重試迴圈
                 except MissingKeyException as e:
                     renderer.message(t("cli.missing_key_title", error=e), "yellow")
@@ -739,6 +790,16 @@ class CliFrontend(FrontendStrategy):
                 session_id=state.session_id,
             )
             state.reasoning_effort = getattr(agent, "reasoning_effort", "auto")
+
+            if startup_auto_route is not None:
+                agent.set_auto_route(startup_auto_route)
+                state.auto_route_enabled = True
+                state.planner_model = startup_auto_route.planner.model
+                state.planner_effort = startup_auto_route.planner.reasoning_effort
+                state.executor_model = startup_auto_route.executor.model
+                state.executor_effort = startup_auto_route.executor.reasoning_effort
+                state.model = startup_auto_route.planner.model
+                state.reasoning_effort = startup_auto_route.planner.reasoning_effort
 
             from pocket_agent.core.subagents import BackgroundSubagentManager
 

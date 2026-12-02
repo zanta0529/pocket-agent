@@ -87,7 +87,7 @@
 
 - **圖像生成**：`/image <描述>` 支援利用待送佇列中的附加檔案作為「參考圖」進行圖生圖 (Image-to-Image)。
 - **提供者限制**：目前僅 `openai` 後端支援影像生成指令。
-- **狀態管理**：透過 `/model` 指令進行的模型切換，**只對當次會話有效**，系統不會自動將其寫入全域設定檔中。
+- **狀態管理與持久化**：透過 `/model` 切換單一模型或 **Auto-Route（Planner／Executor 雙模型自動路由）**，以及透過 `/reasoning` 調整推理強度後，系統會即時套用並**自動持久化寫入 `~/.pocket-agent/config.json`**（同步維護 `active_provider`、`active_model`、`system.reasoning_effort` 與 `auto_route`），重啟程式後自動沿用。從 Auto-Route 切回單一模型時，仍會保留各供應商已設定的 Auto-Route Profile 供日後一鍵切回。
 
 ## 失敗、取消與交易限制 (核心限制)
 

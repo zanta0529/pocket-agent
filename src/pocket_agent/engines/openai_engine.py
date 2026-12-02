@@ -475,6 +475,7 @@ class OpenAIApiQuotaStrategy(OpenAIErrorQuotaStrategy):
 
 class OpenAIResponsesEngine(BaseEngine):
     supports_image_generation = True
+    supports_reasoning_effort = True
 
     def __init__(self, client: Any, model: str, provider: str | None = None):
         super().__init__(client=client, model=model, provider=provider)

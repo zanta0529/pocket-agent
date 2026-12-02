@@ -225,6 +225,29 @@ def _reasoning_items(_ctx: ArgCompletionContext) -> list[tuple[str, str]]:
     return [(lvl, t(f"system_cmd.reasoning_{lvl}")) for lvl in VALID_REASONING_EFFORTS]
 
 
+class ReasoningArgCompleter(ArgCompleterStrategy):
+    """依是否啟用 Auto-Route 動態切換單角色或雙角色（planner/executor）補全。"""
+
+    def __init__(self) -> None:
+        self._single = ChoiceArgCompleter(_reasoning_items)
+        self._roles = ChoiceArgCompleter(
+            lambda _ctx: [
+                ("planner", t("arg_comp.reasoning_role_planner")),
+                ("executor", t("arg_comp.reasoning_role_executor")),
+            ]
+        )
+        self._two_stage = TwoStageArgCompleter(
+            self._roles,
+            {"planner": self._single, "executor": self._single},
+        )
+
+    def complete(self, rest: str, ctx: ArgCompletionContext) -> Iterator[Completion]:
+        if getattr(ctx.state, "auto_route_enabled", False):
+            yield from self._two_stage.complete(rest, ctx)
+            return
+        yield from self._single.complete(rest, ctx)
+
+
 def _mcp_server_items(ctx: ArgCompletionContext) -> list[tuple[str, str]]:
     if ctx.agent is None:
         return []
@@ -268,7 +291,7 @@ def _build_default_registry() -> ArgCompleterRegistry:
     registry.register("jobs", jobs_strategy)
     registry.register("bg", ChoiceArgCompleter(lambda ctx: _subagent_items(ctx, readonly_only=True)))
     registry.register("subagent", ChoiceArgCompleter(lambda ctx: _subagent_items(ctx, readonly_only=False)))
-    registry.register("reasoning", ChoiceArgCompleter(_reasoning_items), aliases=("effort",))
+    registry.register("reasoning", ReasoningArgCompleter(), aliases=("effort",))
     registry.register("session", ChoiceArgCompleter(_i18n_choices(_SESSION_SUBCOMMANDS)))
     registry.register(
         "attachments",

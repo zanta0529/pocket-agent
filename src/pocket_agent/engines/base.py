@@ -135,6 +135,8 @@ class BaseEngine:
     supports_image_generation: bool = False
     # 能力旗標：是否透過 API 回應標頭回報即時限流額度（由各 Adapter 覆寫）
     supports_header_quota: bool = False
+    # 能力旗標：是否支援傳遞 reasoning_effort 推理強度參數（由各 Adapter 覆寫）
+    supports_reasoning_effort: bool = False
 
     # (provider, base_url, model) -> (window_tokens, expire_ts)
     _context_window_cache: dict[tuple[str, str, str], tuple[int, float]] = {}

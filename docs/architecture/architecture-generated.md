@@ -42,6 +42,7 @@ flowchart TB
 
     subgraph Core["核心業務層"]
         Agent[Agent 主迴圈]
+        Routing[Routing Auto-Route 雙模型路由]
         ToolRegistry[ToolRegistry 工具派發]
         ContextBudget[ContextBudget 預算管理]
         HistoryCompactor[HistoryCompactor 歷史壓縮]
@@ -56,6 +57,7 @@ flowchart TB
         OpenAIEngine[OpenAIResponsesEngine]
         OpenRouterEngine[OpenRouterEngine]
         OllamaEngine[OllamaChatEngine]
+        GeminiEngine[GeminiEngine]
         StandardEngine[StandardChatCompletionsEngine]
         Factory[EngineFactory 工廠]
     end
@@ -108,6 +110,7 @@ flowchart TB
     CliFrontend --> Confirm
     CliFrontend --> Agent
 
+    Agent --> Routing
     Agent --> ToolRegistry
     Agent --> ContextBudget
     Agent --> HistoryCompactor
