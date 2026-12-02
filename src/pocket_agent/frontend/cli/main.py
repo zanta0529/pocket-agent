@@ -583,6 +583,7 @@ async def conversation(
                     renderer.message(msg, style)
                 pending_bg_notices.clear()
             _sync_bg_state(agent, state, reader)
+            _sync_schedule_state(agent, state, reader)
             try:
                 raw = await reader.read(default=state.last_failed_input)
             except EOFError:
@@ -635,6 +636,7 @@ async def conversation(
         if isinstance(bg_mgr, BackgroundSubagentManager):
             bg_mgr.on_job_finished = None
         if isinstance(sched_mgr, ScheduleManager):
+            sched_mgr.on_state_change = None
             sched_mgr.on_triggered = None
 
     # 對話結束，自動存檔

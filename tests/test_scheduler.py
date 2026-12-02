@@ -547,3 +547,103 @@ def test_render_schedule_tool_target_summary() -> None:
     assert 'cron="* * * * *"' in out
     assert "mode=subagent:verifier" in out
     assert "action=cancel id=sch-123456" in out
+
+
+def test_schedule_cancel_also_cancels_running_child_bg_job(monkeypatch) -> None:
+    async def _run() -> None:
+        agent = _make_agent()
+        cancelled_children: list[str] = []
+
+        async def _fake_cancel_bg(job_id: str) -> bool:
+            cancelled_children.append(job_id)
+            return True
+
+        child_running = SimpleNamespace(job_id="bg-child1", status="running")
+        child_done = SimpleNamespace(job_id="bg-child2", status="completed")
+
+        monkeypatch.setattr(agent, "cancel_background_job", _fake_cancel_bg)
+        monkeypatch.setattr(
+            agent,
+            "get_background_job",
+            lambda jid: {"bg-child1": child_running, "bg-child2": child_done}.get(jid),
+        )
+
+        j1 = agent.create_schedule(prompt="child running", duration_seconds=60)
+        j1.last_job_id = "bg-child1"
+        j2 = agent.create_schedule(prompt="child completed", duration_seconds=60)
+        j2.last_job_id = "bg-child2"
+
+        count = await agent.cancel_all_schedules()
+        assert count == 2
+        assert cancelled_children == ["bg-child1"]
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_cron_delay_advances_past_previous_target_no_double_fire() -> None:
+    from datetime import timedelta
+
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.scheduler is not None
+
+        job = agent.create_schedule(
+            prompt="no double fire",
+            cron_expression="* * * * *",
+            exact_timing=True,
+        )
+        # Simulate waking up slightly before a minute-aligned previous target
+        prev_target = (datetime.now().astimezone() + timedelta(minutes=1)).replace(second=0, microsecond=0)
+        job._target_dt = prev_target
+
+        agent.scheduler._compute_next_cron_delay(job)
+        assert job._target_dt is not None
+        assert job._target_dt > prev_target
+        assert job._target_dt == prev_target + timedelta(minutes=1)
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+def test_runner_respects_cancel_and_pause_from_on_triggered_callback(monkeypatch) -> None:
+    monkeypatch.setattr(sched_mod, "SCHEDULE_MIN_DURATION_SEC", 0)
+
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.scheduler is not None
+
+        done = asyncio.Event()
+
+        def _cancel_on_trigger(ev) -> None:
+            j = agent.get_schedule(ev.schedule_id)
+            if j is not None:
+                j.status = "cancelled"
+            done.set()
+
+        agent.scheduler.on_triggered = _cancel_on_trigger
+        j1 = agent.create_schedule(prompt="cancel in cb", duration_seconds=0)
+        await asyncio.wait_for(done.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)
+        assert j1.status == "cancelled"
+
+        done2 = asyncio.Event()
+        monkeypatch.setattr(agent.scheduler, "_compute_next_cron_delay", lambda _j: 0.02)
+
+        def _pause_on_trigger(ev) -> None:
+            agent.pause_schedule(ev.schedule_id)
+            done2.set()
+
+        agent.scheduler.on_triggered = _pause_on_trigger
+        j2 = agent.create_schedule(
+            prompt="pause in cb",
+            cron_expression="* * * * *",
+            max_iterations=3,
+        )
+        await asyncio.wait_for(done2.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)
+        assert j2.status == "paused"
+        assert j2.next_run_at is None
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
