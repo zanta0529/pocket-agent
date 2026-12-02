@@ -616,6 +616,73 @@ def _resolve_startup_model_state(
     return selected_model, None
 
 
+def _format_mcp_startup_summary(startup: object) -> tuple[str, str]:
+    """將 MCP 啟動結果格式化為單行精簡摘要與對應 Rich 樣式。"""
+    from pocket_agent.system.i18n import t
+
+    configured = int(getattr(startup, "configured_servers", 0) or 0)
+    ready = int(getattr(startup, "ready_servers", 0) or 0)
+    failed = int(getattr(startup, "failed_servers", 0) or 0)
+    tools = int(getattr(startup, "tool_count", 0) or 0)
+    lazy = int(getattr(startup, "lazy_servers", 0) or 0)
+    disabled = int(getattr(startup, "disabled_servers", 0) or 0)
+
+    segments: list[str] = []
+    if configured == 0:
+        if lazy > 0:
+            segments.append(t("cli.mcp_seg_lazy", lazy=lazy))
+            if disabled > 0:
+                segments.append(t("cli.mcp_seg_disabled", disabled=disabled))
+            return t("cli.mcp_summary_standby", detail=" · ".join(segments)), "cyan"
+        if disabled > 0:
+            return t("cli.mcp_summary_skipped", detail=t("cli.mcp_seg_disabled", disabled=disabled)), "dim"
+        return t("cli.mcp_skipped"), "dim"
+
+    if ready > 0:
+        segments.append(t("cli.mcp_seg_connected", ready=ready, tools=tools))
+    if failed > 0:
+        segments.append(t("cli.mcp_seg_failed", failed=failed))
+    if lazy > 0:
+        segments.append(t("cli.mcp_seg_lazy", lazy=lazy))
+    if disabled > 0:
+        segments.append(t("cli.mcp_seg_disabled", disabled=disabled))
+
+    if not segments:
+        return t("cli.mcp_skipped"), "dim"
+
+    detail = " · ".join(segments)
+    if failed == 0:
+        return t("cli.mcp_summary_ready", detail=detail), "dim"
+    if ready > 0:
+        return t("cli.mcp_summary_partial", detail=detail), "yellow"
+    return t("cli.mcp_summary_failed", detail=detail), "red"
+
+
+async def _start_mcp_with_spinner(mcp: object, renderer: "CliRenderer") -> object:
+    """啟動 MCP 連線；於互動終端機顯示暫態 Spinner，完成後自動清除不佔用行數。"""
+    from pocket_agent.system.i18n import t
+
+    started_status = False
+
+    def _on_mcp_start(_count: int) -> None:
+        nonlocal started_status
+        console = getattr(renderer, "console", None)
+        if getattr(console, "is_terminal", False) is not True:
+            return
+        from rich.status import Status
+
+        status = Status(t("cli.mcp_initializing"), spinner="dots", console=console)
+        renderer._active_status = status
+        status.start()
+        started_status = True
+
+    try:
+        return await mcp.start(on_start=_on_mcp_start)  # type: ignore[attr-defined]
+    finally:
+        if started_status:
+            renderer._stop_status()
+
+
 class CliFrontend(FrontendStrategy):
     """Scrollback-first CLI with separate input and rendering phases."""
 
@@ -752,41 +819,9 @@ class CliFrontend(FrontendStrategy):
                     return 1
 
             mcp = MCPManager()
-            startup = await mcp.start(on_start=lambda count: renderer.message(t("cli.mcp_initializing")))
-            disabled = getattr(startup, "disabled_servers", 0)
-            lazy_count = getattr(startup, "lazy_servers", 0)
-            if startup.configured_servers == 0:
-                if lazy_count > 0:
-                    renderer.message(t("cli.mcp_lazy_only", lazy=lazy_count), "cyan")
-                    if disabled > 0:
-                        renderer.message(t("cli.mcp_disabled_hint", disabled=disabled), "dim")
-                elif disabled > 0:
-                    renderer.message(t("cli.mcp_all_disabled", disabled=disabled), "dim")
-                else:
-                    renderer.message(t("cli.mcp_skipped"))
-            else:
-                if startup.failed_servers == 0:
-                    if startup.tool_count > 0:
-                        renderer.message(t("cli.mcp_ready", ready=startup.ready_servers, tools=startup.tool_count))
-                    else:
-                        renderer.message(t("cli.mcp_ready_no_tools", ready=startup.ready_servers))
-                elif startup.ready_servers > 0:
-                    renderer.message(
-                        t(
-                            "cli.mcp_partial_ready",
-                            ready=startup.ready_servers,
-                            tools=startup.tool_count,
-                            failed=startup.failed_servers,
-                        ),
-                        "yellow",
-                    )
-                else:
-                    renderer.message(t("cli.mcp_init_failed"), "red")
-
-                if lazy_count > 0:
-                    renderer.message(t("cli.mcp_lazy_hint", lazy=lazy_count), "dim")
-                if disabled > 0:
-                    renderer.message(t("cli.mcp_disabled_hint", disabled=disabled), "dim")
+            startup = await _start_mcp_with_spinner(mcp, renderer)
+            mcp_summary, mcp_style = _format_mcp_startup_summary(startup)
+            renderer.message(mcp_summary, mcp_style)
 
             agent = Agent(
                 client=client,

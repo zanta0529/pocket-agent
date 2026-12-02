@@ -327,3 +327,136 @@ def test_mcp_cli_commands_and_arg_completers_for_enable_disable_toggle(tmp_path)
             await mgr.stop()
 
     asyncio.run(_run())
+
+
+def test_format_mcp_startup_summary_single_line_all_states():
+    from pocket_agent.extensions.mcp import MCPStartupResult
+    from pocket_agent.frontend.cli.main import _format_mcp_startup_summary
+    from pocket_agent.system.i18n import get_locale, set_locale
+
+    orig_locale = get_locale()
+    try:
+        set_locale("zh_TW")
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(1, 1, 0, 4, disabled_servers=1, lazy_servers=8))
+        assert "\n" not in msg
+        assert style == "dim"
+        assert msg == "MCP 已就緒：1 已連線（4 工具） · 8 待命 (Lazy) · 1 停用"
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(3, 3, 0, 18))
+        assert (msg, style) == ("MCP 已就緒：3 已連線（18 工具）", "dim")
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(2, 1, 1, 4, lazy_servers=8))
+        assert style == "yellow"
+        assert "1 失敗" in msg and "8 待命 (Lazy)" in msg
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(1, 0, 1, 0, disabled_servers=1, lazy_servers=8))
+        assert style == "red"
+        assert "1 失敗" in msg
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(0, 0, 0, 0, disabled_servers=1, lazy_servers=9))
+        assert (msg, style) == ("MCP 待命中：9 待命 (Lazy) · 1 停用", "cyan")
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(0, 0, 0, 0, disabled_servers=10, lazy_servers=0))
+        assert (msg, style) == ("MCP 已略過：10 停用", "dim")
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(0, 0, 0, 0))
+        assert (msg, style) == ("MCP 已略過：未設定服務", "dim")
+
+        set_locale("en_US")
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(1, 1, 0, 4, disabled_servers=1, lazy_servers=8))
+        assert "\n" not in msg
+        assert (msg, style) == ("MCP ready: 1 connected (4 tools) · 8 lazy · 1 disabled", "dim")
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(3, 3, 0, 18))
+        assert (msg, style) == ("MCP ready: 3 connected (18 tools)", "dim")
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(2, 1, 1, 4, lazy_servers=8))
+        assert style == "yellow"
+        assert "1 failed" in msg and "8 lazy" in msg
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(1, 0, 1, 0, disabled_servers=1, lazy_servers=8))
+        assert style == "red"
+        assert "1 failed" in msg
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(0, 0, 0, 0, disabled_servers=1, lazy_servers=9))
+        assert (msg, style) == ("MCP standby: 9 lazy · 1 disabled", "cyan")
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(0, 0, 0, 0, disabled_servers=10, lazy_servers=0))
+        assert (msg, style) == ("MCP skipped: 10 disabled", "dim")
+
+        msg, style = _format_mcp_startup_summary(MCPStartupResult(0, 0, 0, 0))
+        assert (msg, style) == ("MCP skipped: no servers configured", "dim")
+    finally:
+        set_locale(orig_locale)
+
+
+def test_start_mcp_with_spinner_tty_and_non_tty():
+    from io import StringIO
+
+    from rich.console import Console
+
+    from pocket_agent.extensions.mcp import MCPStartupResult
+    from pocket_agent.frontend.cli.main import _start_mcp_with_spinner
+    from pocket_agent.frontend.cli.render import CliRenderer
+
+    async def _run():
+        # Non-TTY: never creates spinner
+        renderer_non_tty = CliRenderer(Console(file=StringIO(), force_terminal=False, no_color=True, width=100))
+        saw_status_during_non_tty = []
+
+        class _MockMcpNonTty:
+            async def start(self, *, on_start=None):
+                if on_start is not None:
+                    on_start(1)
+                saw_status_during_non_tty.append(renderer_non_tty._active_status)
+                return MCPStartupResult(1, 1, 0, 4)
+
+        res = await _start_mcp_with_spinner(_MockMcpNonTty(), renderer_non_tty)
+        assert res.ready_servers == 1
+        assert saw_status_during_non_tty == [None]
+        assert renderer_non_tty._active_status is None
+
+        # TTY: starts Status during mcp.start and stops it after return (and on exception)
+        renderer_tty = CliRenderer(Console(file=StringIO(), force_terminal=True, no_color=True, width=100))
+        events: list[str] = []
+
+        class _SpyStatus:
+            def __init__(self, *_args, **_kwargs):
+                events.append("init")
+
+            def start(self):
+                events.append("start")
+
+            def stop(self):
+                events.append("stop")
+
+        class _MockMcpTty:
+            async def start(self, *, on_start=None):
+                if on_start is not None:
+                    on_start(1)
+                assert renderer_tty._active_status is not None
+                return MCPStartupResult(1, 1, 0, 4)
+
+        class _MockMcpErr:
+            async def start(self, *, on_start=None):
+                if on_start is not None:
+                    on_start(1)
+                raise RuntimeError("boom")
+
+        with patch("rich.status.Status", _SpyStatus):
+            res2 = await _start_mcp_with_spinner(_MockMcpTty(), renderer_tty)
+            assert res2.ready_servers == 1
+            assert events == ["init", "start", "stop"]
+            assert renderer_tty._active_status is None
+
+            events.clear()
+            try:
+                await _start_mcp_with_spinner(_MockMcpErr(), renderer_tty)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Expected RuntimeError")
+            assert events == ["init", "start", "stop"]
+            assert renderer_tty._active_status is None
+
+    asyncio.run(_run())
