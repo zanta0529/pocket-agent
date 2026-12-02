@@ -1085,6 +1085,53 @@ def test_accept_edits_syncs_active_subagents_via_agent_and_confirmation_bridge()
     assert sub.accept_edits is False
 
 
+def test_confirmation_bridge_structured_policy_decoupled_from_locale():
+    """結構化 ConfirmationPolicy 不應受顯示語系文字變更影響（en_US 仍強制阻擋 PR/netdiag 自動放行）。"""
+    from pocket_agent.frontend.cli.confirmation import (
+        ConfirmationBridge,
+        ConfirmationPolicy,
+        ConfirmationRequest,
+    )
+    from pocket_agent.system.i18n import set_locale
+
+    set_locale("en_US")
+    state = CliState("openai", "m")
+    state.accept_edits = True
+    renderer = SimpleNamespace(message=Mock(), _ensure_newline=lambda: None)
+    bridge = object.__new__(ConfirmationBridge)
+    bridge.state = state
+    bridge.renderer = renderer
+
+    nd_req = bridge._build_request(("mcp__netdiag__netdiag_diagnose", {"target": "https://example.com/"}))
+    pr_req = bridge._build_request(
+        ("mcp__github__github_create_pr", {"owner": "o", "repo": "r", "head": "h", "title": "t"})
+    )
+    assert nd_req.policy.allow_auto_approve is False
+    assert nd_req.policy.allow_allowlist is False
+    assert bridge._is_auto_allowed(nd_req) is False
+    assert pr_req.policy.allow_auto_approve is False
+    assert pr_req.policy.allow_allowlist is False
+    assert bridge._is_auto_allowed(pr_req) is False
+
+    with patch("pocket_agent.frontend.cli.confirmation.add_command_to_allowlist") as mock_allow:
+        assert bridge._apply_fixed_choice("a", nd_req) is True
+        assert bridge._apply_fixed_choice("A", nd_req) is True
+        assert bridge._apply_fixed_choice("a", pr_req) is True
+    assert not state.session_approved_commands
+    assert mock_allow.call_count == 0
+
+    custom_req = bridge._build_request(
+        (
+            ConfirmationRequest(
+                display_text="arbitrary command text",
+                policy=ConfirmationPolicy(is_fs_edit=True, allow_auto_approve=False),
+            ),
+        )
+    )
+    assert custom_req.policy.is_fs_edit is True
+    assert bridge._is_auto_allowed(custom_req) is False
+
+
 def test_cli_main_conversation_option_and_resume_conflict():
     """Click 入口應支援 -c / --conversation，並與 --resume 互斥。"""
     from click.testing import CliRunner

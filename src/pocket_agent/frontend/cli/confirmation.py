@@ -6,6 +6,7 @@ import ipaddress
 import json
 import shutil
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -231,15 +232,58 @@ def _format_netdiag_dns_compare(tool_name: str, payload: dict[str, Any]) -> str:
     )
 
 
-_MCP_CONFIRM_FORMATTERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
-    "github_create_pr": _format_github_create_pr,
-    "github_update_pr": _format_github_update_pr,
-    "github_create_pr_review": _format_github_create_pr_review,
-    "github_create_issue": _format_github_create_issue,
-    "github_update_issue": _format_github_update_issue,
-    "github_create_comment": _format_github_create_comment,
-    "netdiag_diagnose": _format_netdiag_diagnose,
-    "netdiag_dns_compare": _format_netdiag_dns_compare,
+@dataclass(frozen=True)
+class ConfirmationPolicy:
+    """結構化確認安全政策（與顯示文案完全解耦）。"""
+
+    is_fs_edit: bool = False
+    allow_auto_approve: bool = True
+    allow_allowlist: bool = True
+    allowlist_blocked_key: str | None = None
+
+
+@dataclass(frozen=True)
+class ConfirmationRequest:
+    """結構化確認請求：同時攜帶顯示文字、安全政策與選用之工具識別。"""
+
+    display_text: str
+    policy: ConfirmationPolicy = ConfirmationPolicy()
+    tool_name: str | None = None
+
+
+@dataclass(frozen=True)
+class _McpConfirmSpec:
+    """單一 MCP 工具之確認預覽格式化函式與安全政策宣告。"""
+
+    formatter: Callable[[str, dict[str, Any]], str]
+    policy: ConfirmationPolicy = ConfirmationPolicy()
+
+
+_DEFAULT_POLICY = ConfirmationPolicy()
+_FS_EDIT_POLICY = ConfirmationPolicy(is_fs_edit=True)
+_PR_CONFIRM_POLICY = ConfirmationPolicy(allow_auto_approve=False, allow_allowlist=False)
+_NETDIAG_CONFIRM_POLICY = ConfirmationPolicy(
+    allow_auto_approve=False,
+    allow_allowlist=False,
+    allowlist_blocked_key="confirmation.netdiag_allowlist_blocked",
+)
+_FS_EDIT_PREFIXES: tuple[str, ...] = (
+    "建立新檔：",
+    "修改檔案：",
+    "覆寫既有檔案：",
+    "附加內容至檔案：",
+    "局部修改檔案：",
+)
+
+_MCP_CONFIRM_SPECS: dict[str, _McpConfirmSpec] = {
+    "github_create_pr": _McpConfirmSpec(_format_github_create_pr, _PR_CONFIRM_POLICY),
+    "github_update_pr": _McpConfirmSpec(_format_github_update_pr, _PR_CONFIRM_POLICY),
+    "github_create_pr_review": _McpConfirmSpec(_format_github_create_pr_review, _PR_CONFIRM_POLICY),
+    "github_create_issue": _McpConfirmSpec(_format_github_create_issue, _DEFAULT_POLICY),
+    "github_update_issue": _McpConfirmSpec(_format_github_update_issue, _DEFAULT_POLICY),
+    "github_create_comment": _McpConfirmSpec(_format_github_create_comment, _DEFAULT_POLICY),
+    "netdiag_diagnose": _McpConfirmSpec(_format_netdiag_diagnose, _NETDIAG_CONFIRM_POLICY),
+    "netdiag_dns_compare": _McpConfirmSpec(_format_netdiag_dns_compare, _NETDIAG_CONFIRM_POLICY),
 }
 
 
@@ -281,53 +325,45 @@ class ConfirmationBridge:
         return decision
 
     @staticmethod
-    def _format_command(args_tuple: tuple[Any, ...]) -> str:
-        if len(args_tuple) == 1 and isinstance(args_tuple[0], str):
+    def _is_fs_edit(command: str) -> bool:
+        return command.startswith(_FS_EDIT_PREFIXES)
+
+    @staticmethod
+    def _build_request(args_tuple: tuple[Any, ...]) -> ConfirmationRequest:
+        if len(args_tuple) == 1 and isinstance(args_tuple[0], ConfirmationRequest):
             return args_tuple[0]
+        if len(args_tuple) == 1 and isinstance(args_tuple[0], str):
+            cmd = args_tuple[0]
+            policy = _FS_EDIT_POLICY if ConfirmationBridge._is_fs_edit(cmd) else _DEFAULT_POLICY
+            return ConfirmationRequest(display_text=cmd, policy=policy)
         if len(args_tuple) == 2 and isinstance(args_tuple[0], str) and isinstance(args_tuple[1], dict):
             tool_name, payload = args_tuple[0], args_tuple[1]
             _, raw_tool = parse_mcp_tool_name(tool_name)
-            formatter = _MCP_CONFIRM_FORMATTERS.get(raw_tool)
-            if formatter is not None:
-                return formatter(tool_name, payload)
-        return " ".join(
+            spec = _MCP_CONFIRM_SPECS.get(raw_tool)
+            if spec is not None:
+                return ConfirmationRequest(
+                    display_text=spec.formatter(tool_name, payload),
+                    policy=spec.policy,
+                    tool_name=raw_tool,
+                )
+            fallback_text = " ".join(
+                json.dumps(a, ensure_ascii=False) if isinstance(a, (dict, list)) else str(a) for a in args_tuple
+            )
+            return ConfirmationRequest(display_text=fallback_text, policy=_DEFAULT_POLICY, tool_name=raw_tool)
+        fallback_text = " ".join(
             json.dumps(a, ensure_ascii=False) if isinstance(a, (dict, list)) else str(a) for a in args_tuple
         )
+        return ConfirmationRequest(display_text=fallback_text, policy=_DEFAULT_POLICY)
 
-    @staticmethod
-    def _is_fs_edit(command: str) -> bool:
-        return command.startswith(("建立新檔：", "修改檔案：", "覆寫既有檔案：", "附加內容至檔案：", "局部修改檔案："))
-
-    @staticmethod
-    def _is_netdiag_command(command: str) -> bool:
-        return command.startswith(
-            (
-                "動作：執行網站與網路跨單位舉證診斷",
-                "動作：執行多解析器 DNS 比對與紀錄檢核",
-                t("confirmation.netdiag_action"),
-                t("confirmation.netdiag_dns_action"),
-            )
-        )
-
-    def _is_auto_allowed(self, command: str, is_fs_edit: bool) -> bool:
-        if command.startswith(
-            (
-                "動作：建立 GitHub Pull Request",
-                "動作：更新 GitHub Pull Request",
-                "動作：提交 GitHub Pull Request 審查意見",
-                t("confirmation.pr_action"),
-                t("confirmation.pr_update_action"),
-                t("confirmation.pr_review_action"),
-            )
-        ):
+    def _is_auto_allowed(self, request: ConfirmationRequest) -> bool:
+        policy = request.policy
+        if not policy.allow_auto_approve:
             return False
-        if self._is_netdiag_command(command):
-            return False
-        if is_fs_edit and getattr(self.state, "accept_edits", False):
+        if policy.is_fs_edit and getattr(self.state, "accept_edits", False):
             return True
-        if is_command_allowed(command):
+        if is_command_allowed(request.display_text):
             return True
-        return command.strip() in self.state.session_approved_commands
+        return request.display_text.strip() in self.state.session_approved_commands
 
     def _enable_accept_edits(self) -> None:
         self.state.accept_edits = True
@@ -367,7 +403,7 @@ class ConfirmationBridge:
         )
         return status
 
-    def _apply_fixed_choice(self, answer: str, command: str) -> bool | None:
+    def _apply_fixed_choice(self, answer: str, request: ConfirmationRequest) -> bool | None:
         """處理非自訂指示類的確認選項；若需進入自訂指示或直接輸入則回傳 None。"""
         if answer == "__ACCEPT_EDITS__":
             self._enable_accept_edits()
@@ -375,17 +411,19 @@ class ConfirmationBridge:
         if answer in ("y", "Y"):
             return True
         if answer == "a":
-            if self._is_netdiag_command(command):
-                self.renderer.message(t("confirmation.netdiag_allowlist_blocked"), "yellow")
+            if not request.policy.allow_allowlist:
+                if request.policy.allowlist_blocked_key:
+                    self.renderer.message(t(request.policy.allowlist_blocked_key), "yellow")
                 return True
-            self.state.session_approved_commands.add(command.strip())
-            self.renderer.message(t("confirmation.session_approved", command=command), "green")
+            self.state.session_approved_commands.add(request.display_text.strip())
+            self.renderer.message(t("confirmation.session_approved", command=request.display_text), "green")
             return True
         if answer == "A":
-            if self._is_netdiag_command(command):
-                self.renderer.message(t("confirmation.netdiag_allowlist_blocked"), "yellow")
+            if not request.policy.allow_allowlist:
+                if request.policy.allowlist_blocked_key:
+                    self.renderer.message(t(request.policy.allowlist_blocked_key), "yellow")
                 return True
-            allowed_cmd = add_command_to_allowlist(command)
+            allowed_cmd = add_command_to_allowlist(request.display_text)
             self.renderer._ensure_newline()
             self.renderer.message(t("confirmation.allowlisted", command=allowed_cmd), "green")
             return True
@@ -409,9 +447,10 @@ class ConfirmationBridge:
         import builtins
         import sys
 
-        command = self._format_command(args_tuple)
-        is_fs_edit = self._is_fs_edit(command)
-        if self._is_auto_allowed(command, is_fs_edit):
+        request = self._build_request(args_tuple)
+        command = request.display_text
+        is_fs_edit = request.policy.is_fs_edit
+        if self._is_auto_allowed(request):
             return True
 
         status = self._render_confirm_panel(command, is_fs_edit=is_fs_edit)
@@ -437,7 +476,7 @@ class ConfirmationBridge:
             else:
                 ans = builtins.input(prompt_msg).strip()
 
-            fixed = self._apply_fixed_choice(ans, command)
+            fixed = self._apply_fixed_choice(ans, request)
             if fixed is not None:
                 return fixed
             if ans in ("c", "C"):
@@ -464,9 +503,10 @@ class ConfirmationBridge:
         try:
             async with self.lock:
                 check_cancelled()
-                command = self._format_command(args)
-                is_edit = self._is_fs_edit(command)
-                if self._is_auto_allowed(command, is_edit):
+                request = self._build_request(args)
+                command = request.display_text
+                is_edit = request.policy.is_fs_edit
+                if self._is_auto_allowed(request):
                     return True
 
                 status = self._render_confirm_panel(command, is_fs_edit=is_edit)
@@ -491,7 +531,7 @@ class ConfirmationBridge:
                 ).strip()
                 check_cancelled()
 
-                fixed = self._apply_fixed_choice(answer, command)
+                fixed = self._apply_fixed_choice(answer, request)
                 if fixed is not None:
                     return fixed
                 if answer in ("c", "C"):

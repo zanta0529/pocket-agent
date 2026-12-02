@@ -756,3 +756,17 @@ def test_fs_replace_missing_path_binary_read_and_preserve_trailing_spaces(tmp_pa
     ws_line_file.write_text("    \nnext_line\n", encoding="utf-8")
     res_ws_read = call_fs_tool("read_file", {"path": str(ws_line_file)}, on_confirm=None, workspace_dirs=ws)
     assert "   1|     \n" in res_ws_read
+
+
+def test_fs_tool_handlers_cover_all_fs_tools_and_reject_unknown(tmp_path: Path):
+    """驗證 _FS_TOOL_HANDLERS 與 FS_TOOLS 完整對齊，未知工具回傳錯誤訊息。"""
+    from pocket_agent.tools.fs import _FS_TOOL_HANDLERS, FS_TOOLS
+
+    assert set(_FS_TOOL_HANDLERS) == {tool["name"] for tool in FS_TOOLS}
+    res_unknown = call_fs_tool(
+        "nonexistent_fs_tool",
+        {"path": str(tmp_path / "a.txt")},
+        on_confirm=None,
+        workspace_dirs=[str(tmp_path)],
+    )
+    assert res_unknown == "[ERROR] 未知的工具名稱: nonexistent_fs_tool"

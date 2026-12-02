@@ -451,3 +451,28 @@ def test_housekeeper_clean_search_index_and_legacy_codebase_db(tmp_path):
     with sqlite3.connect(db_path) as conn:
         remaining = conn.execute("SELECT COUNT(*) FROM file_meta").fetchone()[0]
     assert remaining == 0
+
+
+def test_housekeeper_pipeline_and_scratch_spec_consistency(tmp_path, monkeypatch):
+    """驗證 ScratchTargetSpec 單一來源與 _build_cleanup_pipeline() 啟用旗標及彙總正確性。"""
+    from pocket_agent.system.housekeeping import _SCRATCH_TARGET_SPECS
+
+    fake_user_dir = tmp_path / "user"
+    monkeypatch.setattr("pocket_agent.system.housekeeping.user_dir", lambda: fake_user_dir)
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: fake_user_dir)
+
+    custom_hk = Housekeeper(
+        target_log_dir=tmp_path / "custom_logs",
+        target_scratch_dir=tmp_path / "custom_scratch",
+        cwd=tmp_path,
+        timestamp_file=tmp_path / "ts_custom",
+    )
+    custom_steps = {step.name: step for step in custom_hk._build_cleanup_pipeline()}
+    assert custom_steps["search_index"].enabled is False
+    for spec in _SCRATCH_TARGET_SPECS:
+        assert f"scratch_{spec.key}" in custom_steps
+        assert custom_steps[f"scratch_{spec.key}"].enabled is True
+
+    default_hk = Housekeeper(cwd=tmp_path, timestamp_file=tmp_path / "ts_default")
+    default_steps = {step.name: step for step in default_hk._build_cleanup_pipeline()}
+    assert default_steps["search_index"].enabled is True

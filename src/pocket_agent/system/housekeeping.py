@@ -10,6 +10,9 @@ import logging
 import shutil
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +37,67 @@ DEFAULT_MAX_FILES = DEFAULT_HOUSEKEEPING_MAX_FILES
 DEFAULT_MAX_SIZE_MB = DEFAULT_HOUSEKEEPING_MAX_SIZE_MB
 COOLDOWN_SECONDS = DEFAULT_HOUSEKEEPING_COOLDOWN_SECONDS
 
-_PROTECTED_SCRATCH_FILES = {"notes.md", "todo.md"}
+_PROTECTED_SCRATCH_FILES = frozenset({"notes.md", "todo.md"})
 _TRUE_STRINGS = {"1", "true", "yes", "on"}
 _FALSE_STRINGS = {"0", "false", "no", "off"}
+
+
+@dataclass(frozen=True)
+class ScratchTargetSpec:
+    """暫存清理與統計目標之單一真實來源規格。"""
+
+    key: str
+    subdir: str
+    pattern: str
+    label: str
+    protected_names: frozenset[str] = frozenset()
+    protect_keep_suffix: bool = False
+
+    def resolve_dir(self, scratch_root: Path) -> Path:
+        return scratch_root / self.subdir if self.subdir else scratch_root
+
+
+@dataclass(frozen=True)
+class _CleanupStep:
+    """單一 Housekeeping 清理管線步驟。"""
+
+    name: str
+    runner: Callable[[], tuple[int, int]]
+    enabled: bool = True
+
+
+_SCRATCH_TARGET_SPECS: tuple[ScratchTargetSpec, ...] = (
+    ScratchTargetSpec(
+        key="outputs",
+        subdir="outputs",
+        pattern="*.log",
+        label="暫存",
+        protected_names=_PROTECTED_SCRATCH_FILES,
+        protect_keep_suffix=True,
+    ),
+    ScratchTargetSpec(
+        key="clipboard",
+        subdir="clipboard",
+        pattern="screenshot_*.png",
+        label="截圖暫存",
+    ),
+    ScratchTargetSpec(
+        key="checkpoints",
+        subdir="",
+        pattern="research_checkpoint*.md",
+        label="研究檢查點",
+        protected_names=_PROTECTED_SCRATCH_FILES,
+    ),
+    ScratchTargetSpec(
+        key="notes",
+        subdir="notes",
+        pattern="*.md",
+        label="研究筆記",
+        protected_names=_PROTECTED_SCRATCH_FILES,
+    ),
+)
+_SCRATCH_SPECS_BY_KEY: dict[str, ScratchTargetSpec] = {spec.key: spec for spec in _SCRATCH_TARGET_SPECS}
+_RESERVED_SCRATCH_SUBDIRS: frozenset[str] = frozenset(spec.subdir for spec in _SCRATCH_TARGET_SPECS if spec.subdir)
 
 
 def _parse_bool_config(val: Any, default: bool = True) -> bool:
@@ -275,6 +336,25 @@ class Housekeeper:
 
         return (deleted_count, freed_bytes)
 
+    def _clean_scratch_target(
+        self,
+        spec: ScratchTargetSpec,
+        ttl_days: int | None = None,
+        max_files: int | None = None,
+        max_size_mb: int | None = None,
+    ) -> tuple[int, int]:
+        """依 ScratchTargetSpec 清理對應暫存子目錄。"""
+        return self._clean_dir_with_quota(
+            spec.resolve_dir(self.scratch_dir),
+            spec.pattern,
+            protected_names=spec.protected_names or None,
+            protect_keep_suffix=spec.protect_keep_suffix,
+            ttl_days=ttl_days,
+            max_files=max_files,
+            max_size_mb=max_size_mb,
+            label=spec.label,
+        )
+
     def clean_scratch_outputs(
         self,
         ttl_days: int | None = None,
@@ -285,16 +365,7 @@ class Housekeeper:
 
         回傳 (已刪除檔案數, 釋放位元組數)。
         """
-        return self._clean_dir_with_quota(
-            self.scratch_dir / "outputs",
-            "*.log",
-            protected_names=_PROTECTED_SCRATCH_FILES,
-            protect_keep_suffix=True,
-            ttl_days=ttl_days,
-            max_files=max_files,
-            max_size_mb=max_size_mb,
-            label="暫存",
-        )
+        return self._clean_scratch_target(_SCRATCH_SPECS_BY_KEY["outputs"], ttl_days, max_files, max_size_mb)
 
     def clean_scratch_clipboard(
         self,
@@ -306,14 +377,7 @@ class Housekeeper:
 
         回傳 (已刪除檔案數, 釋放位元組數)。
         """
-        return self._clean_dir_with_quota(
-            self.scratch_dir / "clipboard",
-            "screenshot_*.png",
-            ttl_days=ttl_days,
-            max_files=max_files,
-            max_size_mb=max_size_mb,
-            label="截圖暫存",
-        )
+        return self._clean_scratch_target(_SCRATCH_SPECS_BY_KEY["clipboard"], ttl_days, max_files, max_size_mb)
 
     def clean_scratch_notes(
         self,
@@ -322,15 +386,7 @@ class Housekeeper:
         max_size_mb: int | None = None,
     ) -> tuple[int, int]:
         """清理 `scratch/notes/` 下的過期研究筆記暫存檔（保護 notes.md／todo.md）。"""
-        return self._clean_dir_with_quota(
-            self.scratch_dir / "notes",
-            "*.md",
-            protected_names=_PROTECTED_SCRATCH_FILES,
-            ttl_days=ttl_days,
-            max_files=max_files,
-            max_size_mb=max_size_mb,
-            label="研究筆記",
-        )
+        return self._clean_scratch_target(_SCRATCH_SPECS_BY_KEY["notes"], ttl_days, max_files, max_size_mb)
 
     def clean_scratch_checkpoints(
         self,
@@ -339,15 +395,7 @@ class Housekeeper:
         max_size_mb: int | None = None,
     ) -> tuple[int, int]:
         """清理 `scratch/` 下超過 TTL 或配額的研究檢查點暫存檔（保護 notes.md／todo.md）。"""
-        return self._clean_dir_with_quota(
-            self.scratch_dir,
-            "research_checkpoint*.md",
-            protected_names=_PROTECTED_SCRATCH_FILES,
-            ttl_days=ttl_days,
-            max_files=max_files,
-            max_size_mb=max_size_mb,
-            label="研究檢查點",
-        )
+        return self._clean_scratch_target(_SCRATCH_SPECS_BY_KEY["checkpoints"], ttl_days, max_files, max_size_mb)
 
     def clean_logs(self, ttl_days: int | None = None) -> tuple[int, int]:
         """清理 `logs/` 下的過期舊日誌（保護當日按日日誌與向下相容的 agent.log）。
@@ -401,7 +449,7 @@ class Housekeeper:
         if not target_dir.is_dir():
             return (0, 0)
 
-        from pocket_agent.tools.fs import _BACKUP_MAP_LOCK, _write_backup_map_atomic
+        from pocket_agent.tools.fs_backup import BACKUP_MAP_LOCK, write_backup_map_atomic
 
         base_ttl = ttl_days if ttl_days is not None else self.ttl_days
         eff_orphan_ttl = max(1, base_ttl)
@@ -420,7 +468,7 @@ class Housekeeper:
         deleted_count = 0
         freed_bytes = 0
 
-        with _BACKUP_MAP_LOCK:
+        with BACKUP_MAP_LOCK:
             mapping: dict[str, str] = {}
             if mapping_file.is_file():
                 try:
@@ -510,7 +558,7 @@ class Housekeeper:
                     updated_mapping[orig_k] = bkup_v
                 if changed:
                     try:
-                        _write_backup_map_atomic(mapping_file, updated_mapping)
+                        write_backup_map_atomic(mapping_file, updated_mapping)
                     except OSError as e:
                         log.warning("更新 latest_backup_map.json 失敗: %s", e)
 
@@ -554,11 +602,13 @@ class Housekeeper:
             target_scratch_dir=target_scratch,
             cwd=self.cwd,
         )
-        c1, b1 = sub_hk.clean_scratch_outputs(ttl_days, max_files, max_size_mb)
-        c2, b2 = sub_hk.clean_scratch_clipboard(ttl_days, max_files, max_size_mb)
-        c3, b3 = sub_hk.clean_scratch_checkpoints(ttl_days, max_files, max_size_mb)
-        c4, b4 = sub_hk.clean_scratch_notes(ttl_days, max_files, max_size_mb)
-        return (c1 + c2 + c3 + c4, b1 + b2 + b3 + b4)
+        total_cleaned = 0
+        total_freed = 0
+        for spec in _SCRATCH_TARGET_SPECS:
+            cleaned, freed = sub_hk._clean_scratch_target(spec, ttl_days, max_files, max_size_mb)
+            total_cleaned += cleaned
+            total_freed += freed
+        return (total_cleaned, total_freed)
 
     def clean_all_session_scratches(
         self,
@@ -588,9 +638,8 @@ class Housekeeper:
             total_cleaned += c_fb
             total_freed += b_fb
 
-        reserved_subdirs = {"outputs", "clipboard", "notes"}
         for entry in scratch_root_dir.iterdir():
-            if entry.is_symlink() or not entry.is_dir() or entry.name in reserved_subdirs:
+            if entry.is_symlink() or not entry.is_dir() or entry.name in _RESERVED_SCRATCH_SUBDIRS:
                 continue
             try:
                 if current_scratch is not None and entry.resolve(strict=False) == current_scratch:
@@ -711,10 +760,8 @@ class Housekeeper:
                     continue
 
         def _scan_scratch_tree(base_scratch: Path) -> None:
-            _scan_dir(base_scratch / "outputs", "*.log")
-            _scan_dir(base_scratch / "clipboard", "screenshot_*.png")
-            _scan_dir(base_scratch / "notes", "*.md")
-            _scan_dir(base_scratch, "research_checkpoint*.md")
+            for spec in _SCRATCH_TARGET_SPECS:
+                _scan_dir(spec.resolve_dir(base_scratch), spec.pattern)
 
         _scan_scratch_tree(self.scratch_dir)
         _scan_dir(self.log_dir, None)
@@ -723,9 +770,8 @@ class Housekeeper:
             scratch_root_dir = user_dir() / "scratch"
             if scratch_root_dir.is_dir():
                 _scan_scratch_tree(scratch_root_dir)
-                reserved_subdirs = {"outputs", "clipboard", "notes"}
                 for entry in scratch_root_dir.iterdir():
-                    if entry.is_symlink() or not entry.is_dir() or entry.name in reserved_subdirs:
+                    if entry.is_symlink() or not entry.is_dir() or entry.name in _RESERVED_SCRATCH_SUBDIRS:
                         continue
                     _scan_scratch_tree(entry)
 
@@ -757,6 +803,26 @@ class Housekeeper:
 
         return (file_count, total_bytes)
 
+    def _build_cleanup_pipeline(self) -> tuple[_CleanupStep, ...]:
+        """建立宣告式 Housekeeping 清理管線。"""
+        scratch_steps = tuple(
+            _CleanupStep(
+                name=f"scratch_{spec.key}",
+                runner=partial(self._clean_scratch_target, spec),
+            )
+            for spec in _SCRATCH_TARGET_SPECS
+        )
+        return (
+            _CleanupStep("legacy_root_logs", self._clean_legacy_root_logs_with_bytes),
+            *scratch_steps,
+            _CleanupStep("logs", self.clean_logs),
+            _CleanupStep("backups", self.clean_backups),
+            _CleanupStep("all_session_scratches", self.clean_all_session_scratches),
+            _CleanupStep("all_workspaces", self.clean_all_workspaces),
+            _CleanupStep("fallback_dirs", self._clean_fallback_dirs),
+            _CleanupStep("search_index", self.clean_search_index, enabled=not self._is_custom_scratch),
+        )
+
     def run_cleanup(self, force: bool = False) -> dict[str, Any]:
         """執行完整 Housekeeping 維護。
 
@@ -769,44 +835,14 @@ class Housekeeper:
             if not force and self.is_in_cooldown():
                 return {"status": "cooldown", "cleaned_files": 0, "freed_bytes": 0}
 
-            cleaned_root, root_bytes = self._clean_legacy_root_logs_with_bytes()
-            scratch_count, scratch_bytes = self.clean_scratch_outputs()
-            clipboard_count, clipboard_bytes = self.clean_scratch_clipboard()
-            ckpt_count, ckpt_bytes = self.clean_scratch_checkpoints()
-            notes_count, notes_bytes = self.clean_scratch_notes()
-            log_count, log_bytes = self.clean_logs()
-            backup_count, backup_bytes = self.clean_backups()
-            other_sess_count, other_sess_bytes = self.clean_all_session_scratches()
-            other_ws_count, other_ws_bytes = self.clean_all_workspaces()
-            fb_count, fb_bytes = self._clean_fallback_dirs()
-            idx_count, idx_bytes = self.clean_search_index() if not self._is_custom_scratch else (0, 0)
-
-            total_files = (
-                cleaned_root
-                + scratch_count
-                + clipboard_count
-                + ckpt_count
-                + notes_count
-                + log_count
-                + backup_count
-                + other_sess_count
-                + other_ws_count
-                + fb_count
-                + idx_count
-            )
-            total_bytes = (
-                root_bytes
-                + scratch_bytes
-                + clipboard_bytes
-                + ckpt_bytes
-                + notes_bytes
-                + log_bytes
-                + backup_bytes
-                + other_sess_bytes
-                + other_ws_bytes
-                + fb_bytes
-                + idx_bytes
-            )
+            total_files = 0
+            total_bytes = 0
+            for step in self._build_cleanup_pipeline():
+                if not step.enabled:
+                    continue
+                cleaned, freed = step.runner()
+                total_files += cleaned
+                total_bytes += freed
 
             self.mark_executed()
             remaining_files, remaining_bytes = self._collect_managed_stats()

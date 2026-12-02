@@ -294,7 +294,7 @@ def test_agent_blocks_truncated_chat_completion_tool_call_with_valid_json(monkey
 
 def test_divergence_guard_warns_and_stops():
     """驗證 DivergenceGuard 於連續 2 次重複時警告、連續 3 次重複時中止。"""
-    from pocket_agent.core.agent import DivergenceGuard
+    from pocket_agent.core.guards import DivergenceGuard
 
     guard = DivergenceGuard(warn_threshold=2, stop_threshold=3)
     call_a = [{"name": "read_file", "arguments": '{"path": "a.py", "start_line": 1}'}]
@@ -728,7 +728,7 @@ def test_agent_stream_retry_receives_system_prompt(monkeypatch):
 
 def test_divergence_guard_detects_overlapping_rereads_and_resets_on_edit():
     """驗證 DivergenceGuard 能偵測微調行號的重疊重讀並於編輯後重設計數。"""
-    from pocket_agent.core.agent import DivergenceGuard
+    from pocket_agent.core.guards import DivergenceGuard
 
     guard = DivergenceGuard(redundant_read_warn=3, redundant_read_stop=5)
     assert (
@@ -784,3 +784,31 @@ def test_divergence_guard_detects_overlapping_rereads_and_resets_on_edit():
     )
     assert guard.last_trigger_kind == "redundant_read"
     assert guard.last_redundant_paths == ["a.py"]
+
+
+def test_collaborators_instructions_and_checkpoint_direct(tmp_path, monkeypatch):
+    """直接驗證拆出後的 build_agent_instructions 與 write_research_checkpoint 行為。"""
+    from pocket_agent.core.checkpoints import write_research_checkpoint
+    from pocket_agent.core.instructions import build_agent_instructions
+
+    fake_scratch = tmp_path / "scratch"
+    monkeypatch.setattr("pocket_agent.system.paths.scratch_dir", lambda cwd=None: fake_scratch)
+
+    inst = build_agent_instructions(
+        system_prompt="SYS_CORE",
+        accept_edits=True,
+        repo_map_str="REPO_MAP",
+        cwd=tmp_path,
+    )
+    assert "SYS_CORE" in inst
+    assert "Accept-edits mode" in inst
+    assert "REPO_MAP" in inst
+
+    ckpt_path, count = write_research_checkpoint(
+        [{"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": '{"path": "a.py"}'}],
+        "Timeout",
+        filename="direct_ckpt.md",
+    )
+    assert count == 1
+    assert ckpt_path is not None and ckpt_path.is_file()
+    assert "Timeout" in ckpt_path.read_text(encoding="utf-8")

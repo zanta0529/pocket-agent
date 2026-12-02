@@ -313,7 +313,7 @@ def test_ac_sec_7_config_example_and_confirmation_bridge(monkeypatch):
         renderer.console = Console(record=True, width=100)
         bridge = ConfirmationBridge(SimpleNamespace(accept_edits=True), state, renderer)
 
-        formatted = bridge._format_command(
+        req = bridge._build_request(
             (
                 "mcp__netdiag__netdiag_diagnose",
                 {
@@ -326,21 +326,23 @@ def test_ac_sec_7_config_example_and_confirmation_bridge(monkeypatch):
                 },
             )
         )
-        assert "10.20.1.5:8443" in formatted
-        assert "portal.corp.local" in formatted
-        assert bridge._is_auto_allowed(formatted, False) is False
+        assert "10.20.1.5:8443" in req.display_text
+        assert "portal.corp.local" in req.display_text
+        assert req.policy.allow_auto_approve is False
+        assert req.policy.allow_allowlist is False
+        assert bridge._is_auto_allowed(req) is False
 
         with patch("pocket_agent.frontend.cli.confirmation.add_command_to_allowlist") as mock_allow:
-            assert bridge._apply_fixed_choice("a", formatted) is True
-            assert bridge._apply_fixed_choice("A", formatted) is True
+            assert bridge._apply_fixed_choice("a", req) is True
+            assert bridge._apply_fixed_choice("A", req) is True
         assert not state.session_approved_commands
         assert mock_allow.call_count == 0
 
         # 保留既有 github_create_pr 格式
-        gh_fmt = bridge._format_command(
+        gh_req = bridge._build_request(
             ("mcp__github__github_create_pr", {"owner": "o", "repo": "r", "head": "h", "title": "t", "body": "b"})
         )
-        assert "o/r" in gh_fmt
+        assert "o/r" in gh_req.display_text
 
     asyncio.run(_run_confirm())
 
@@ -641,10 +643,12 @@ def test_env_timeout_default_and_confirmation_preview_without_none(monkeypatch):
     async def _check_preview() -> tuple[str, str]:
         state = SimpleNamespace(accept_edits=True, session_approved_commands=set())
         bridge = ConfirmationBridge(SimpleNamespace(accept_edits=True), state, MagicMock())
-        preview_diag = bridge._format_command(("mcp__netdiag__netdiag_diagnose", {"target": "https://example.com/"}))
-        preview_dns = bridge._format_command(
+        preview_diag = bridge._build_request(
+            ("mcp__netdiag__netdiag_diagnose", {"target": "https://example.com/"})
+        ).display_text
+        preview_dns = bridge._build_request(
             ("mcp__netdiag__netdiag_dns_compare", {"domain": "example.com", "timeout_sec": None})
-        )
+        ).display_text
         return preview_diag, preview_dns
 
     preview_diag, preview_dns = asyncio.run(_check_preview())
