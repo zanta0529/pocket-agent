@@ -418,6 +418,17 @@ class ScheduleToolHandler(ToolHandler):
             prompt = str(args.get("prompt") or "").strip()
             dur = self._coerce_opt_int(args.get("duration_seconds"))
             cron_expr = str(args.get("cron_expression") or "").strip() or None
+            if cron_expr is not None and dur == 0:
+                dur = None
+            if dur is None and cron_expr is None:
+                received = ", ".join(sorted(args.keys())) or "（無參數）"
+                return ToolExecutionResult(
+                    output=(
+                        "[ERROR] 必須提供 `cron_expression`（週期排程，例如 '* * * * *'）"
+                        "或 `duration_seconds`（單次延遲秒數）其中之一。"
+                        f"本次收到的參數鍵：{received}。"
+                    )
+                )
             mode = str(args.get("mode") or "notify").strip().lower()
             sub_name = str(args.get("subagent_name") or "").strip() or None
             max_iter = self._coerce_opt_int(args.get("max_iterations"))

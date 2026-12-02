@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
     AUTO_ROUTE_REPORT_TOOL,
@@ -342,7 +343,9 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 )
 
                 planner_tools = sorted(
-                    agent._readonly_safe_tool_set() | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
+                    agent._readonly_safe_tool_set()
+                    | SCHEDULE_TOOL_NAMES
+                    | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
                 )
                 planner_max_rounds = resolve_auto_route_max_rounds("planner")
                 p_thinking, p_reply = await agent._run_loop(

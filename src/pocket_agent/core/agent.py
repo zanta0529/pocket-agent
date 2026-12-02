@@ -27,7 +27,7 @@ from pocket_agent.core.context_budget import (
     resolve_context_window,
 )
 from pocket_agent.core.files import FileUploader
-from pocket_agent.core.scheduler import ScheduledJob, ScheduleManager, schedule_tools
+from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES, ScheduledJob, ScheduleManager, schedule_tools
 from pocket_agent.core.subagents import (
     BUILTIN_READONLY_SUBAGENT_TOOLS,
     STATEFUL_MCP_SERVER_NAMES,
@@ -2378,7 +2378,9 @@ class Agent:
             if tools_need_refresh:
                 if self._active_phase == "planner":
                     allowed_tools_override = sorted(
-                        self._readonly_safe_tool_set() | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
+                        self._readonly_safe_tool_set()
+                        | SCHEDULE_TOOL_NAMES
+                        | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
                     )
                     effective_allowed = allowed_tools_override
                 tools = self._build_tools(

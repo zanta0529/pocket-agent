@@ -396,10 +396,19 @@ class ScheduleManager:
         if not clean_prompt:
             raise ValueError("排程內容或提醒訊息不可為空。")
 
+        clean_cron = str(cron_expression or "").strip()
+        if clean_cron and duration_seconds == 0:
+            duration_seconds = None
+
         has_dur = duration_seconds is not None
-        has_cron = bool(str(cron_expression or "").strip())
-        if has_dur == has_cron:
-            raise ValueError("duration_seconds 與 cron_expression 必須且只能擇一提供。")
+        has_cron = bool(clean_cron)
+        if not has_dur and not has_cron:
+            raise ValueError("必須提供 duration_seconds（單次延遲秒數）或 cron_expression（5 欄位 Cron）其中之一。")
+        if has_dur and has_cron:
+            raise ValueError(
+                f"不可同時提供 duration_seconds ({duration_seconds}) 與 cron_expression ({cron_expression!r})；"
+                "週期排程請只傳 cron_expression，單次計時請只傳 duration_seconds。"
+            )
 
         clean_mode = str(mode or "notify").strip().lower()
         if clean_mode not in EXECUTION_STRATEGIES:
@@ -699,9 +708,12 @@ def schedule_tools(readonly_subagents: list[str] | None = None) -> list[dict[str
             "name": "schedule_task",
             "description": (
                 "建立會話內背景排程（僅於本次 CLI 開啟期間有效）。"
-                "支援單次計時（duration_seconds）或週期排程（cron_expression，兩者互斥）。"
+                "週期排程請只傳 cron_expression（省略 duration_seconds）；"
+                "單次計時請只傳 duration_seconds（省略 cron_expression）。"
                 "mode='notify' 為 0 Token 純提醒；"
-                "mode='subagent' 會在到期時於背景啟動唯讀子代理執行研究或巡檢。"
+                "mode='subagent' 會在到期時於背景啟動唯讀子代理執行研究或巡檢"
+                "（注意：背景子代理嚴格唯讀、無法自行取消或修改排程，也無法執行寫入或合併，"
+                "結果需由使用者透過 /jobs show 或 /jobs collect 檢視與接續）。"
             ),
             "parameters": {
                 "type": "object",
