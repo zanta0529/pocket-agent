@@ -20,7 +20,8 @@ class CliState:
     pending_files: list[str] = field(default_factory=list)
     last_failed_input: str = ""
     session_id: str = field(default_factory=_new_session_id)
-    session_tokens: int = 0  # 本 session 累計 token 用量（供 toolbar 顯示）
+    session_tokens: int = 0  # 本 session 累計 token 用量
+    context_used_tokens: int = 0  # 最近一輪的當前上下文水位（供 toolbar 顯示）
     session_approved_commands: set = field(default_factory=set)  # 本次對話中允許的指令清單
     accept_edits: bool = False  # Accept-edits mode：當次會話自動核准檔案新增與編輯
     reasoning_effort: str = "auto"  # 推理強度：auto / high / medium / low / none

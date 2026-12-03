@@ -143,6 +143,7 @@
     "partial_warning": "待送附件保留；本輪可能部分完成，重送前請檢查結果。未自動重試。",
     "parallel_usage": "用法: /parallel <子代理1>:<任務1> | <子代理2>:<任務2>\n範例: /parallel researcher:查市場趨勢 | coder:寫分析腳本\n提示: 請使用管線符號 '|' 來分隔不同子代理的任務。",
     "parallel_format_error": "平行任務格式錯誤，缺少冒號 (子代理名稱:任務內容) => 錯誤段落: {part}",
+    "parallel_unknown_subagent": "找不到子代理「{name}」。目前可用的子代理：{available}（用法：/parallel <子代理>:<任務> | ...）",
     "parallel_empty": "解析不到有效的平行任務。請確保使用管線符號 '|' 分隔。",
     "parallel_running": "系統路由：正在平行執行 {count} 個子代理...",
     "parallel_summarizing": "系統路由：正在彙整多份子代理報告...",

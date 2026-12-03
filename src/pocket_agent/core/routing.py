@@ -357,6 +357,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     working_items=working_items,
                     commit_to_history=False,
                     max_rounds_override=planner_max_rounds,
+                    sync_initial_compaction=(replan_count == 0),
                 )
                 if p_thinking:
                     all_thinking.append(p_thinking)

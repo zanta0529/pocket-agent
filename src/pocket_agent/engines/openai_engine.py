@@ -296,6 +296,45 @@ class OpenAIErrorQuotaStrategy(ABC):
         return QuotaInfo(is_supported=False, message=t("quota.unsupported"))
 
 
+def _build_codex_headers(api_key: str) -> dict[str, str]:
+    """組裝 Codex OAuth API 請求標頭。"""
+    from pocket_agent.system.auth import _extract_account_id
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "originator": "pocket-agent",
+    }
+    account_id = _extract_account_id(api_key)
+    if account_id:
+        headers["chatgpt-account-id"] = account_id
+    return headers
+
+
+async def _codex_http_get(
+    client: Any,
+    url: str,
+    api_key: str,
+    *,
+    params: dict[str, Any] | None = None,
+    timeout: float = 5.0,
+) -> Any:
+    """複用既有 httpx.AsyncClient（或建立暫時連線）對 Codex 端點發送 GET 請求。"""
+    import httpx
+
+    from pocket_agent.system.auth import _SSL_VERIFY
+
+    headers = _build_codex_headers(api_key)
+    req_kwargs: dict[str, Any] = {"headers": headers}
+    if params is not None:
+        req_kwargs["params"] = params
+
+    existing = getattr(client, "_client", None)
+    if isinstance(httpx.AsyncClient, type) and isinstance(existing, httpx.AsyncClient) and not existing.is_closed:
+        return await existing.get(url, timeout=timeout, **req_kwargs)
+    async with httpx.AsyncClient(timeout=timeout, verify=_SSL_VERIFY) as http_client:
+        return await http_client.get(url, **req_kwargs)
+
+
 class CodexOAuthQuotaStrategy(OpenAIErrorQuotaStrategy):
     """
     針對 OpenAI Codex OAuth (ChatGPT Plus / Pro / Business / Team) 的錯誤解析與額度策略。
@@ -345,30 +384,9 @@ class CodexOAuthQuotaStrategy(OpenAIErrorQuotaStrategy):
         if not isinstance(api_key, str) or not api_key.strip():
             return None
 
-        import httpx
-
-        from pocket_agent.system.auth import _SSL_VERIFY, _extract_account_id
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "originator": "pocket-agent",
-        }
-        account_id = _extract_account_id(api_key)
-        if account_id:
-            headers["chatgpt-account-id"] = account_id
-
         url = self._resolve_wham_usage_url()
         try:
-            existing = getattr(self.client, "_client", None)
-            if (
-                isinstance(httpx.AsyncClient, type)
-                and isinstance(existing, httpx.AsyncClient)
-                and not existing.is_closed
-            ):
-                resp = await existing.get(url, headers=headers, timeout=5.0)
-            else:
-                async with httpx.AsyncClient(timeout=5.0, verify=_SSL_VERIFY) as http_client:
-                    resp = await http_client.get(url, headers=headers)
+            resp = await _codex_http_get(self.client, url, api_key, timeout=5.0)
             if resp.status_code != 200:
                 return None
             data = resp.json()
@@ -480,6 +498,38 @@ class OpenAIResponsesEngine(BaseEngine):
     def __init__(self, client: Any, model: str, provider: str | None = None):
         super().__init__(client=client, model=model, provider=provider)
         self._quota_strategy: OpenAIErrorQuotaStrategy | None = None
+
+    async def fetch_context_window(self) -> int | None:
+        """針對 Codex OAuth 後端非同步查詢 `/models` 取得模型視窗並寫入快取。"""
+        base_url = str(getattr(self.client, "base_url", "")).rstrip("/")
+        api_key = getattr(self.client, "api_key", None)
+        if _url_matches_domain(base_url, "chatgpt.com") and isinstance(api_key, str) and api_key.strip():
+            try:
+                resp = await _codex_http_get(
+                    self.client,
+                    f"{base_url}/models",
+                    api_key,
+                    params={"client_version": "99.0.0"},
+                    timeout=5.0,
+                )
+
+                if resp.status_code == 200:
+                    data = resp.json()
+                    items = data.get("models", data.get("data", [])) if isinstance(data, dict) else data
+                    for item in items or []:
+                        if not isinstance(item, dict):
+                            continue
+                        slug = item.get("slug") or item.get("id") or item.get("model") or ""
+                        if slug != self.model:
+                            continue
+                        for field in ("context_window", "max_input_tokens", "max_context_tokens", "context_length"):
+                            raw_val = item.get(field)
+                            if isinstance(raw_val, int) and not isinstance(raw_val, bool) and raw_val > 0:
+                                self._context_window_cache[self._cache_key()] = (raw_val, time.time() + 3600)
+                                return raw_val
+            except Exception as e:
+                log.debug("查詢 Codex context_window 失敗: %s", e)
+        return None
 
     @property
     def quota_strategy(self) -> OpenAIErrorQuotaStrategy:

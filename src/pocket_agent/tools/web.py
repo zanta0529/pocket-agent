@@ -417,19 +417,65 @@ def _read_url(url: str, headers: dict) -> str:
         return f"[ERROR] 重新導向次數過多{warning_msg}"
 
     content_type = resp_headers.get("content-type", "")
-    text = _decode_body(body, content_type)
-    if "text/html" in content_type:
-        text = _strip_html(text)
+    ct_lower = content_type.lower()
+    is_pdf = "application/pdf" in ct_lower or body.startswith(b"%PDF-")
+
+    if is_pdf:
+        from pocket_agent.tools.document import extract_pdf_bytes_text
+
+        try:
+            pdf_text, total_pages, _, _ = extract_pdf_bytes_text(body)
+        except Exception as e:
+            return f"[ERROR] 遠端 PDF 解析失敗: {e}{warning_msg}"
+        header = f"[遠端 PDF 文件，共 {total_pages} 頁]"
+        if truncated:
+            header += f"（原始下載已達 {MAX_RESPONSE_BYTES:,} 位元組上限，內容可能不完整）"
+        text = f"{header}\n{pdf_text}".strip()
+    elif _is_binary_response(ct_lower, body):
+        ct_label = content_type or "unknown"
+        return (
+            f"[ERROR] 目標網址回傳非純文字二進位內容 (Content-Type: {ct_label})，"
+            f"無法以網頁純文字工具直接閱讀。{warning_msg}"
+        )
+    else:
+        text = _decode_body(body, content_type)
+        if "text/html" in ct_lower:
+            text = _strip_html(text)
 
     # 限制長度避免爆 Context
     max_len = DEFAULT_WEB_CONTENT_MAX_CHARS
     inner = text
     if len(text) > max_len:
         inner = text[:max_len] + f"\n\n... (內容過長，已截斷前 {max_len} 字元)"
-    elif truncated:
+    elif truncated and not is_pdf:
         inner = text + f"\n\n... (回應超過 {MAX_RESPONSE_BYTES} 位元組，已截斷)"
 
     return wrap_external_content(inner + warning_msg)
+
+
+_BINARY_CONTENT_PREFIXES = ("image/", "audio/", "video/", "font/")
+_BINARY_CONTENT_TYPES = (
+    "application/octet-stream",
+    "application/zip",
+    "application/gzip",
+    "application/x-tar",
+    "application/vnd.",
+)
+
+
+def _is_binary_response(content_type_lower: str, body: bytes) -> bool:
+    """偵測非純文字的二進位 HTTP 回應，避免將亂碼塞入模型上下文。"""
+    if any(content_type_lower.startswith(p) or p in content_type_lower for p in _BINARY_CONTENT_PREFIXES):
+        return True
+    if any(t_name in content_type_lower for t_name in _BINARY_CONTENT_TYPES):
+        return True
+    text_like = any(
+        tok in content_type_lower
+        for tok in ("text/", "json", "xml", "javascript", "ecmascript", "x-www-form-urlencoded")
+    )
+    if not text_like and b"\x00" in body[:1024]:
+        return True
+    return False
 
 
 def call_web_tool(name: str, args: dict) -> str:

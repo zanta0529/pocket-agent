@@ -656,3 +656,27 @@ def test_verifier_subagent_definition_and_readonly_background_filtering() -> Non
     assert "mcp__github__github_get_pr" in bg_tools
     assert "mcp__github__github_get_pr_checks" in bg_tools
     assert "mcp__github__github_get_workflow_job_logs" not in bg_tools
+
+
+def test_run_parallel_subagents_restricts_summarizer_tools() -> None:
+    """run_parallel_subagents 內部彙整代理必須鎖定 allowed_tools=[]，不得擅自呼叫工具。"""
+    agent = Agent(client=MagicMock(), mcp=MagicMock(), model="gpt-test")
+    tasks = [{"name": "researcher", "task": "check"}]
+    captured_allowed: list[object] = []
+
+    def _fake_ephemeral(*_args, **kwargs):
+        captured_allowed.append(kwargs.get("allowed_tools"))
+        sub = MagicMock()
+        sub.chat = AsyncMock(return_value=("", "彙整完成", "0s"))
+        return sub
+
+    async def _test() -> None:
+        with (
+            patch.object(agent, "_run_subagent", AsyncMock(return_value="sub report")),
+            patch.object(agent, "create_ephemeral_subagent", side_effect=_fake_ephemeral),
+        ):
+            reply, _ = await agent.run_parallel_subagents(tasks)
+            assert reply == "彙整完成"
+
+    asyncio.run(_test())
+    assert captured_allowed == [[]]

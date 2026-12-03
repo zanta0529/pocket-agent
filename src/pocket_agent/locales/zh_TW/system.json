@@ -156,6 +156,7 @@
     "window_source_line": "視窗來源：{source}",
     "source_config": "設定值",
     "source_engine": "供應商查詢",
-    "source_default": "保底值（未設定，供應商未提供）"
+    "source_default": "保底值（未設定，供應商未提供）",
+    "budget_overflow_guard": "【上下文預算防護】當前對話與工具定義總量 (約 {estimated:,} tokens) 已超過可用輸入預算 ({budget:,} tokens)。\n\n系統已自動攔截此請求以防止 API 崩潰。建議作法：請使用 `/clear` 清除對話、`/compact` 壓縮歷史，或利用 `run_subagents_parallel` 將大型任務分拆給子代理處理。"
   }
 }

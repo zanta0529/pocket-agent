@@ -2,7 +2,6 @@
 title: '排程作業文件'
 project: 'PocketAgent'
 version: '0.1.0'
-date: '2025-01-20'
 language: 'zh-TW'
 ---
 
@@ -12,14 +11,14 @@ language: 'zh-TW'
 
 ## 1. 作業總覽
 
-| 作業 | 類型 | 觸發條件 | 來源 |
-| --- | --- | --- | --- |
-| Housekeeping | CLI 背景作業 | 啟動時檢查是否啟用及是否已過冷卻期；`/clean` 可手動執行 | [CLI 啟動流程](../../src/pocket_agent/frontend/cli/main.py)、[Housekeeper](../../src/pocket_agent/system/housekeeping.py) |
-| Portable 自動更新準備 | CLI 背景作業 | Windows Portable 啟動且 `system.auto_update` 啟用 | [CLI 啟動流程](../../src/pocket_agent/frontend/cli/main.py)、[UpdateManager](../../src/pocket_agent/system/updater.py) |
-| 會話內背景排程 (`/schedule`) | CLI 會話內排程 | 使用者以 `/schedule` 或代理呼叫 `schedule_task` 建立；CLI 結束時收斂 | [排程核心](../../src/pocket_agent/core/scheduler.py)、[排程指令](../../src/pocket_agent/frontend/cli/commands/schedule.py) |
-| 會話修剪 | 手動維護 | `/prune` 選擇條件並確認 | [會話指令](../../src/pocket_agent/frontend/cli/commands/session.py) |
-| MCP 連線參數解析 | 隨工具呼叫處理 | 已設定的 MCP 工具有連線參數需求 | [MCPManager](../../src/pocket_agent/extensions/mcp.py) |
-| CI／發布 | GitHub 事件 | CI 支援手動觸發及 `main`、`dev` 的 push／PR；發布由 `v*` tag 的 push 觸發 | [CI](../../.github/workflows/standard-ci.yml)、[發布](../../.github/workflows/release.yml) |
+| 作業                         | 類型           | 觸發條件                                                                  | 來源                                                                                                                       |
+| ---------------------------- | -------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Housekeeping                 | CLI 背景作業   | 啟動時檢查是否啟用及是否已過冷卻期；`/clean` 可手動執行                   | [CLI 啟動流程](../../src/pocket_agent/frontend/cli/main.py)、[Housekeeper](../../src/pocket_agent/system/housekeeping.py)  |
+| Portable 自動更新準備        | CLI 背景作業   | Windows Portable 啟動且 `system.auto_update` 啟用                         | [CLI 啟動流程](../../src/pocket_agent/frontend/cli/main.py)、[UpdateManager](../../src/pocket_agent/system/updater.py)     |
+| 會話內背景排程 (`/schedule`) | CLI 會話內排程 | 使用者以 `/schedule` 或代理呼叫 `schedule_task` 建立；CLI 結束時收斂      | [排程核心](../../src/pocket_agent/core/scheduler.py)、[排程指令](../../src/pocket_agent/frontend/cli/commands/schedule.py) |
+| 會話修剪                     | 手動維護       | `/prune` 選擇條件並確認                                                   | [會話指令](../../src/pocket_agent/frontend/cli/commands/session.py)                                                        |
+| MCP 連線參數解析             | 隨工具呼叫處理 | 已設定的 MCP 工具有連線參數需求                                           | [MCPManager](../../src/pocket_agent/extensions/mcp.py)                                                                     |
+| CI／發布                     | GitHub 事件    | CI 支援手動觸發及 `main`、`dev` 的 push／PR；發布由 `v*` tag 的 push 觸發 | [CI](../../.github/workflows/standard-ci.yml)、[發布](../../.github/workflows/release.yml)                                 |
 
 RHEL 的 cron／systemd timer 探查屬於[遠端唯讀工具](../../mcp_servers/rhel_mcp.py)，不替 PocketAgent 建立排程。上述 CLI 作業與所查閱的 Workflow 未顯示 `cron` 或 Windows Task Scheduler 註冊流程；實際部署端是否另行配置，未查證。
 
@@ -70,6 +69,6 @@ RHEL 的 cron／systemd timer 探查屬於[遠端唯讀工具](../../mcp_servers
 
 ## 4. 變更記錄
 
-| 版本 | 日期 | 作者 | 變更摘要 |
-| --- | --- | --- | --- |
+| 版本  | 日期       | 作者             | 變更摘要                                     |
+| ----- | ---------- | ---------------- | -------------------------------------------- |
 | 0.1.0 | 2025-01-20 | PocketAgent Team | 初版建立（由 generate-system-docs 自動生成） |

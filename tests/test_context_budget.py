@@ -399,3 +399,134 @@ def test_compact_prioritizes_superseded_overlapping_reads_before_unique_files():
     assert "[舊工具輸出已清除" in outputs["c1"]
     assert outputs["c2"] == chunk_new_a
     assert outputs["c3"] == chunk_c
+
+
+def test_estimate_tokens_handles_base64_images_without_inflation():
+    """多模態圖片應採固定估算值，不應將 Base64 字串除以 3 而虛高灌爆預算。"""
+    from pocket_agent.core.context_budget import estimate_tokens
+    from pocket_agent.system.constants import ESTIMATED_IMAGE_TOKENS
+
+    huge_b64 = "A" * 600_000
+    msg = {
+        "role": "user",
+        "content": [
+            {"type": "input_text", "text": "請檢視這張圖"},
+            {"type": "input_image", "image_url": f"data:image/png;base64,{huge_b64}"},
+        ],
+    }
+    tokens = estimate_tokens(msg)
+    assert ESTIMATED_IMAGE_TOKENS <= tokens < ESTIMATED_IMAGE_TOKENS + 100
+
+
+def test_engine_dynamic_context_window_fetch_codex_and_gemini(monkeypatch):
+    """驗證引擎不依賴寫死模型表，而是透過 Codex /models 與 Gemini inputTokenLimit 動態查詢並快取視窗。"""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from pocket_agent.engines.gemini_engine import GeminiEngine
+    from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
+    from pocket_agent.system.constants import PROVIDER_GEMINI_OAUTH
+
+    BaseEngine._context_window_cache.clear()
+    assert BaseEngine(client=None, model="gpt-6.2-astra").context_window() is None
+    assert OpenAIResponsesEngine(client=None, model="gpt-6.2-astra").context_window() is None
+    assert GeminiEngine(client=None, model="gemini-4-neon").context_window() is None
+
+    # 1. Codex OAuth /models 動態查詢
+    codex_client = SimpleNamespace(api_key="tok", base_url="https://chatgpt.com/backend-api/codex")
+    eng = OpenAIResponsesEngine(client=codex_client, model="gpt-6.2-custom")
+    fake_resp = Mock(status_code=200)
+    fake_resp.json.return_value = {"models": [{"slug": "gpt-6.2-custom", "context_window": 256_000}]}
+    http_inst = AsyncMock()
+    http_inst.get.return_value = fake_resp
+    http_ctx = AsyncMock()
+    http_ctx.__aenter__.return_value = http_inst
+
+    with monkeypatch.context() as mp:
+        mp.setattr("httpx.AsyncClient", lambda **_kw: http_ctx)
+        fetched = asyncio.run(eng.fetch_context_window())
+
+    assert fetched == 256_000
+    assert eng.context_window() == 256_000
+
+    # 2. Gemini API Key 與 Gemini OAuth 動態查詢 inputTokenLimit
+    gem_api_client = SimpleNamespace(
+        api_key="AIza-test",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+    gem_api = GeminiEngine(client=gem_api_client, model="models/gemini-next")
+    gem_api_resp = Mock(status_code=200)
+    gem_api_resp.json.return_value = {"inputTokenLimit": 1_048_576}
+    gem_api_get = AsyncMock(return_value=gem_api_resp)
+    monkeypatch.setattr(gem_api, "_http_get", gem_api_get)
+
+    assert asyncio.run(gem_api.fetch_context_window()) == 1_048_576
+    assert gem_api.context_window() == 1_048_576
+    assert gem_api_get.await_args.args[0] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-next"
+    assert gem_api_get.await_args.kwargs["headers"] == {"x-goog-api-key": "AIza-test"}
+
+    gem_oauth_client = SimpleNamespace(
+        api_key="oauth-tok",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        default_headers={"x-goog-user-project": "proj-123"},
+    )
+    gem_oauth = GeminiEngine(client=gem_oauth_client, model="gemini-next-oauth", provider=PROVIDER_GEMINI_OAUTH)
+    gem_oauth_resp = Mock(status_code=200)
+    gem_oauth_resp.json.return_value = {"inputTokenLimit": 2_000_000}
+    gem_oauth_get = AsyncMock(return_value=gem_oauth_resp)
+    monkeypatch.setattr(gem_oauth, "_http_get", gem_oauth_get)
+
+    assert asyncio.run(gem_oauth.fetch_context_window()) == 2_000_000
+    assert gem_oauth_get.await_args.kwargs["headers"] == {
+        "Authorization": "Bearer oauth-tok",
+        "x-goog-user-project": "proj-123",
+    }
+
+
+@pytest.mark.parametrize(
+    ("msg", "expected"),
+    [
+        ("This model's maximum context length is 8192 tokens.", 8192),
+        ("maximum context length: 131,072 tokens", 131_072),
+        ("The input token count exceeds the maximum number of tokens allowed (1048576).", 1_048_576),
+        ("prompt is too long: 210000 tokens > 200000 maximum", 200_000),
+        ("Request exceeds the context window of 65,536 tokens", 65_536),
+        ("HTTP 400 invalid_parameter: 400", None),
+    ],
+)
+def test_engine_calibrates_context_window_from_overflow_error(msg: str, expected: int | None):
+    """驗證 BaseEngine 能從各大供應商超載錯誤訊息解析視窗上限，並忽略無關錯誤數字。"""
+    BaseEngine._context_window_cache.clear()
+    engine = BaseEngine(client=None, model="test-calibrate")
+    err = Exception(msg)
+    assert engine.calibrate_context_window_from_error(err) == expected
+    assert engine.context_window() == expected
+
+
+def test_agent_chat_calibrates_budget_on_api_context_overflow(monkeypatch):
+    """Agent.chat 攔截 400 上下文超載錯誤時，應自動校準視窗快取與 _budget.window。"""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from pocket_agent.core.agent import Agent
+
+    BaseEngine._context_window_cache.clear()
+
+    class _OverflowEngine(BaseEngine):
+        async def stream_chat(self, *args, **kwargs):
+            if False:
+                yield None
+            err = Exception("context_length_exceeded: This model's maximum context length is 64000 tokens.")
+            err.status_code = 400  # type: ignore[attr-defined]
+            raise err
+
+    eng = _OverflowEngine(client=MagicMock(), model="custom-64k")
+    agent = Agent(client=MagicMock(), mcp=MagicMock(), model="custom-64k")
+    monkeypatch.setattr(agent, "get_engine_for_model", lambda _m=None: eng)
+
+    _, reply, _ = asyncio.run(agent.chat("測試超載自動校準"))
+    assert "上下文超載" in reply
+    assert eng.context_window() == 64_000
+    assert agent._budget.window == 64_000
+    BaseEngine._context_window_cache.clear()

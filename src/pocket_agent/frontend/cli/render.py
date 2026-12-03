@@ -264,11 +264,15 @@ def toolbar(state: CliState, width: int) -> FormattedText:
         model_part = plain(f"{state.provider} · {state.model} ({reasoning_val})")
 
     status_parts: list[str] = []
-    if state.session_tokens > 0:
+    ctx_used = getattr(state, "context_used_tokens", 0)
+    has_ctx_used = isinstance(ctx_used, int) and not isinstance(ctx_used, bool) and ctx_used > 0
+    display_tokens = ctx_used if has_ctx_used else state.session_tokens
+    if display_tokens > 0:
         max_tokens = max(1, getattr(state, "context_window", DEFAULT_CONTEXT_WINDOW) or DEFAULT_CONTEXT_WINDOW)
-        pct = min(100, int(round(state.session_tokens * 100 / max_tokens)))
+        pct = min(100, int(round(display_tokens * 100 / max_tokens)))
+        prefix_label = "ctx " if has_ctx_used else ""
         status_parts.append(
-            f" · {_format_compact_tokens(state.session_tokens)}/{_format_compact_tokens(max_tokens)} ({pct}%)"
+            f" · {prefix_label}{_format_compact_tokens(display_tokens)}/{_format_compact_tokens(max_tokens)} ({pct}%)"
         )
 
     if (
@@ -408,6 +412,12 @@ def _extract_file_read_target(name_lower: str, parsed: dict[str, Any]) -> tuple[
         return f"{val}#L{start_l}-L{end_l}", True
     if start_l is not None:
         return f"{val}#L{start_l}", True
+    start_p = parsed.get("start_page")
+    end_p = parsed.get("end_page")
+    if start_p is not None and end_p is not None:
+        return f"{val}#p{start_p}-{end_p}", True
+    if start_p is not None:
+        return f"{val}#p{start_p}", True
     return val, True
 
 
@@ -719,6 +729,20 @@ class CliRenderer:
         from pocket_agent.system.i18n import t
 
         footer = t("cli.reply_footer", seconds=seconds, tokens=tokens)
+        if self._state is not None:
+            ctx_used = getattr(self._state, "context_used_tokens", 0)
+            if isinstance(ctx_used, int) and not isinstance(ctx_used, bool) and ctx_used > 0:
+                max_tokens = max(
+                    1,
+                    getattr(self._state, "context_window", DEFAULT_CONTEXT_WINDOW) or DEFAULT_CONTEXT_WINDOW,
+                )
+                pct = min(100, int(round(ctx_used * 100 / max_tokens)))
+                footer += t(
+                    "cli.reply_footer_context",
+                    used=_format_compact_tokens(ctx_used),
+                    window=_format_compact_tokens(max_tokens),
+                    pct=pct,
+                )
         if self._state is not None and getattr(self._state, "auto_route_enabled", False):
             route_summary = getattr(self._state, "last_turn_route_summary", "")
             if route_summary:
