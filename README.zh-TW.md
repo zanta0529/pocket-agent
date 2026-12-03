@@ -22,20 +22,22 @@
 
 ### 📑 目錄 (Table of Contents)
 
-- [🆕 本次改版重點 (What's New)](#-本次改版重點-whats-new)
 - [🚀 初次安裝與快速啟動 (Installation & First Run)](#-初次安裝與快速啟動-installation--first-run)
   - [一鍵安裝 (One-Line Install)](#一鍵安裝-one-line-install)
   - [首次設定精靈 (First-Time Setup)](#首次設定精靈-first-time-setup)
 - [💻 快速上手與日常操作 (Quick Start & Usage)](#-快速上手與日常操作-quick-start--usage)
   - [終端互動快捷鍵](#終端互動快捷鍵)
   - [核心斜線指令 (Slash Commands)](#核心斜線指令-slash-commands)
+- [⚡ Auto-Route 雙模型自動路由 (Dual-Model Auto-Route)](#-auto-route-雙模型自動路由-dual-model-auto-route)
+  - [運作流程與核心機制](#運作流程與核心機制)
+  - [啟用設定與即時控制](#啟用設定與即時控制)
+  - [進階參數與環境變數](#進階參數與環境變數)
 - [✨ 核心架構與特色 (Architecture & Features)](#-核心架構與特色-architecture--features)
   - [1. 雙軌大模型轉接架構](#1-雙軌大模型轉接架構-llm-engine-adapter-architecture)
-  - [2. Auto-Route 雙模型自動路由](#2-auto-route-雙模型自動路由-planner--executor)
-  - [3. 本地文件產生與匯出](#3-本地文件產生與匯出-native-document-generation)
-  - [4. 多重代理與擴充性](#4-多重代理與擴充性-extensibility--multi-agent)
-  - [5. 企業級安全治理與工作區零污染](#5-企業級安全治理與工作區零污染-enterprise-governance)
-  - [6. 深入架構與實作文件](#6-深入架構與實作文件-deep-dive-documentation)
+  - [2. 本地文件產生與匯出](#2-本地文件產生與匯出-native-document-generation)
+  - [3. 多重代理與擴充性](#3-多重代理與擴充性-extensibility--multi-agent)
+  - [4. 企業級安全治理與工作區零污染](#4-企業級安全治理與工作區零污染-enterprise-governance)
+  - [5. 深入架構與實作文件](#5-深入架構與實作文件-deep-dive-documentation)
 - [⚙️ 進階設定與客製化 (Configuration & Customization)](#️-進階設定與客製化-configuration--customization)
   - [全域系統設定 (`config.json`)](#全域系統設定-configjson)
   - [分層配置與工作區規範 (`AGENTS.md`)](#分層配置與工作區規範-agentsmd)
@@ -44,22 +46,6 @@
 - [📦 發布與建置 (Build & Deployment)](#-發布與建置-build--deployment)
 - [⚠️ 免責聲明 (Disclaimer)](#️-免責聲明-disclaimer)
 - [📜 授權條款 (License)](#-授權條款-license)
-
----
-
-## 🆕 本次改版重點 (What's New)
-
-### 重點摘要
-
-- **新增功能 — 會話內背景排程引擎 (`/schedule`)**：
-  - **單次計時與 5 欄位 Cron 週期排程**：支援零 Token 結構化語法（`/schedule in 5m ...`、`/schedule every "*/10 * * * *" ...`），亦支援直接輸入自然語言（例如 `/schedule 每 10 分鐘幫我查一次 CI 狀態`）交由主代理透過 `schedule_task`／`manage_schedule` 工具自動解析建立。
-  - **雙執行策略（純提醒 vs 背景唯讀子代理）**：預設為 **0 Token 純提醒通知**；加上 `--bg <subagent>`（如 `verifier`、`researcher`、`finder`）即可在到期時於背景啟動唯讀子代理巡檢或研究，並沿用 `/jobs show` 與 `/jobs collect` 管理報告，不污染主對話 Context。
-- **安全防護與互動體驗升級**：
-  - **唯讀隔離與防重疊機制**：排程啟動的子代理嚴格繼承唯讀免確認工具白名單（`on_confirm=None`）；若前一次觸發的子代理仍在執行中，會自動略過本次觸發以避免疊加消耗配額，並內建最小間隔、活躍數量上限與 Cron 預設執行次數上限保護。
-  - **即時狀態列與 `/new` 貼心確認**：底部狀態列即時顯示活躍排程數與下次觸發時間，觸發時以非侵入式通知提示；執行 `/new` 開啟新對話時，若仍有進行中的排程會主動提示，讓您選擇「保留繼續」或「一鍵停止」。
-- **適用邊界與向下相容**：
-  - **會話內生命週期**：排程僅於目前 CLI 開啟期間有效，正常離開或 `/exit` 時自動收斂停止（不含離線常駐 Daemon）。
-  - **零新增第三方依賴**：Cron 解析與排程管理完全以 Python 3.14 標準庫實作，完全向下相容既有 `config.json`、`mcp_config.yaml` 與簽章會話紀錄。
 
 ---
 
@@ -223,6 +209,68 @@ pocket setup
 
 ---
 
+## ⚡ Auto-Route 雙模型自動路由 (Dual-Model Auto-Route)
+
+**Auto-Route** 將唯讀規劃（`Planner`）與全工具實作（`Executor`）分離至**同一供應商**下的兩個模型與推理強度設定（亦支援同一模型搭配不同 `reasoning_effort`），在確保規劃品質的同時兼顧執行速度與 Token 成本。
+
+### 運作流程與核心機制
+
+```mermaid
+flowchart LR
+    User(["使用者提問"]) --> Planner["Planner（唯讀規劃）"]
+    Planner -- "純問答／唯讀分析" --> DirectReply(["直接回覆（P）"])
+    Planner -- "單獨一輪 handoff_to_executor<br/>（潔淨交棒）" --> Executor["Executor（全工具實作）"]
+    Executor -- "通過落地稽核" --> FinalReply(["最終回覆（P→E）"])
+    Executor -- "遇阻／連續錯誤或軟失敗<br/>（report_to_planner）" --> Replan["內部 Re-plan<br/>（真實證據＋單輪帳本）"]
+    Replan --> Planner
+```
+
+- **同供應商與唯讀邊界**：強制鎖定同一 `provider` 共用認證與連線池；`Planner` 僅開放唯讀安全工具、`ask_question` 與排程控制工具，嚴禁寫檔或執行 Shell 指令。
+- **同輪互斥交棒守衛**：強制 `handoff_to_executor`（與 `report_to_planner`）必須於單獨一輪呼叫，禁止與 `read_file`／`search_files` 同輪併發，從機制上杜絕「尚未讀取檔案就盲目交棒」。
+- **潔淨交棒與歷史潔淨**：交棒時僅傳遞結構化藍圖（`target_files`、`steps`、`plan`、`replan_criteria`）與本輪唯讀摘要，消除藍圖重複與探索雜訊；所有內部交接與重規劃紀錄僅存於單輪工作區，絕不寫入持久化 `sessions/*.json`。
+- **落地稽核與證據驅動重規劃**：`Executor` 結束前會核對計畫的 `target_files` 是否確實透過工具落地（防口頭交差或漏改）；遇阻塞、連續錯誤或多次可復原編輯軟失敗（如 `TARGET_NOT_FOUND`）時，會自動彙整真實失敗證據與單輪操作帳本內部交回 `Planner` 修正（上限由 `max_replans` 控制）。
+
+### 啟用設定與即時控制
+
+- **設定精靈與 `/model`**：可於 `pocket setup` 或對話中輸入 `/model`（或 `/model <provider> auto-route`）按供應商配置並持久化；不支援 `reasoning_effort` 的供應商（例如 Ollama）會自動略過推理強度選單。
+- **雙角色推理強度調整**：透過 `/reasoning planner <effort>` 或 `/reasoning executor <effort>`（不帶參數開啟互動選單）獨立調整 `auto`／`high`／`medium`／`low`／`none`。
+- **即時可視化**：底部狀態列會顯示目前配對（`⚡ provider · planner (H) → executor (M)`），階段橫幅同步顯示交棒 `summary` 與重規劃 `reason`，回覆頁尾則附帶路由摘要（`P`、`P (limit)`、`P→E`、`P→E, N replan`）。
+
+| 啟用各供應商 Auto-Route（`pocket setup`／`/model`） | 設定 Planner／Executor 模型與推理強度 |
+| :---: | :---: |
+| ![設定精靈啟用 Auto-Route 選單畫面](docs/assets/01-setup-auto_route-1.png) | ![設定精靈 Planner／Executor 模型與推理強度設定畫面](docs/assets/01-setup-auto_route-2.png) |
+
+### 進階參數與環境變數
+
+| 設定鍵（`config.json`） | 環境變數 | 預設值 | 說明 |
+| :--- | :--- | :--- | :--- |
+| `auto_route.enabled` | — | `false` | 是否啟用 Auto-Route 雙模型自動路由。 |
+| `auto_route.profiles.<provider>` | — | `{}` | 各供應商儲存的 `planner`／`executor` 模型與推理強度組合。 |
+| `auto_route.max_replans` | `POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS` | `3` | 單輪內部 `Executor → Planner` 最大重規劃次數。 |
+| `auto_route.planner_max_rounds` | `POCKET_AGENT_PLANNER_MAX_ROUNDS` | `25` | 單次 `Planner` 階段工具呼叫輪次上限（`>= 2`）。 |
+| `auto_route.executor_max_rounds` | `POCKET_AGENT_EXECUTOR_MAX_ROUNDS` | `50` | 單次 `Executor` 階段工具呼叫輪次上限（`>= 2`）。 |
+
+```json
+{
+  "auto_route": {
+    "enabled": true,
+    "max_replans": 3,
+    "planner_max_rounds": 25,
+    "executor_max_rounds": 50,
+    "profiles": {
+      "openai": {
+        "planner": { "model": "gpt-6-astra", "reasoning_effort": "high" },
+        "executor": { "model": "gpt-6-astra-mini", "reasoning_effort": "medium" }
+      }
+    }
+  }
+}
+```
+
+> 📖 關於內部階段訊號與子代理三層路由的完整技術細節，請參閱 [三層式路由、分層配置與子代理機制](docs/architecture/routing-and-subagents.md)。
+
+---
+
 ## ✨ 核心架構與特色 (Architecture & Features)
 
 ```mermaid
@@ -294,22 +342,12 @@ flowchart TB
 - **Ollama Chat Completions**：採用 Adapter Pattern 相容標準 API，內建 `<think>` 標籤狀態機剖析器。即使切換至本地開源推理模型 (如 DeepSeek-R1)，思考過程亦能無縫串流，並精準統計 Token 用量。
 - **動態供應商與模型切換**：執行期間隨時透過 `/model` 秒級切換並持久化服務供應商、單模型或 Auto-Route 雙模型設定。
 
-### 2. Auto-Route 雙模型自動路由 (Planner / Executor)
-
-- **唯讀規劃者與全工具執行者**：於同一供應商下搭配高推理能力模型（`Planner`，僅開放唯讀探索工具）與高速低成本執行模型（`Executor`），兩者可各自獨立設定推理強度（`auto` / `high` / `medium` / `low` / `none`）。
-- **自動交接與異常重規劃**：單純問答由 `Planner` 直接回覆；涉及多步驟或修改任務時，自動將結構化計畫交接給 `Executor` 執行（`handoff_to_executor`）。若執行階段遇阻或前提不符，`Executor` 會透過 `report_to_planner` 回報重規劃（受 `max_replans` 上限保護）。
-- **精靈整合與即時調控**：可於 `pocket setup` 或對話中 `/model` 按供應商持久化設定 Auto-Route，透過 `/reasoning [planner|executor]` 即時調整雙角色推理強度，並於底部狀態列即時檢視當前配對（`⚡ provider · planner (H) → executor (M)`）。
-
-| 啟用各供應商 Auto-Route（`pocket setup`／`/model`） | 設定 Planner／Executor 模型與推理強度 |
-| :---: | :---: |
-| ![設定精靈啟用 Auto-Route 選單畫面](docs/assets/01-setup-auto_route-1.png) | ![設定精靈 Planner／Executor 模型與推理強度設定畫面](docs/assets/01-setup-auto_route-2.png) |
-
-### 3. 本地文件產生與匯出 (Native Document Generation)
+### 2. 本地文件產生與匯出 (Native Document Generation)
 
 - **自動化文件排版**：無需依賴外網服務，內建 `create_docx`、`create_pdf` 與 `create_pptx` 原生工具。
 - **無縫格式轉換**：透過自然語言指令，AI 即可自動整理專案脈絡，產出格式齊整的 Word 企劃書、PDF 說明文件或 PowerPoint 簡報。
 
-### 4. 多重代理與擴充性 (Extensibility & Multi-Agent)
+### 3. 多重代理與擴充性 (Extensibility & Multi-Agent)
 
 [![支援 MCP](https://img.shields.io/badge/MCP-supported-blue)](docs/architecture/mcp-architecture.md)
 
@@ -328,7 +366,7 @@ flowchart TB
   - [Plan-Build-Verify — Safe AI Coding with Approval & TDD](https://agensi.io/skills/plan-build-verify)（三階段審核開發與 TDD 驗證管線）
   - [Reveal.js Presentation — From Notes to HTML Slides](https://agensi.io/skills/reveal-js-presentation-from-notes-to-html-slides)（筆記轉 HTML 簡報、Mermaid 圖表與 PDF 匯出）
 
-### 5. 企業級安全治理與工作區零污染 (Enterprise Governance)
+### 4. 企業級安全治理與工作區零污染 (Enterprise Governance)
 
 - **CLI 指令執行確認**：當 AI 嘗試呼叫 Shell 執行指令時，強制彈出確認視窗 `[y: 單次 | a: 本次對話 | A: 加入白名單 | c: 自訂指示 | N: 拒絕]`，嚴防非預期動作。
 - **MCP Default-Deny 授權**：外部 MCP 工具預設強制要求使用者確認，僅有列於 `safe_read_tools` 清單的唯讀操作方可免確認放行。
@@ -337,7 +375,7 @@ flowchart TB
 - **Context Budget 上下文預算管線**：基於動態預算公式控管視窗水位，提供「工具巨量輸出落盤虛擬化 (Spillover)」、「歷史對話壓縮 (History Compactor)」與「工具輸出置換」多層防護，根除 Context Overflow。
 - **工作區零污染 (Zero Project Pollution)**：所有執行期產生的工具溢出檔案、截圖與筆記暫存，一律自動隔離於全域 `~/.pocket-agent/scratch/<session_id>/` 沙盒中（系統日誌集中於 `~/.pocket-agent/logs/`），專案目錄絕不產生未受追蹤的暫存檔案，確保 Git 狀態絕對乾淨。
 
-### 6. 深入架構與實作文件 (Deep Dive Documentation)
+### 5. 深入架構與實作文件 (Deep Dive Documentation)
 
 如需深入探討 Pocket Agent 的架構設計，請參考隨附的技術規格文件：
 
