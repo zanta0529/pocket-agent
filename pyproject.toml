@@ -9,6 +9,38 @@ description = "A portable AI agent"
 readme = "README.md"
 requires-python = ">=3.14"
 dynamic = ["dependencies"]
+license = {text = "MIT"}
+authors = [{name = "Zanta", email = "zanta0529@gmail.com"}]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+keywords = [
+    "ai-agent",
+    "cli",
+    "coding-agent",
+    "llm",
+    "mcp",
+    "multi-agent",
+    "planner-executor",
+    "oauth",
+    "chatgpt",
+    "gemini",
+]
+urls = {
+    "Homepage" = "https://github.com/zanta0529/pocket-agent",
+    "Repository" = "https://github.com/zanta0529/pocket-agent",
+    "Issues" = "https://github.com/zanta0529/pocket-agent/issues",
+    "Documentation" = "https://github.com/zanta0529/pocket-agent/tree/main/docs",
+    "Changelog" = "https://github.com/zanta0529/pocket-agent/releases",
+}
 
 [project.scripts]
 pocket = "pocket_agent.main:main"
