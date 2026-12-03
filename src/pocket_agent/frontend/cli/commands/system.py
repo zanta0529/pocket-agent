@@ -28,6 +28,8 @@ async def switch_model(
     was_auto_route = bool(getattr(state, "auto_route_enabled", False) or getattr(agent, "auto_route", None) is not None)
     # No await between construction and commit: all consumers see one state.
     agent.client, agent.model, agent.provider = new_client, model, provider
+    if callable(getattr(type(agent), "_prune_stale_model_engines", None)):
+        agent._prune_stale_model_engines()
     if was_auto_route:
         if callable(getattr(type(agent), "set_auto_route", None)):
             agent.set_auto_route(None)
@@ -162,12 +164,15 @@ async def _configure_auto_route_role(
     *,
     current_effort: str = "auto",
     recommended_effort: str = "auto",
+    supports_reasoning: bool = True,
 ):
     from pocket_agent.core.routing import RoleModelConfig
 
     model = await _choose_role_model(ctx, prompt_key, models)
     if not model:
         return None
+    if not supports_reasoning:
+        return RoleModelConfig(model=model, reasoning_effort="auto")
     effort = await _choose_role_effort(
         ctx,
         role_name,
@@ -183,7 +188,8 @@ async def _run_auto_route_wizard(ctx: CommandContext, provider: str, models: lis
     from pocket_agent.core.routing import AutoRouteConfig
     from pocket_agent.system.constants import DEFAULT_AUTO_ROUTE_MAX_REPLANS, PROVIDER_OLLAMA
 
-    if not _provider_supports_reasoning(provider):
+    supports_reasoning = _provider_supports_reasoning(provider)
+    if not supports_reasoning:
         ctx.renderer.message(t("system_cmd.auto_route_reasoning_unsupported", provider=provider), "dim")
 
     planner = await _configure_auto_route_role(
@@ -193,6 +199,7 @@ async def _run_auto_route_wizard(ctx: CommandContext, provider: str, models: lis
         models,
         current_effort="high",
         recommended_effort="high",
+        supports_reasoning=supports_reasoning,
     )
     if planner is None:
         return None
@@ -204,6 +211,7 @@ async def _run_auto_route_wizard(ctx: CommandContext, provider: str, models: lis
         models,
         current_effort="medium",
         recommended_effort="medium",
+        supports_reasoning=supports_reasoning,
     )
     if executor is None:
         return None
@@ -250,7 +258,8 @@ async def _run_auto_route_menu(ctx: CommandContext, provider: str, models: list[
     if action == reconfig_label:
         return await _run_auto_route_wizard(ctx, provider, models)
     if action == edit_p_label:
-        if not _provider_supports_reasoning(provider):
+        supports_reasoning = _provider_supports_reasoning(provider)
+        if not supports_reasoning:
             ctx.renderer.message(t("system_cmd.auto_route_reasoning_unsupported", provider=provider), "dim")
         planner = await _configure_auto_route_role(
             ctx,
@@ -259,6 +268,7 @@ async def _run_auto_route_menu(ctx: CommandContext, provider: str, models: list[
             models,
             current_effort=existing.planner.reasoning_effort,
             recommended_effort=existing.planner.reasoning_effort,
+            supports_reasoning=supports_reasoning,
         )
         if planner is None:
             return None
@@ -269,7 +279,8 @@ async def _run_auto_route_menu(ctx: CommandContext, provider: str, models: list[
             max_replans=existing.max_replans,
         )
     if action == edit_e_label:
-        if not _provider_supports_reasoning(provider):
+        supports_reasoning = _provider_supports_reasoning(provider)
+        if not supports_reasoning:
             ctx.renderer.message(t("system_cmd.auto_route_reasoning_unsupported", provider=provider), "dim")
         executor = await _configure_auto_route_role(
             ctx,
@@ -278,6 +289,7 @@ async def _run_auto_route_menu(ctx: CommandContext, provider: str, models: list[
             models,
             current_effort=existing.executor.reasoning_effort,
             recommended_effort=existing.executor.reasoning_effort,
+            supports_reasoning=supports_reasoning,
         )
         if executor is None:
             return None

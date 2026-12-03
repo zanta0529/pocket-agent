@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from openai import AsyncOpenAI
 
 if TYPE_CHECKING:
-    from pocket_agent.core.routing import AutoRouteConfig
+    from pocket_agent.core.routing import AutoRouteConfig, LoopRunOptions, PhaseSignal
 
 from pocket_agent.core.activity import SessionActivityTracker
 from pocket_agent.core.cancellation import run_sync
@@ -55,6 +55,7 @@ from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
     ALWAYS_CONFIRM_MCP_TOOLS,
     AUTO_ROUTE_HANDOFF_TOOL,
+    AUTO_ROUTE_REPORT_TOOL,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_KEEP_RECENT_OUTPUTS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
@@ -213,7 +214,8 @@ class Agent:
         self._model_engines: dict[tuple[str, int, str], BaseEngine] = {}
         self.auto_route: AutoRouteConfig | None = None
         self._active_phase: str | None = None
-        self._phase_signal: dict | None = None
+        self._phase_signal: PhaseSignal | None = None
+        self._last_loop_hit_round_limit: bool = False
         self.last_turn_route_summary: str = ""
         self.mcp = mcp
         self._is_subagent = is_subagent
@@ -302,6 +304,13 @@ class Agent:
             self._model_engines[key] = cached
         return cached
 
+    def _prune_stale_model_engines(self) -> None:
+        """移除已更換 client 後不再使用的模型引擎快取，避免殘留舊連線。"""
+        active_id = id(self.client)
+        stale_keys = [k for k in self._model_engines if k[1] != active_id]
+        for k in stale_keys:
+            self._model_engines.pop(k, None)
+
     @property
     def supports_reasoning_effort(self) -> bool:
         """目前引擎是否支援傳遞 reasoning_effort 推理強度參數。"""
@@ -309,6 +318,7 @@ class Agent:
 
     def set_auto_route(self, cfg: "AutoRouteConfig | None") -> None:
         """啟用或停用 Auto-Route 雙模型路由組態，並驗證同供應商不變量。"""
+        self._prune_stale_model_engines()
         if cfg is None:
             self.auto_route = None
             self._active_phase = None
@@ -927,6 +937,7 @@ class Agent:
         *,
         allowed_tools_override: list[str] | None = None,
         extra_tools: list[dict] | None = None,
+        engine_override: BaseEngine | None = None,
     ) -> list:
         """MCP 工具 + hosted 生圖工具 + 本地文件工具 + shell 工具 + 原生檔案工具 + 網路工具 + skill / subagent 工具。"""
         from pocket_agent.tools.rag import INDEXED_SEARCH_TOOL
@@ -943,7 +954,8 @@ class Agent:
             + skill_tools(self.workspace_dirs)
         )
 
-        if self.engine.supports_image_generation:
+        target_engine = engine_override or self.engine
+        if target_engine.supports_image_generation:
             tools.insert(0, image_tool())
 
         ask_question = {
@@ -1071,6 +1083,7 @@ class Agent:
         repo_map_str: str | None = None,
         skills_prompt: str | None = None,
         phase_instructions: str | None = None,
+        allowed_tools_override: list[str] | None = None,
     ) -> str:
         """靜態前綴置頂（Prefix Cache 友善）＋動態狀態與檢索尾綴（委派至 instructions.py）。"""
         if repo_map_str is None:
@@ -1083,10 +1096,12 @@ class Agent:
         if skills_prompt is None:
             skills_prompt = skills_index_prompt(self.workspace_dirs, query)
 
+        effective_allowed = allowed_tools_override if allowed_tools_override is not None else self.allowed_tools
+
         return build_agent_instructions(
             system_prompt=self.system_prompt,
             session_id=self.session_id,
-            allowed_tools=self.allowed_tools,
+            allowed_tools=effective_allowed,
             scratch_note_filename=self.scratch_note_filename,
             workspace_dirs=self.workspace_dirs,
             accept_edits=self.accept_edits,
@@ -1314,10 +1329,17 @@ class Agent:
             extra_note_paths=list(getattr(sub, "scratch_note_paths", []) or []),
         )
 
-    def _build_interrupted_checkpoint_notice(self, initial_hist_len: int, error_reason: str) -> str:
+    def _build_interrupted_checkpoint_notice(
+        self,
+        items_or_hist_len: int | list[dict],
+        error_reason: str,
+    ) -> str:
         """當串流連線重試耗盡中斷時，將本輪已完成的工具檢索寫入檢查點檔案並回傳續跑提示。"""
+        slice_items = (
+            self.history[items_or_hist_len:] if isinstance(items_or_hist_len, int) else list(items_or_hist_len)
+        )
         return build_interrupted_checkpoint_notice(
-            self.history[initial_hist_len:],
+            slice_items,
             error_reason=error_reason,
             is_sensitive=bool(self.is_sensitive_session),
             extra_note_paths=list(self.scratch_note_paths) if self.scratch_note_paths else None,
@@ -1434,25 +1456,88 @@ class Agent:
         exec_res = await handler.execute(name, args, "", self)
         return exec_res.output
 
+    _FS_WRITE_TOOLS: frozenset[str] = frozenset({"write_to_file", "append_to_file", "replace_file_content"})
+    _DOC_WRITE_TOOLS: frozenset[str] = frozenset({"create_docx", "create_pdf", "create_pptx"})
+    _CONTROL_AND_META_TOOLS: frozenset[str] = (
+        frozenset(
+            {
+                AUTO_ROUTE_HANDOFF_TOOL,
+                AUTO_ROUTE_REPORT_TOOL,
+                MCP_ACTIVATE_TOOL,
+                "ask_question",
+                "use_skill",
+                "search_skills",
+                "run_subagent",
+                "run_subagents_parallel",
+                "start_background_subagent",
+                "check_background_subagent",
+                "cancel_background_subagent",
+            }
+        )
+        | SCHEDULE_TOOL_NAMES
+    )
+
+    def _is_mutating_tool(self, name: str) -> bool:
+        """判斷工具呼叫是否屬於具副作用之實作動作（用於落地稽核與異常回滾判斷）。"""
+        if name in self._FS_WRITE_TOOLS or name in self._DOC_WRITE_TOOLS or name == "run_command":
+            return True
+        if name in self._CONTROL_AND_META_TOOLS:
+            return False
+        return name not in getattr(self, "_safe_read_tools", set())
+
+    @staticmethod
+    def _normalize_target_keys(raw_path: str) -> set[str]:
+        """產生相對與解析後的正規化路徑鍵，供目標檔案完成度比對。"""
+        cleaned = str(raw_path or "").strip().strip("'\"")
+        if not cleaned:
+            return set()
+        keys = {cleaned.replace("\\", "/").casefold()}
+        try:
+            keys.add(str(Path(cleaned).expanduser().resolve(strict=False)).replace("\\", "/").casefold())
+        except Exception:
+            pass
+        return keys
+
+    @staticmethod
+    def _build_auto_replan_signal(
+        issue: str,
+        completed_files: list[str],
+        turn_items: list[dict],
+        fallback_evidence: str,
+    ):
+        """組裝包含真實失敗證據與已完成檔案的強型別 ReplanSignal。"""
+        from pocket_agent.core.routing import ReplanSignal, extract_recent_failure_evidence
+
+        evidence = extract_recent_failure_evidence(turn_items) or fallback_evidence
+        completed = ", ".join(completed_files)
+        return ReplanSignal(issue=issue, completed_steps=completed, evidence=evidence)
+
     async def _run_loop(
         self,
         *,
-        model_override: str | None = None,
-        reasoning_effort_override: str | None = None,
-        allowed_tools_override: list[str] | None = None,
-        extra_tools: list[dict] | None = None,
-        phase_instructions: str | None = None,
-        working_items: list | None = None,
-        commit_to_history: bool = True,
-        max_rounds_override: int | None = None,
-        replan_on_failure: bool = False,
-        sync_initial_compaction: bool = False,
+        options: "LoopRunOptions | None" = None,
     ) -> tuple[str, str]:
-        initial_hist_len = len(self.history)
-        tools = self._build_tools(allowed_tools_override=allowed_tools_override, extra_tools=extra_tools)
-        engine = self.get_engine_for_model(model_override)
+        from pocket_agent.core.routing import LoopRunOptions
+
+        opts = options or LoopRunOptions()
+        self._last_loop_hit_round_limit = False
+
+        tools = self._build_tools(
+            allowed_tools_override=opts.allowed_tools_override,
+            extra_tools=opts.extra_tools,
+            engine_override=self.get_engine_for_model(opts.model_override),
+        )
+        engine = self.get_engine_for_model(opts.model_override)
         self._last_used_engine = engine
         budget = self._resolve_budget(engine_override=engine)
+
+        allowed_tools_override = opts.allowed_tools_override
+        extra_tools = opts.extra_tools
+        phase_instructions = opts.phase_instructions
+        working_items = opts.working_items
+        commit_to_history = opts.commit_to_history
+        replan_on_failure = opts.replan_on_failure
+        sync_initial_compaction = opts.sync_initial_compaction
 
         input_items: list = working_items if working_items is not None else list(self.history)
         target_history = self.history if commit_to_history else input_items
@@ -1479,8 +1564,14 @@ class Agent:
             input_items = working_items
             target_history = working_items if not commit_to_history else self.history
 
+        initial_working_len = len(input_items)
         stream_consecutive_errors = 0  # 串流連線／協定層級例外計數
         tool_consecutive_all_errors = 0  # 連續工具全錯輪次計數
+        edit_soft_fail_streak = 0  # 連續編輯軟失敗（TARGET_NOT_FOUND / OVERWRITE_REQUIRED）計數
+        mutating_tool_executed = False
+        touched_target_keys: set[str] = set()
+        completed_mutated_files: list[str] = []
+        audit_nudge_count = 0
 
         from contextlib import aclosing
 
@@ -1494,23 +1585,26 @@ class Agent:
             EventUsage,
         )
 
-        effective_effort = reasoning_effort_override if reasoning_effort_override is not None else self.reasoning_effort
+        effective_effort = (
+            opts.reasoning_effort_override if opts.reasoning_effort_override is not None else self.reasoning_effort
+        )
         reasoning_param = engine.format_reasoning_param(effective_effort)
 
         # CR-001：於單次 _run_loop 起始非同步預先計算 RepoMap 與 Skills 目錄並快取，
         # 避免每輪工具迴圈都在 event loop 同步掃描磁碟與查詢 SQLite，同時穩定 Prompt Prefix。
-        initial_query = ""
-        for msg in reversed(input_items):
-            if msg.get("role") == "user":
-                content = msg.get("content")
-                if isinstance(content, str):
-                    initial_query = content
-                elif isinstance(content, list):
-                    for part in content:
-                        if part.get("type") == "input_text":
-                            initial_query = part.get("text", "")
-                            break
-                break
+        initial_query = opts.skill_query_override or ""
+        if not initial_query:
+            for msg in reversed(input_items):
+                if msg.get("role") == "user":
+                    content = msg.get("content")
+                    if isinstance(content, str):
+                        initial_query = content
+                    elif isinstance(content, list):
+                        for part in content:
+                            if part.get("type") == "input_text":
+                                initial_query = part.get("text", "")
+                                break
+                    break
 
         def _compute_static_context() -> tuple[str, str]:
             from pocket_agent.tools.repo_map import default_repo_map
@@ -1542,11 +1636,11 @@ class Agent:
         divergence_guard = DivergenceGuard()
         last_round_tool_count = 0
 
-        max_rounds = max_rounds_override if max_rounds_override is not None else self.max_tool_rounds
+        max_rounds = opts.max_rounds_override if opts.max_rounds_override is not None else self.max_tool_rounds
         round_idx = 0
         while round_idx < max_rounds:
             round_idx += 1
-            if round_idx > 1:
+            if commit_to_history and round_idx > 1:
                 self._turn_committed_steps = True
             if self.cancel_requested:
                 return "", self._stopped_reply("")
@@ -1577,11 +1671,13 @@ class Agent:
                     repo_map_str=cached_repo_map,
                     skills_prompt=cached_skills_prompt,
                     phase_instructions=phase_instructions,
+                    allowed_tools_override=effective_allowed,
                 )
             )
 
             # 最後一輪強制清空工具，要求模型產出總結，避免達到輪次上限時靜默缺工具或遺失結果
             if round_idx == max_rounds:
+                self._last_loop_hit_round_limit = True
                 tools = []
                 if self._is_subagent:
                     input_items.append(
@@ -1604,29 +1700,8 @@ class Agent:
                             ),
                         }
                     )
-            elif max_rounds >= 4 and round_idx == max_rounds - 1:
-                if self._active_phase == "executor":
-                    input_items.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "[系統提醒] 本執行階段僅剩最後 1 次工具呼叫機會。"
-                                "請立即執行最關鍵的檔案修改（或呼叫 `report_to_planner` 回報缺口），"
-                                "切勿再進行額外的唯讀探索。"
-                            ),
-                        }
-                    )
-                elif self._active_phase == "planner":
-                    input_items.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "[系統提醒] 本規劃階段僅剩最後 1 次工具呼叫機會。"
-                                "若需修改或執行，請立即呼叫 `handoff_to_executor` 交棒；"
-                                "若為純問答或審查，請直接回覆結論，切勿再展開新的檔案探索。"
-                            ),
-                        }
-                    )
+            elif max_rounds >= 4 and round_idx == max_rounds - 1 and opts.penultimate_reminder:
+                input_items.append({"role": "user", "content": opts.penultimate_reminder})
 
             # ── 統一送出前上下文管理流程 ─────────────────────────────────
             prep_history = (
@@ -1670,6 +1745,7 @@ class Agent:
                     build_tools_callback=lambda: self._build_tools(
                         allowed_tools_override=allowed_tools_override,
                         extra_tools=extra_tools,
+                        engine_override=engine,
                     ),
                 )
 
@@ -1735,7 +1811,7 @@ class Agent:
                     return "", self._stopped_reply(
                         "連續發生太多次執行錯誤，為保護系統穩定已自動中斷。\n\n"
                         f"最後一次錯誤：{type(e).__name__}：{reason}"
-                        f"{self._build_interrupted_checkpoint_notice(initial_hist_len, reason)}"
+                        f"{self._build_interrupted_checkpoint_notice(input_items[initial_working_len:], reason)}"
                     )
                 log.warning(
                     "串流連線遭遇異常，進行第 %d 次重試（最多 %d 次）：%s",
@@ -1802,7 +1878,43 @@ class Agent:
                 return thinking, self._stopped_reply(text)
 
             if not fc_list:
+                if (
+                    opts.require_action_audit
+                    and opts.expected_target_files
+                    and audit_nudge_count == 0
+                    and round_idx < max_rounds
+                    and not self.cancel_requested
+                ):
+                    missing_targets = [
+                        tf
+                        for tf in opts.expected_target_files
+                        if not (self._normalize_target_keys(tf) & touched_target_keys)
+                    ]
+                    if not mutating_tool_executed or missing_targets:
+                        audit_nudge_count += 1
+                        self._append_intermediate_assistant_text(
+                            input_items,
+                            text,
+                            commit_to_history=commit_to_history,
+                        )
+                        missing_str = "、".join(missing_targets) if missing_targets else "（尚未執行任何實作動作）"
+                        audit_msg = (
+                            f"[系統落地稽核] 本輪尚有以下計畫目標未實際執行或未觸及：{missing_str}。\n"
+                            "請立即使用工具完成對應變更或執行動作；"
+                            + (
+                                "若因計畫不符或阻塞而無法執行，請單獨呼叫 `report_to_planner` 回報，切勿僅以文字結束。"
+                                if replan_on_failure
+                                else "若確實無法執行，請具體說明實際阻礙。"
+                            )
+                        )
+                        input_items.append({"role": "user", "content": audit_msg})
+                        continue
                 return thinking, text
+
+            control_tools = {AUTO_ROUTE_HANDOFF_TOOL, AUTO_ROUTE_REPORT_TOOL}
+            deferred_control_ids: set[str] = set()
+            if len(fc_list) > 1:
+                deferred_control_ids = {fc["call_id"] for fc in fc_list if fc.get("name") in control_tools}
 
             # 執行工具，下一輪繼續
             # CR-003：若開頭連續有多個免確認的唯讀工具呼叫，先以 asyncio.gather 平行執行 I/O
@@ -1900,10 +2012,30 @@ class Agent:
                 )
 
             all_errors = True
+            has_deferred_control = False
             tools_need_refresh = False
             for fc in fc_list:
                 if self.cancel_requested:
                     return thinking, self._stopped_reply("" if round_text_recorded else text)
+
+                if fc["call_id"] in deferred_control_ids:
+                    has_deferred_control = True
+                    result = (
+                        f"[ERROR] 不可與其他工具在同一輪併發呼叫 `{fc['name']}`；"
+                        "請先檢視本輪其他工具的執行結果，確認資訊完整後再於下一輪單獨呼叫"
+                        f" `{fc['name']}`。"
+                    )
+                    self._emit(
+                        "tool_done",
+                        {
+                            "call_id": fc["call_id"],
+                            "name": fc["name"],
+                            "result": result,
+                            "ok": False,
+                        },
+                    )
+                    _commit_tool_pair(fc, result)
+                    continue
 
                 if effective_allowed is not None and fc["name"] not in effective_allowed:
                     result = f"[ERROR] 工具 {fc['name']} 未經授權，無法執行。"
@@ -2089,10 +2221,29 @@ class Agent:
                     generated_path=generated_fpath,
                 )
 
+                if self._is_mutating_tool(fc["name"]):
+                    mutating_tool_executed = True
+                    self._turn_committed_steps = True
+                    if fc["name"] in self._FS_WRITE_TOOLS:
+                        raw_target = str(args.get("path") or args.get("target_file") or args.get("file") or "").strip()
+                        touched_target_keys.update(self._normalize_target_keys(raw_target))
+                        if ok_status and tool_status == "ok" and raw_target:
+                            if raw_target not in completed_mutated_files:
+                                completed_mutated_files.append(raw_target)
+                            edit_soft_fail_streak = 0
+                        elif tool_status in ("target_not_found", "overwrite_required"):
+                            edit_soft_fail_streak += 1
+                    elif fc["name"] in self._DOC_WRITE_TOOLS and generated_fpath is not None:
+                        touched_target_keys.update(self._normalize_target_keys(str(generated_fpath)))
+                        if ok_status:
+                            fpath_str = str(generated_fpath)
+                            if fpath_str not in completed_mutated_files:
+                                completed_mutated_files.append(fpath_str)
+
                 use_scratch_note_only = (
-                    self.allowed_tools is not None
-                    and "write_scratch_note" in self.allowed_tools
-                    and "write_to_file" not in self.allowed_tools
+                    effective_allowed is not None
+                    and "write_scratch_note" in effective_allowed
+                    and "write_to_file" not in effective_allowed
                 )
                 result = web_guard.decorate_result(
                     fc["name"],
@@ -2120,17 +2271,31 @@ class Agent:
                 _commit_tool_pair(fc, result)
 
             if tools_need_refresh:
-                if self._active_phase == "planner":
-                    allowed_tools_override = sorted(
-                        self._readonly_safe_tool_set()
-                        | SCHEDULE_TOOL_NAMES
-                        | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
-                    )
+                if opts.allowed_tools_refresh_fn is not None:
+                    allowed_tools_override = opts.allowed_tools_refresh_fn(self)
                     effective_allowed = allowed_tools_override
                 tools = self._build_tools(
                     allowed_tools_override=allowed_tools_override,
                     extra_tools=extra_tools,
+                    engine_override=engine,
                 )
+
+            if (
+                replan_on_failure
+                and opts.soft_fail_replan_threshold > 0
+                and edit_soft_fail_streak >= opts.soft_fail_replan_threshold
+            ):
+                log.warning(
+                    "TOOL Executor 連續 %d 次編輯軟失敗 (TARGET_NOT_FOUND / OVERWRITE_REQUIRED)，觸發 Re-plan",
+                    edit_soft_fail_streak,
+                )
+                self._phase_signal = self._build_auto_replan_signal(
+                    f"Executor encountered {edit_soft_fail_streak} consecutive recoverable edit mismatches.",
+                    completed_mutated_files,
+                    input_items[initial_working_len:],
+                    f"edit_soft_fail_streak={edit_soft_fail_streak}",
+                )
+                return thinking, text
 
             last_round_tool_count = len(fc_list)
             div_state = divergence_guard.observe_round(fc_list)
@@ -2139,24 +2304,24 @@ class Agent:
                     paths_str = "、".join(divergence_guard.last_redundant_paths)
                     log.warning("TOOL 偵測到反覆重複讀取未修改檔案 (%s)，主動中止迴圈", paths_str)
                     if replan_on_failure:
-                        self._phase_signal = {
-                            "type": "replan",
-                            "issue": f"Executor repeatedly re-read unmodified files without editing: {paths_str}",
-                            "completed_steps": "",
-                            "evidence": "DivergenceGuard redundant-read stop threshold triggered.",
-                        }
+                        self._phase_signal = self._build_auto_replan_signal(
+                            f"Executor repeatedly re-read unmodified files without editing: {paths_str}",
+                            completed_mutated_files,
+                            input_items[initial_working_len:],
+                            "DivergenceGuard redundant-read stop threshold triggered.",
+                        )
                         return thinking, text
                     return thinking, self._stopped_reply(
                         f"偵測到代理反覆重複讀取未修改的檔案（{paths_str}）而無進展，已主動中止以避免無效迴圈。"
                     )
                 log.warning("TOOL 偵測到連續重複呼叫相同工具與參數，主動中止迴圈")
                 if replan_on_failure:
-                    self._phase_signal = {
-                        "type": "replan",
-                        "issue": "Executor repeated identical tool calls without progress.",
-                        "completed_steps": "",
-                        "evidence": "DivergenceGuard triggered stop threshold.",
-                    }
+                    self._phase_signal = self._build_auto_replan_signal(
+                        "Executor repeated identical tool calls without progress.",
+                        completed_mutated_files,
+                        input_items[initial_working_len:],
+                        "DivergenceGuard triggered stop threshold.",
+                    )
                     return thinking, text
                 return thinking, self._stopped_reply(
                     "偵測到代理連續重複執行完全相同的工具呼叫而無進展，已主動中止以避免無效迴圈。"
@@ -2164,10 +2329,11 @@ class Agent:
             if div_state == "warn":
                 if divergence_guard.last_trigger_kind == "redundant_read":
                     paths_str = "、".join(divergence_guard.last_redundant_paths)
+                    hint_suffix = f"{opts.redundant_read_hint}" if opts.redundant_read_hint else ""
                     warn_msg = (
                         f"[系統提醒] 你已多次重複讀取未修改檔案的重疊區段（{paths_str}）。"
-                        "請直接依已取得的內容執行修改或回覆，切勿微調行號反覆重讀；"
-                        "若缺少關鍵資訊請呼叫 report_to_planner。"
+                        "請直接依已取得的內容執行修改或回覆，切勿微調行號反覆重讀。"
+                        + (f" {hint_suffix}" if hint_suffix else "")
                     )
                 else:
                     warn_msg = (
@@ -2177,17 +2343,17 @@ class Agent:
                 input_items.append({"role": "user", "content": warn_msg})
 
             # 連續兩輪全部都是錯誤 → 若啟用 Auto-Route 則內部回報 Planner，否則強制讓模型直接回報給使用者
-            if all_errors:
+            if all_errors and not has_deferred_control:
                 tool_consecutive_all_errors += 1
                 if tool_consecutive_all_errors >= 2:
                     log.warning("TOOL 連續 %d 輪全部錯誤，強制跳出", tool_consecutive_all_errors)
                     if replan_on_failure:
-                        self._phase_signal = {
-                            "type": "replan",
-                            "issue": "Consecutive tool execution rounds failed with errors.",
-                            "completed_steps": "",
-                            "evidence": f"tool_consecutive_all_errors={tool_consecutive_all_errors}",
-                        }
+                        self._phase_signal = self._build_auto_replan_signal(
+                            "Consecutive tool execution rounds failed with errors.",
+                            completed_mutated_files,
+                            input_items[initial_working_len:],
+                            f"tool_consecutive_all_errors={tool_consecutive_all_errors}",
+                        )
                         return thinking, text
                     input_items.append(
                         {

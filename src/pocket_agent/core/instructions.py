@@ -252,7 +252,7 @@ def build_agent_instructions(
             extra += f"- {wd}\n"
         dynamic_parts.append(extra.rstrip())
 
-    if accept_edits:
+    if accept_edits and allow_write_file:
         dynamic_parts.append(
             "[權限狀態] 使用者已啟用 Accept-edits mode（自動允許檔案編輯模式），"
             "本次會話中在允許工作區內的檔案新增與修改操作將自動核准。"

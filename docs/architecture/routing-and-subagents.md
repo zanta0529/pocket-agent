@@ -134,6 +134,6 @@ PocketAgent 現已原生支援**非阻塞背景子代理作業**，能在單一 
 除了既有的三層子代理派發外，主對話迴圈亦可透過 `/model`（選完供應商後選擇第一項 `Auto-Route`）啟用 **Planner／Executor 雙模型自動路由**（實作位於 `src/pocket_agent/core/routing.py`）：
 
 - **同供應商雙角色隔離**：強制鎖定同一 `provider` 內預先設定的 `Planner` 與 `Executor` 模型（允許選用同一模型搭配不同 `reasoning_effort` 推理強度），共用單一認證與連線池。
-- **唯讀規劃與全自動交棒**：使用者提問先由 **Planner**（唯讀工具集 ＋ `ask_question`）釐清需求並設計藍圖；純問答由 Planner 直接回覆結束，需實作時則呼叫內部工具 `handoff_to_executor` 全自動交棒給 **Executor**（完整工具權限）。
-- **無介入內部 Re-plan 與歷史潔淨**：Executor 遇計畫不符或連續失敗時可透過 `report_to_planner`（或失敗門檻）內部交回 Planner 修正（上限由 `auto_route.max_replans` 控制）；所有內部交接訊息僅存在於單輪工作區，不會寫入持久化 `sessions/*.json`。
+- **唯讀規劃與全自動交棒**：使用者提問先由 **Planner**（唯讀工具集 ＋ `ask_question`）釐清需求並設計藍圖；純問答由 Planner 直接回覆結束，需實作時須於**單獨一輪**呼叫內部工具 `handoff_to_executor`（同輪互斥交棒守衛禁止與讀取／搜尋併發）並附帶結構化 `target_files` 與 `steps`，以**潔淨交棒上下文**（不重複注入藍圖與探索雜訊）全自動交棒給 **Executor**（完整工具權限）。
+- **落地稽核、無介入內部 Re-plan 與歷史潔淨**：Executor 結束前須通過目標檔案與副作用落地稽核，遇計畫不符、連續錯誤或多次可復原編輯軟失敗（如 `TARGET_NOT_FOUND`）時可透過 `report_to_planner`（或失敗門檻）帶真實失敗證據與**單輪隔離操作帳本**內部交回 Planner 修正（上限由 `auto_route.max_replans` 控制）；所有內部交接訊息僅存在於單輪工作區，不會寫入持久化 `sessions/*.json`。
 - **即時階段可視化與雙角色 `/reasoning`**：CLI 透過 `phase_change` 事件於對話區與底部狀態列即時顯示 `Planner`／`Executor`／`Re-plan` 階段，並支援 `/reasoning planner|executor <effort>` 分別調整強度。

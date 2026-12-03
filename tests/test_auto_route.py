@@ -952,3 +952,511 @@ def test_auto_route_replan_resets_stale_working_items_and_preserves_ledger(tmp_p
     assert "[Auto-Route Replan Report #1]" in joined
     assert "Workspace Operations So Far:" in joined
     assert "target.py" in joined
+
+
+def test_auto_route_blocks_same_round_read_and_handoff(tmp_path):
+    target = tmp_path / "app.py"
+    target.write_text("x = 1\n", encoding="utf-8")
+    read_args = json.dumps({"path": str(target)})
+    handoff_args = json.dumps(
+        {
+            "plan": f"1. Update x = 2 in {target}.",
+            "target_files": [str(target)],
+            "steps": ["Replace x = 1 with x = 2"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("r1", "read_file"),
+                EventToolCallDone("r1", "read_file", read_args),
+                EventToolCallStart("h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ],
+            [
+                EventToolCallStart("h2", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h2", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "replace_file_content"),
+                EventToolCallDone(
+                    "e1",
+                    "replace_file_content",
+                    json.dumps(
+                        {
+                            "path": str(target),
+                            "start_line": 1,
+                            "end_line": 1,
+                            "target": "x = 1",
+                            "replacement": "x = 2",
+                        }
+                    ),
+                ),
+            ],
+            [EventText("已完成更新。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+
+    _, reply, _ = asyncio.run(agent.chat("更新 x = 2"))
+    assert "已完成更新" in reply
+    assert len(planner_eng.calls) == 2
+    second_input = json.dumps(planner_eng.calls[1]["input_items"], ensure_ascii=False)
+    assert "不可與其他工具在同一輪併發呼叫" in second_input
+    assert target.read_text(encoding="utf-8") == "x = 2\n"
+
+
+def test_auto_route_planner_instructions_respect_readonly_and_suppress_accept_edits():
+    planner_eng = _ScriptedEngine("gemini-4-neon", [[EventText("純問答結束。")]])
+    executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.accept_edits = True
+
+    asyncio.run(agent.chat("說明目前架構"))
+    p_inst = planner_eng.calls[0]["instructions"]
+    assert "write_scratch_note" in p_inst
+    assert "write_to_file" not in p_inst
+    assert "Accept-edits mode" not in p_inst
+
+
+def test_auto_route_clean_handoff_deduplicates_plan_and_preserves_skill_query(tmp_path):
+    target = tmp_path / "mod.py"
+    target.write_text("val = 10\n", encoding="utf-8")
+    token = "UNIQUE_BLUEPRINT_TOKEN_789"
+    handoff_args = json.dumps(
+        {
+            "plan": f"{token}: edit {target}",
+            "target_files": [str(target)],
+            "steps": ["Update val to 20"],
+            "summary": "Update mod.py",
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("r1", "read_file"),
+                EventToolCallDone("r1", "read_file", json.dumps({"path": str(target)})),
+            ],
+            [
+                EventToolCallStart("h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "replace_file_content"),
+                EventToolCallDone(
+                    "e1",
+                    "replace_file_content",
+                    json.dumps(
+                        {
+                            "path": str(target),
+                            "start_line": 1,
+                            "end_line": 1,
+                            "target": "val = 10",
+                            "replacement": "val = 20",
+                        }
+                    ),
+                ),
+            ],
+            [EventText("完成。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+
+    asyncio.run(agent.chat("修改 mod.py"))
+    exec_call = executor_eng.calls[0]
+    exec_items = exec_call["input_items"]
+    assert not any(isinstance(m, dict) and m.get("type") == "function_call" for m in exec_items)
+    combined_payload = exec_call["instructions"] + "\n" + json.dumps(exec_items, ensure_ascii=False)
+    assert combined_payload.count(token) == 1
+
+
+def test_auto_route_executor_action_audit_catches_no_op_and_missing_target_file(tmp_path):
+    target = tmp_path / "audited.py"
+    target.write_text("a = 1\n", encoding="utf-8")
+    handoff_args = json.dumps(
+        {
+            "plan": f"Change a = 1 to a = 2 in {target}.",
+            "target_files": [str(target)],
+            "steps": ["Modify audited.py"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ]
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [EventText("已完成口頭說明。")],
+            [
+                EventToolCallStart("e1", "replace_file_content"),
+                EventToolCallDone(
+                    "e1",
+                    "replace_file_content",
+                    json.dumps(
+                        {
+                            "path": str(target),
+                            "start_line": 1,
+                            "end_line": 1,
+                            "target": "a = 1",
+                            "replacement": "a = 2",
+                        }
+                    ),
+                ),
+            ],
+            [EventText("已實際寫入修改。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+
+    _, reply, _ = asyncio.run(agent.chat("修改 audited.py"))
+    assert "已實際寫入修改" in reply
+    assert len(executor_eng.calls) == 3
+    nudge_msgs = " ".join(str(m.get("content", "")) for m in executor_eng.calls[1]["input_items"])
+    assert "[系統落地稽核]" in nudge_msgs
+    assert target.read_text(encoding="utf-8") == "a = 2\n"
+
+
+def test_auto_route_soft_edit_failures_trigger_replan_with_evidence_and_turn_scoped_ledger(tmp_path):
+    target = tmp_path / "soft.py"
+    target.write_text("hello = 1\n", encoding="utf-8")
+    handoff_1 = json.dumps({"plan": f"Edit {target}.", "target_files": [str(target)]})
+    handoff_2 = json.dumps({"plan": f"Edit {target} with exact target.", "target_files": [str(target)]})
+    bad_replace = json.dumps(
+        {
+            "path": str(target),
+            "start_line": 1,
+            "end_line": 1,
+            "target": "nonexistent_line",
+            "replacement": "hello = 2",
+        }
+    )
+    good_replace = json.dumps(
+        {
+            "path": str(target),
+            "start_line": 1,
+            "end_line": 1,
+            "target": "hello = 1",
+            "replacement": "hello = 2",
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_1),
+            ],
+            [
+                EventToolCallStart("p2", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p2", AUTO_ROUTE_HANDOFF_TOOL, handoff_2),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "replace_file_content"),
+                EventToolCallDone("e1", "replace_file_content", bad_replace),
+            ],
+            [
+                EventToolCallStart("e2", "replace_file_content"),
+                EventToolCallDone("e2", "replace_file_content", bad_replace),
+            ],
+            [
+                EventToolCallStart("e3", "replace_file_content"),
+                EventToolCallDone("e3", "replace_file_content", bad_replace),
+            ],
+            [
+                EventToolCallStart("e4", "replace_file_content"),
+                EventToolCallDone("e4", "replace_file_content", good_replace),
+            ],
+            [EventText("重規劃後已成功更新。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+    agent.activity.record_file_change(tmp_path / "prev_round_only.py", "modified", existed_before=True)
+
+    _, reply, _ = asyncio.run(agent.chat("更新 soft.py"))
+    assert "重規劃後已成功更新" in reply
+    assert len(planner_eng.calls) == 2
+    replan_text = "\n".join(str(m.get("content", "")) for m in planner_eng.calls[1]["input_items"])
+    assert "[Auto-Route Replan Report #1]" in replan_text
+    assert "[TARGET_NOT_FOUND]" in replan_text
+    assert "prev_round_only.py" not in replan_text
+
+
+def test_auto_route_stream_checkpoint_and_divergence_warn_no_report_tool_leak(tmp_path, monkeypatch):
+    from pocket_agent.core.guards import DivergenceGuard
+
+    monkeypatch.setattr("pocket_agent.system.paths.scratch_dir", lambda cwd=None: tmp_path / "scratch")
+
+    sample = tmp_path / "chk.txt"
+    sample.write_text("data\n", encoding="utf-8")
+    read_args = json.dumps({"path": str(sample), "start_line": 1, "end_line": 5})
+
+    class _FailingStreamEngine(_ScriptedEngine):
+        async def stream_chat(
+            self,
+            input_items: list,
+            instructions: str,
+            tools: list,
+            reasoning_param: object,
+            cancel_check=None,
+            build_tools_callback=None,
+        ):
+            self.calls.append(
+                {
+                    "model": self.model,
+                    "reasoning_param": reasoning_param,
+                    "tool_names": [tool.get("name") for tool in tools],
+                    "instructions": instructions,
+                    "input_items": list(input_items),
+                }
+            )
+            item = self._scripts.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            for ev in item:
+                yield ev
+
+    planner_eng = _FailingStreamEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("c1", "read_file"),
+                EventToolCallDone("c1", "read_file", read_args),
+            ],
+            RuntimeError("stream drop 1"),
+            RuntimeError("stream drop 2"),
+        ],
+    )
+    executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.max_stream_retries = 1
+    agent.stream_retry_base_sec = 0.0
+
+    _, reply, _ = asyncio.run(agent.chat("測試串流中斷保護"))
+    assert "研究進度已自動保護" in reply
+    assert (tmp_path / "scratch" / "research_checkpoint.md").is_file()
+
+    # 驗證 Planner 階段觸發 redundant_read 警告時不洩漏 report_to_planner
+    planner_dup_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [EventToolCallStart("d1", "read_file"), EventToolCallDone("d1", "read_file", read_args)],
+            [EventToolCallStart("d2", "read_file"), EventToolCallDone("d2", "read_file", read_args)],
+            [EventToolCallStart("d3", "read_file"), EventToolCallDone("d3", "read_file", read_args)],
+            [EventText("完成檢視。")],
+        ],
+    )
+    guard_agent = _make_auto_route_agent(planner_dup_eng, _ScriptedEngine("gemini-4-hydrogen", []))
+    guard_agent.workspace_dirs = [str(tmp_path)]
+    # 連續 3 次不同參數重疊讀取以觸發 redundant_read warn 而非 exact repeat
+    planner_dup_eng._scripts = [
+        [
+            EventToolCallStart("d1", "read_file"),
+            EventToolCallDone("d1", "read_file", json.dumps({"path": str(sample), "start_line": 1, "end_line": 4})),
+        ],
+        [
+            EventToolCallStart("d2", "read_file"),
+            EventToolCallDone("d2", "read_file", json.dumps({"path": str(sample), "start_line": 1, "end_line": 3})),
+        ],
+        [
+            EventToolCallStart("d3", "read_file"),
+            EventToolCallDone("d3", "read_file", json.dumps({"path": str(sample), "start_line": 1, "end_line": 2})),
+        ],
+        [
+            EventToolCallStart("d4", "read_file"),
+            EventToolCallDone("d4", "read_file", json.dumps({"path": str(sample), "start_line": 1, "end_line": 5})),
+        ],
+        [EventText("完成檢視。")],
+    ]
+    assert DivergenceGuard is not None
+    asyncio.run(guard_agent.chat("測試重讀警告"))
+    last_msgs = " ".join(str(m.get("content", "")) for m in planner_dup_eng.calls[-1]["input_items"])
+    assert "重複讀取未修改檔案" in last_msgs
+    assert AUTO_ROUTE_REPORT_TOOL not in last_msgs
+
+
+def test_auto_route_planner_round_limit_summary_and_readonly_error_rollback(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("auto_route.planner_max_rounds", 2)
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    sample = tmp_path / "s.txt"
+    sample.write_text("ok\n", encoding="utf-8")
+    read_args = json.dumps({"path": str(sample)})
+
+    planner_limit_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [EventToolCallStart("p1", "read_file"), EventToolCallDone("p1", "read_file", read_args)],
+            [EventText("已達上限並總結。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_limit_eng, _ScriptedEngine("gemini-4-hydrogen", []))
+    agent.workspace_dirs = [str(tmp_path)]
+    asyncio.run(agent.chat("檢查"))
+    assert agent.last_turn_route_summary == "P (limit)"
+
+    class _NonRetryableEngine(_ScriptedEngine):
+        def is_non_retryable_error(self, _exc: Exception) -> bool:
+            return True
+
+        def format_api_error(self, exc: Exception) -> str:
+            return f"API fatal: {exc}"
+
+        async def stream_chat(
+            self,
+            input_items: list,
+            instructions: str,
+            tools: list,
+            reasoning_param: object,
+            cancel_check=None,
+            build_tools_callback=None,
+        ):
+            item = self._scripts.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            for ev in item:
+                yield ev
+
+    err_planner = _NonRetryableEngine(
+        "gemini-4-neon",
+        [
+            [EventToolCallStart("p1", "read_file"), EventToolCallDone("p1", "read_file", read_args)],
+            RuntimeError("quota 429"),
+        ],
+    )
+    err_agent = _make_auto_route_agent(err_planner, _ScriptedEngine("gemini-4-hydrogen", []))
+    err_agent.workspace_dirs = [str(tmp_path)]
+
+    with pytest.raises(RuntimeError, match="API fatal"):
+        asyncio.run(err_agent.chat("會失敗的請求"))
+    assert err_agent.history == []
+
+
+def test_renderer_replan_dedups_banner_shows_summary_and_keeps_phase_spinner():
+    stream = StringIO()
+    state = CliState(PROVIDER_GEMINI, "gemini-4-neon", auto_route_enabled=True)
+    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=100))
+    renderer._state = state
+
+    renderer.event(
+        "phase_change",
+        {"phase": "planner", "model": "gemini-4-neon", "effort": "high", "replan_count": 0},
+    )
+    assert renderer._phase_spinner_message() == t("cli.status_planning")
+
+    renderer.event(
+        "phase_change",
+        {
+            "phase": "executor",
+            "model": "gemini-4-hydrogen",
+            "effort": "medium",
+            "summary": "Update routing",
+        },
+    )
+    assert renderer._phase_spinner_message() == t("cli.status_executing")
+
+    renderer.event(
+        "phase_change",
+        {
+            "phase": "replan",
+            "model": "gemini-4-neon",
+            "attempt": 1,
+            "max_replans": 3,
+            "reason": "Missing symbol",
+        },
+    )
+    assert renderer._phase_spinner_message() == t("cli.status_replanning")
+
+    # 緊接在 replan 之後的 planner 事件不可重複印出 Planner 橫幅
+    renderer.event(
+        "phase_change",
+        {"phase": "planner", "model": "gemini-4-neon", "effort": "high", "replan_count": 1},
+    )
+
+    output = stream.getvalue()
+    assert output.count("◆ [Planner · gemini-4-neon (High)]") == 1
+    assert "Update routing" in output
+    assert "Missing symbol" in output
+    assert "Re-plan 1/3" in output
+
+
+def test_model_menu_skips_reasoning_for_unsupported_provider_and_env_max_replans(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system.providers import PROVIDER_STRATEGIES
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    monkeypatch.setattr(config_mod, "config", isolated)
+    monkeypatch.setenv("POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS", "5")
+
+    agent = Agent(
+        client=SimpleNamespace(close=AsyncMock()),
+        mcp=_make_dummy_mcp(),
+        model="qwen3:8b",
+        provider="ollama",
+    )
+    state = CliState("ollama", "qwen3:8b")
+    renderer = Mock()
+
+    ollama_display = PROVIDER_STRATEGIES["ollama"].display_name
+    ar_option = t("system_cmd.model_auto_route_option")
+    reader = SimpleNamespace(choose=AsyncMock(side_effect=[ollama_display, ar_option, "qwen3:8b", "qwen3:4b"]))
+    handler = CommandHandler(agent, state, reader, renderer, [])
+
+    with (
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["qwen3:8b", "qwen3:4b"]),
+        patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())),
+    ):
+        asyncio.run(handler.dispatch("/model"))
+
+    assert reader.choose.call_count == 4
+    loaded = load_auto_route_profile("ollama")
+    assert loaded is not None
+    assert loaded.planner == RoleModelConfig("qwen3:8b", "auto")
+    assert loaded.executor == RoleModelConfig("qwen3:4b", "auto")
+    assert loaded.max_replans == 5

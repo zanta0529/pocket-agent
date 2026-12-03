@@ -118,6 +118,20 @@ class ToolHandler(ABC):
         """執行工具並回傳統一結果。"""
 
 
+def _normalize_str_tuple(raw: Any) -> tuple[str, ...]:
+    """將選填的字串序列正規化為去重且保留順序的 tuple[str, ...]。"""
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    items: list[str] = []
+    seen: set[str] = set()
+    for val in raw:
+        text = str(val or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            items.append(text)
+    return tuple(items)
+
+
 class HandoffToExecutorHandler(ToolHandler):
     """Auto-Route Planner 交棒給 Executor 執行之內部控制工具轉接器。"""
 
@@ -125,15 +139,18 @@ class HandoffToExecutorHandler(ToolHandler):
         return name == AUTO_ROUTE_HANDOFF_TOOL
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        from pocket_agent.core.routing import HandoffSignal
+
         plan = str(args.get("plan") or "").strip()
         if not plan:
             return ToolExecutionResult(output="[ERROR] plan 參數不可為空。")
-        agent._phase_signal = {
-            "type": "handoff",
-            "plan": plan,
-            "replan_criteria": str(args.get("replan_criteria") or "").strip(),
-            "summary": str(args.get("summary") or "").strip(),
-        }
+        agent._phase_signal = HandoffSignal(
+            plan=plan,
+            target_files=_normalize_str_tuple(args.get("target_files")),
+            steps=_normalize_str_tuple(args.get("steps")),
+            replan_criteria=str(args.get("replan_criteria") or "").strip(),
+            summary=str(args.get("summary") or "").strip(),
+        )
         return ToolExecutionResult(output="[AUTO_ROUTE] 已交棒給 Executor 執行。", stop_loop=True)
 
 
@@ -144,15 +161,16 @@ class ReportToPlannerHandler(ToolHandler):
         return name == AUTO_ROUTE_REPORT_TOOL
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        from pocket_agent.core.routing import ReplanSignal
+
         issue = str(args.get("issue") or "").strip()
         if not issue:
             return ToolExecutionResult(output="[ERROR] issue 參數不可為空。")
-        agent._phase_signal = {
-            "type": "replan",
-            "issue": issue,
-            "completed_steps": str(args.get("completed_steps") or "").strip(),
-            "evidence": str(args.get("evidence") or "").strip(),
-        }
+        agent._phase_signal = ReplanSignal(
+            issue=issue,
+            completed_steps=str(args.get("completed_steps") or "").strip(),
+            evidence=str(args.get("evidence") or "").strip(),
+        )
         return ToolExecutionResult(output="[AUTO_ROUTE] 已內部回報給 Planner 重新規劃。", stop_loop=True)
 
 

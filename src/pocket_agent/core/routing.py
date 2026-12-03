@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -14,16 +15,75 @@ from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
     AUTO_ROUTE_REPORT_TOOL,
+    AUTO_ROUTE_SOFT_FAIL_REPLAN_THRESHOLD,
     DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
     DEFAULT_AUTO_ROUTE_MAX_REPLANS,
     DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
     DEFAULT_REASONING_EFFORT,
     MCP_ACTIVATE_TOOL,
+    TOOL_OVERWRITE_REQUIRED_PREFIX,
+    TOOL_TARGET_NOT_FOUND_PREFIX,
     VALID_REASONING_EFFORTS,
 )
 
 if TYPE_CHECKING:
     from pocket_agent.core.agent import Agent
+
+
+@dataclass(frozen=True)
+class HandoffSignal:
+    """Planner 交棒給 Executor 的強型別控制訊號。"""
+
+    plan: str
+    target_files: tuple[str, ...] = ()
+    steps: tuple[str, ...] = ()
+    replan_criteria: str = ""
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class ReplanSignal:
+    """Executor 回報給 Planner 重新規劃的強型別控制訊號。"""
+
+    issue: str
+    completed_steps: str = ""
+    evidence: str = ""
+
+
+PhaseSignal = HandoffSignal | ReplanSignal
+
+
+@dataclass
+class LoopRunOptions:
+    """Agent._run_loop 的單階段執行參數物件（封裝階段策略與行為差異）。"""
+
+    phase_name: str | None = None
+    model_override: str | None = None
+    reasoning_effort_override: str | None = None
+    allowed_tools_override: list[str] | None = None
+    allowed_tools_refresh_fn: Callable[[Agent], list[str]] | None = None
+    extra_tools: list[dict[str, Any]] | None = None
+    phase_instructions: str | None = None
+    working_items: list | None = None
+    commit_to_history: bool = True
+    max_rounds_override: int | None = None
+    replan_on_failure: bool = False
+    sync_initial_compaction: bool = False
+    penultimate_reminder: str | None = None
+    redundant_read_hint: str | None = None
+    skill_query_override: str | None = None
+    expected_target_files: tuple[str, ...] = ()
+    require_action_audit: bool = False
+    soft_fail_replan_threshold: int = 0
+
+
+def build_planner_allowed_tools(agent: "Agent") -> list[str]:
+    """單一來源：建置 Planner 階段允許的唯讀安全工具與控制／排程工具清單。"""
+    return sorted(
+        agent._readonly_safe_tool_set()
+        | SCHEDULE_TOOL_NAMES
+        | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
+    )
 
 
 @dataclass(frozen=True)
@@ -118,10 +178,14 @@ def load_auto_route_profile(provider: str) -> AutoRouteConfig | None:
         return None
     raw_profile = config.get(f"auto_route.profiles.{norm_provider}")
     raw_max = config.get("auto_route.max_replans", DEFAULT_AUTO_ROUTE_MAX_REPLANS)
-    try:
-        max_replans = int(raw_max) if raw_max is not None else DEFAULT_AUTO_ROUTE_MAX_REPLANS
-    except TypeError, ValueError:
+    if isinstance(raw_max, bool) or raw_max is None:
         max_replans = DEFAULT_AUTO_ROUTE_MAX_REPLANS
+    else:
+        try:
+            parsed_max = int(raw_max)
+            max_replans = parsed_max if parsed_max >= 0 else DEFAULT_AUTO_ROUTE_MAX_REPLANS
+        except TypeError, ValueError:
+            max_replans = DEFAULT_AUTO_ROUTE_MAX_REPLANS
     return AutoRouteConfig.from_profile_dict(norm_provider, raw_profile, max_replans=max_replans)
 
 
@@ -168,9 +232,9 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
     "name": AUTO_ROUTE_HANDOFF_TOOL,
     "description": (
         "Hand off a concrete, actionable implementation plan to the Executor model. "
-        "Call this tool ONLY when file edits, commands, document generation, or other "
-        "actionable execution steps are required. For pure Q&A or read-only explanations, "
-        "answer the user directly without calling this tool."
+        "Call this tool ONLY after completing all required read-only inspection, in a standalone "
+        "round with NO other tool calls (never combine with read_file/search_files in the same round). "
+        "For pure Q&A or read-only explanations, answer the user directly without calling this tool."
     ),
     "parameters": {
         "type": "object",
@@ -182,6 +246,19 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
                     "target files, exact line ranges/symbols/fixtures, explicit out-of-scope files "
                     "not to re-read, exact logic changes, and manual verification commands to list."
                 ),
+            },
+            "target_files": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Explicit list of target file paths to create or modify in this turn "
+                    "(use [] only for non-file tasks)."
+                ),
+            },
+            "steps": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Ordered, concrete implementation steps scoped strictly to this turn.",
             },
             "replan_criteria": {
                 "type": "string",
@@ -228,35 +305,45 @@ REPORT_TO_PLANNER_SCHEMA: dict[str, Any] = {
 }
 
 
-def build_planner_instructions(replan_attempt: int = 0) -> str:
+def build_planner_instructions(
+    replan_attempt: int = 0,
+    *,
+    session_modified_files: Sequence[str] = (),
+) -> str:
     """建置 Planner 階段的系統指示（內部協議，不經 UI 多語系替換）。"""
-    base = (
-        "[Auto-Route Role: PLANNER (Read-Only)]\n"
-        "You are the Planner in a dual-model Planner -> Executor pipeline.\n"
+    lines = [
+        "[Auto-Route Role: PLANNER (Read-Only)]",
+        "You are the Planner in a dual-model Planner -> Executor pipeline.",
         "- You are strictly in READ-ONLY mode: explore the codebase/context using read-only tools, "
-        "clarify ambiguous requirements with `ask_question` if necessary, and design the implementation.\n"
+        "clarify ambiguous requirements with `ask_question` if necessary, and design the implementation.",
         "- If the user's request is a pure question, explanation, or read-only analysis that requires "
         "NO file modifications, shell commands, or side-effect actions, answer the user directly and finish "
-        "WITHOUT calling `handoff_to_executor`.\n"
-        "- When edits or execution are needed, call `handoff_to_executor` with a concrete, accurate plan "
-        "scoped strictly to THIS turn (target files, exact line ranges/symbols/fixtures, explicit out-of-scope "
-        "modules/phases NOT to re-read, and manual verification commands to list—never instruct running tests "
-        "via `run_command`). For small, clear tasks or when the user approves a plan already drafted in the "
-        "conversation, hand off promptly based on the agreed plan instead of re-reading the codebase or "
-        "re-loading skills unnecessarily."
-    )
+        "WITHOUT calling `handoff_to_executor`.",
+        "- Finish all required read-only inspection FIRST, then call `handoff_to_executor` ALONE in a "
+        "standalone round (NEVER call `handoff_to_executor` in the same round as `read_file` or "
+        "`search_files`).",
+        "- When edits or execution are needed, call `handoff_to_executor` with `target_files`, ordered "
+        "`steps`, and a concrete, accurate `plan` scoped strictly to THIS turn (target files, exact line "
+        "ranges/symbols/fixtures, explicit out-of-scope modules/phases NOT to re-read, and manual "
+        "verification commands to list). For small, clear tasks or when the user approves a plan already "
+        "drafted in the conversation, hand off promptly based on the agreed plan instead of re-reading "
+        "the codebase or re-loading skills unnecessarily.",
+    ]
+    if session_modified_files:
+        joined = ", ".join(session_modified_files)
+        lines.append(f"- Previously modified files in this session: {joined}")
     if replan_attempt > 0:
-        base += (
-            f"\n- [REPLAN ATTEMPT #{replan_attempt}] Executor reported a blocker or plan mismatch. "
+        lines.append(
+            f"- [REPLAN ATTEMPT #{replan_attempt}] Executor reported a blocker or plan mismatch. "
             "Review the `[Auto-Route Replan Report]` in the conversation, inspect files read-only if needed, "
             "and either call `handoff_to_executor` with a revised plan or explain clearly to the user why "
             "the task cannot proceed."
         )
-    return base
+    return "\n".join(lines)
 
 
 def build_executor_instructions(
-    plan: str,
+    plan: str = "",
     replan_criteria: str = "",
     *,
     can_replan: bool = True,
@@ -265,23 +352,30 @@ def build_executor_instructions(
     lines = [
         "[Auto-Route Role: EXECUTOR]",
         "You are the Executor in a dual-model Planner -> Executor pipeline.",
-        "- Carry out the Planner's blueprint accurately and completely, respecting all workspace safety "
-        "and confirmation boundaries (list manual verification commands instead of running tests via `run_command`).",
+        "- Carry out the latest `[Auto-Route Plan Handoff]` accurately and completely, respecting all "
+        "workspace safety and confirmation boundaries (list manual verification commands instead of "
+        "running tests via `run_command`).",
+        "- Execute every required change via tools (`replace_file_content`, `write_to_file`, etc.); "
+        "never claim completion with prose or code snippets alone without applying the edits.",
         "- Focus strictly on execution: do NOT re-scan or re-read unrelated modules that Planner already "
         "investigated or that belong to later phases. Read only the exact target region(s) needed immediately "
         "before editing, then promptly invoke `replace_file_content` or `write_to_file`.",
         "- Do NOT call `use_skill` unless the Active Plan explicitly names a skill you still need to load; "
         "Planner has already applied workflow/review skills when designing the plan.",
-        f"- Active Plan:\n{plan}",
+        "- Before finishing, verify every planned step and target file is addressed without unapproved "
+        "deviations, and concisely list the actually modified files and changes in your final reply.",
     ]
+    if plan:
+        lines.append(f"- Active Plan:\n{plan}")
     if replan_criteria:
         lines.append(f"- Re-plan Criteria:\n{replan_criteria}")
     if can_replan:
         lines.append(
-            "- If critical context is missing, the plan's assumptions conflict with the target file, "
-            "or a step fails repeatedly, DO NOT loop on broad read-only searches or guess blindly. "
-            "Call `report_to_planner` immediately with `issue`, `completed_steps`, and `evidence` so the "
-            "Planner can revise the plan internally."
+            "- If the user denies a confirmation with custom instructions changing direction, follow those "
+            "instructions; if that conflicts with the blueprint, or if critical context is missing, "
+            "assumptions conflict with the target file, or a step fails repeatedly, DO NOT loop on broad "
+            "read-only searches or guess blindly. Call `report_to_planner` ALONE in a standalone round with "
+            "`issue`, `completed_steps`, and `evidence` so the Planner can revise the plan internally."
         )
     else:
         lines.append(
@@ -289,6 +383,91 @@ def build_executor_instructions(
             "complete what is safe and clearly report any remaining blockers and progress to the user."
         )
     return "\n".join(lines)
+
+
+def build_executor_handoff_message(signal: HandoffSignal, *, planner_ledger: str = "") -> str:
+    """組裝交棒給 Executor 的單一潔淨 `[Auto-Route Plan Handoff]` 訊息。"""
+    parts = ["[Auto-Route Plan Handoff]"]
+    if signal.summary:
+        parts.append(f"Summary: {signal.summary}")
+    if signal.target_files:
+        parts.append("Target Files:\n" + "\n".join(f"- {path}" for path in signal.target_files))
+    if signal.steps:
+        parts.append("Execution Steps:\n" + "\n".join(f"{idx}. {step}" for idx, step in enumerate(signal.steps, 1)))
+    parts.append(f"Detailed Blueprint:\n{signal.plan}")
+    if signal.replan_criteria:
+        parts.append(f"[Re-plan Criteria]\n{signal.replan_criteria}")
+    if planner_ledger:
+        parts.append(f"Planner Read-Only Context So Far:\n{planner_ledger}")
+    return "\n\n".join(parts)
+
+
+_EVIDENCE_PREFIXES: tuple[str, ...] = (
+    "[ERROR]",
+    "Error:",
+    "[使用者拒絕",
+    TOOL_TARGET_NOT_FOUND_PREFIX,
+    TOOL_OVERWRITE_REQUIRED_PREFIX,
+)
+
+
+def extract_recent_failure_evidence(
+    turn_items: list[dict[str, Any]],
+    *,
+    max_items: int = 4,
+    max_chars: int = 1200,
+) -> str:
+    """從單輪工作區項目萃取最近實際失敗或軟失敗的工具呼叫證據，供 Re-plan 使用。"""
+    outputs_by_id: dict[str, str] = {}
+    calls: list[dict[str, Any]] = []
+    for item in turn_items:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "function_call":
+            calls.append(item)
+        elif item_type == "function_call_output" and item.get("call_id"):
+            outputs_by_id[str(item["call_id"])] = str(item.get("output") or "")
+
+    entries: list[str] = []
+    for fc in calls:
+        cid = str(fc.get("call_id") or "")
+        out = outputs_by_id.get(cid, "").strip()
+        if not out or not out.startswith(_EVIDENCE_PREFIXES):
+            continue
+        name = str(fc.get("name") or "unknown")
+        raw_args = " ".join(str(fc.get("arguments") or "").split())
+        if len(raw_args) > 120:
+            raw_args = raw_args[:117] + "..."
+        clean_out = " ".join(out.split())
+        if len(clean_out) > 280:
+            clean_out = clean_out[:277] + "..."
+        entries.append(f"- {name}({raw_args}) -> {clean_out}")
+
+    if not entries:
+        return ""
+
+    selected = entries[-max_items:]
+    text = "\n".join(selected)
+    if len(text) > max_chars:
+        text = text[-max_chars:]
+    return text
+
+
+def _extract_last_user_text(items: list[Any]) -> str:
+    """擷取對話項目中最後一則使用者純文字提問，避免包裝訊息干擾技能檢索。"""
+    for msg in reversed(items):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "input_text":
+                    return str(part.get("text") or "")
+        return ""
+    return ""
 
 
 class TurnExecutionStrategy(ABC):
@@ -313,19 +492,41 @@ class AutoRouteStrategy(TurnExecutionStrategy):
         self.config = route_config
 
     @staticmethod
-    def _format_summary(used_executor: bool, replan_count: int) -> str:
+    def _format_summary(
+        used_executor: bool,
+        replan_count: int,
+        *,
+        planner_limit: bool = False,
+    ) -> str:
         if not used_executor:
-            return "P"
+            return "P (limit)" if planner_limit else "P"
         if replan_count > 0:
             return f"P→E, {replan_count} replan"
         return "P→E"
 
     async def run_turn(self, agent: "Agent") -> tuple[str, str]:
+        from pocket_agent.core.compaction import build_operation_ledger
+
         cfg = self.config
-        working_items: list = list(agent.history)
+        base_history_len = len(agent.history)
+        original_user_query = _extract_last_user_text(agent.history)
+        planner_items: list = list(agent.history)
         replan_count = 0
         used_executor = False
         all_thinking: list[str] = []
+
+        changes = agent.activity.get_file_changes(sync_disk=False)
+        session_modified_files = list(
+            dict.fromkeys(
+                list(changes.get("added", [])) + list(changes.get("modified", [])) + list(changes.get("deleted", []))
+            )
+        )
+
+        planner_penultimate_hint = (
+            "[系統提醒] 本規劃階段僅剩最後 1 次工具呼叫機會。"
+            "若所有目標檔案與關鍵符號皆已查證明確，請立即呼叫 `handoff_to_executor` 交棒；"
+            "若關鍵檔案尚未查證完成，請直接向使用者說明已掌握資訊與待確認項目，切勿交出未完成或不確定的藍圖。"
+        )
 
         try:
             while True:
@@ -342,23 +543,25 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     },
                 )
 
-                planner_tools = sorted(
-                    agent._readonly_safe_tool_set()
-                    | SCHEDULE_TOOL_NAMES
-                    | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
-                )
-                planner_max_rounds = resolve_auto_route_max_rounds("planner")
-                p_thinking, p_reply = await agent._run_loop(
+                planner_opts = LoopRunOptions(
+                    phase_name="planner",
                     model_override=cfg.planner.model,
                     reasoning_effort_override=cfg.planner.reasoning_effort,
-                    allowed_tools_override=planner_tools,
+                    allowed_tools_override=build_planner_allowed_tools(agent),
+                    allowed_tools_refresh_fn=build_planner_allowed_tools,
                     extra_tools=[HANDOFF_TO_EXECUTOR_SCHEMA],
-                    phase_instructions=build_planner_instructions(replan_count),
-                    working_items=working_items,
+                    phase_instructions=build_planner_instructions(
+                        replan_count,
+                        session_modified_files=session_modified_files,
+                    ),
+                    working_items=planner_items,
                     commit_to_history=False,
-                    max_rounds_override=planner_max_rounds,
+                    max_rounds_override=resolve_auto_route_max_rounds("planner"),
                     sync_initial_compaction=(replan_count == 0),
+                    penultimate_reminder=planner_penultimate_hint,
+                    skill_query_override=original_user_query,
                 )
+                p_thinking, p_reply = await agent._run_loop(options=planner_opts)
                 if p_thinking:
                     all_thinking.append(p_thinking)
 
@@ -367,17 +570,19 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     return "\n".join(all_thinking), p_reply
 
                 signal = agent._phase_signal
-                if not isinstance(signal, dict) or signal.get("type") != "handoff":
-                    agent.last_turn_route_summary = (
-                        f"P→E→P, {replan_count} replan"
-                        if used_executor and replan_count > 0
-                        else self._format_summary(used_executor, replan_count)
-                    )
+                if not isinstance(signal, HandoffSignal):
+                    hit_limit = bool(getattr(agent, "_last_loop_hit_round_limit", False))
+                    if used_executor and replan_count > 0:
+                        suffix = " (limit)" if hit_limit else ""
+                        agent.last_turn_route_summary = f"P→E→P{suffix}, {replan_count} replan"
+                    else:
+                        agent.last_turn_route_summary = self._format_summary(
+                            used_executor,
+                            replan_count,
+                            planner_limit=hit_limit,
+                        )
                     return "\n".join(all_thinking), p_reply
 
-                plan = str(signal.get("plan") or "").strip()
-                replan_criteria = str(signal.get("replan_criteria") or "").strip()
-                summary = str(signal.get("summary") or "").strip()
                 used_executor = True
                 can_replan = replan_count < cfg.max_replans
 
@@ -389,33 +594,49 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                         "phase": "executor",
                         "model": cfg.executor.model,
                         "effort": cfg.executor.reasoning_effort,
-                        "summary": summary,
+                        "summary": signal.summary,
                         "replan_count": replan_count,
                         "max_replans": cfg.max_replans,
                     },
                 )
 
-                handoff_note = f"[Auto-Route Plan Handoff]\n{plan}"
-                if replan_criteria:
-                    handoff_note += f"\n\n[Re-plan Criteria]\n{replan_criteria}"
-                working_items.append({"role": "user", "content": handoff_note})
+                # 潔淨交棒：僅攜帶已定案藍圖與本輪 Planner 唯讀紀錄，避免計畫重複 3 次與探索雜訊
+                planner_ledger = build_operation_ledger(planner_items[base_history_len:], activity=None)
+                exec_working_items: list = list(agent.history)
+                exec_working_items.append(
+                    {
+                        "role": "user",
+                        "content": build_executor_handoff_message(signal, planner_ledger=planner_ledger),
+                    }
+                )
 
-                exec_extra_tools = [REPORT_TO_PLANNER_SCHEMA] if can_replan else []
-                executor_max_rounds = resolve_auto_route_max_rounds("executor")
-                e_thinking, e_reply = await agent._run_loop(
+                exec_penultimate_hint = (
+                    "[系統提醒] 本執行階段僅剩最後 1 次工具呼叫機會。"
+                    + (
+                        "請立即執行最關鍵的檔案修改（或呼叫 `report_to_planner` 回報缺口），"
+                        if can_replan
+                        else "請立即執行最關鍵的檔案修改，完成安全範圍內的步驟並準備彙整阻塞點，"
+                    )
+                    + "切勿再進行額外的唯讀探索。"
+                )
+                exec_opts = LoopRunOptions(
+                    phase_name="executor",
                     model_override=cfg.executor.model,
                     reasoning_effort_override=cfg.executor.reasoning_effort,
-                    extra_tools=exec_extra_tools,
-                    phase_instructions=build_executor_instructions(
-                        plan,
-                        replan_criteria,
-                        can_replan=can_replan,
-                    ),
-                    working_items=working_items,
+                    extra_tools=[REPORT_TO_PLANNER_SCHEMA] if can_replan else [],
+                    phase_instructions=build_executor_instructions(can_replan=can_replan),
+                    working_items=exec_working_items,
                     commit_to_history=False,
-                    max_rounds_override=executor_max_rounds,
+                    max_rounds_override=resolve_auto_route_max_rounds("executor"),
                     replan_on_failure=can_replan,
+                    penultimate_reminder=exec_penultimate_hint,
+                    redundant_read_hint="若缺少關鍵資訊請呼叫 report_to_planner。" if can_replan else None,
+                    skill_query_override=original_user_query,
+                    expected_target_files=signal.target_files,
+                    require_action_audit=True,
+                    soft_fail_replan_threshold=AUTO_ROUTE_SOFT_FAIL_REPLAN_THRESHOLD if can_replan else 0,
                 )
+                e_thinking, e_reply = await agent._run_loop(options=exec_opts)
                 if e_thinking:
                     all_thinking.append(e_thinking)
 
@@ -424,15 +645,8 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     return "\n".join(all_thinking), e_reply
 
                 exec_signal = agent._phase_signal
-                if (
-                    isinstance(exec_signal, dict)
-                    and exec_signal.get("type") == "replan"
-                    and replan_count < cfg.max_replans
-                ):
+                if isinstance(exec_signal, ReplanSignal) and replan_count < cfg.max_replans:
                     replan_count += 1
-                    issue = str(exec_signal.get("issue") or "").strip()
-                    completed = str(exec_signal.get("completed_steps") or "").strip()
-                    evidence = str(exec_signal.get("evidence") or "").strip()
                     agent._active_phase = "replan"
                     agent._emit(
                         "phase_change",
@@ -442,21 +656,27 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                             "effort": cfg.planner.reasoning_effort,
                             "attempt": replan_count,
                             "max_replans": cfg.max_replans,
-                            "reason": issue,
+                            "reason": exec_signal.issue,
                         },
                     )
-                    from pocket_agent.core.compaction import build_operation_ledger
+                    turn_exec_items = exec_working_items[base_history_len:]
+                    ledger = build_operation_ledger(turn_exec_items, activity=None)
+                    auto_evidence = extract_recent_failure_evidence(turn_exec_items)
+                    combined_evidence = exec_signal.evidence
+                    if auto_evidence and auto_evidence not in combined_evidence:
+                        combined_evidence = (
+                            f"{combined_evidence}\n{auto_evidence}".strip() if combined_evidence else auto_evidence
+                        )
 
-                    ledger = build_operation_ledger(working_items, activity=agent.activity)
-                    working_items = list(agent.history)
-                    report_parts = [f"[Auto-Route Replan Report #{replan_count}]", f"Issue: {issue}"]
-                    if completed:
-                        report_parts.append(f"Completed Steps: {completed}")
-                    if evidence:
-                        report_parts.append(f"Evidence: {evidence}")
+                    planner_items = list(agent.history)
+                    report_parts = [f"[Auto-Route Replan Report #{replan_count}]", f"Issue: {exec_signal.issue}"]
+                    if exec_signal.completed_steps:
+                        report_parts.append(f"Completed Steps: {exec_signal.completed_steps}")
+                    if combined_evidence:
+                        report_parts.append(f"Evidence:\n{combined_evidence}")
                     if ledger:
                         report_parts.append(f"Workspace Operations So Far:\n{ledger}")
-                    working_items.append({"role": "user", "content": "\n".join(report_parts)})
+                    planner_items.append({"role": "user", "content": "\n".join(report_parts)})
                     continue
 
                 agent.last_turn_route_summary = self._format_summary(used_executor, replan_count)

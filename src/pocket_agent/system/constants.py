@@ -331,6 +331,7 @@ DIVERGENCE_WARN_REPEAT_COUNT = 2  # 連續相同工具與參數呼叫達此次�
 DIVERGENCE_STOP_REPEAT_COUNT = 3  # 連續相同工具與參數呼叫達此次數時主動中止迴圈
 DIVERGENCE_REDUNDANT_READ_WARN_COUNT = 3  # 未修改同一檔案重疊區段重複讀取達此次數時注入警告
 DIVERGENCE_REDUNDANT_READ_STOP_COUNT = 5  # 未修改同一檔案重疊區段重複讀取達此次數時強制中止或重規劃
+AUTO_ROUTE_SOFT_FAIL_REPLAN_THRESHOLD = 3  # Executor 連續遭遇可復原編輯軟失敗達此次數時觸發重規劃
 COMPACTION_LEDGER_MAX_CHARS = 2400  # 壓縮時結構化操作紀錄之最大字元上限
 
 SENSITIVE_ENV_EXACT_KEYS: tuple[str, ...] = (

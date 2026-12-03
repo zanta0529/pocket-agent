@@ -22,20 +22,22 @@ Its key advantage is **OAuth PKCE authentication directly integrated with the Ch
 
 ### 📑 Table of Contents
 
-- [🆕 What's New](#-whats-new)
 - [🚀 Installation & First Run](#-installation--first-run)
   - [One-Line Install](#one-line-install)
   - [First-Time Setup](#first-time-setup)
 - [💻 Quick Start & Usage](#-quick-start--usage)
   - [Terminal Shortcuts](#terminal-shortcuts)
   - [Core Slash Commands](#core-slash-commands)
+- [⚡ Auto-Route Dual-Model Routing](#-auto-route-dual-model-routing)
+  - [How It Works](#how-it-works)
+  - [Setup and Live Controls](#setup-and-live-controls)
+  - [Configuration and Tuning](#configuration-and-tuning)
 - [✨ Architecture & Features](#-architecture--features)
   - [1. LLM Engine Adapter Architecture](#1-llm-engine-adapter-architecture)
-  - [2. Auto-Route: Dual-Model Planner / Executor Routing](#2-auto-route-dual-model-planner--executor-routing)
-  - [3. Native Document Generation](#3-native-document-generation)
-  - [4. Extensibility & Multi-Agent](#4-extensibility--multi-agent)
-  - [5. Enterprise Governance & Zero Project Pollution](#5-enterprise-governance--zero-project-pollution)
-  - [6. Deep Dive Documentation](#6-deep-dive-documentation)
+  - [2. Native Document Generation](#2-native-document-generation)
+  - [3. Extensibility & Multi-Agent](#3-extensibility--multi-agent)
+  - [4. Enterprise Governance & Zero Project Pollution](#4-enterprise-governance--zero-project-pollution)
+  - [5. Deep Dive Documentation](#5-deep-dive-documentation)
 - [⚙️ Configuration & Customization](#️-configuration--customization)
   - [Global Configuration (`config.json`)](#global-configuration-configjson)
   - [Layered Instructions & Workspace Rules (`AGENTS.md`)](#layered-instructions--workspace-rules-agentsmd)
@@ -44,22 +46,6 @@ Its key advantage is **OAuth PKCE authentication directly integrated with the Ch
 - [📦 Build & Deployment](#-build--deployment)
 - [⚠️ Disclaimer](#️-disclaimer)
 - [📜 License](#-license)
-
----
-
-## 🆕 What's New
-
-### Key Highlights
-
-- **New Feature — Session-Scoped Background Scheduling (`/schedule`)**:
-  - **One-Shot Timers & 5-Field Cron**: Run `/schedule in 5m ...` for one-off reminders or `/schedule every "*/10 * * * *" ...` for recurring schedules using zero-token structured syntax, or describe your intent in natural language (`/schedule check CI every 10 minutes`) and let the agent configure it via `schedule_task` / `manage_schedule`.
-  - **Dual Execution Modes**: Choose between **0-token pure reminders** (`notify`) and **read-only background subagents** (`--bg <subagent>`, e.g., `verifier`, `researcher`, `finder`), reusing `/jobs show` and `/jobs collect` without polluting main conversation context.
-- **Safety Guardrails & Interactive UX**:
-  - **Read-Only & Non-Overlap Protection**: Scheduled subagents strictly inherit read-only tool allowlists (`on_confirm=None`), automatically skip overlapping runs when a previous job is still active, and enforce minimum intervals, active schedule caps, and default Cron iteration limits.
-  - **Live Status & Session Handoff**: Displays active schedule count and next trigger time in the bottom toolbar, delivers non-invasive terminal notifications, and prompts interactively to **keep or stop** active schedules when switching to a fresh session with `/new`.
-- **Scope & Compatibility**:
-  - **Session-Scoped Lifecycle**: Schedules run inside the active CLI process and stop cleanly on `/exit` (no offline OS daemon required).
-  - **Zero New Dependencies**: Built purely on the Python 3.14 standard library, preserving full backward compatibility with existing `config.json`, `mcp_config.yaml`, and signed `sessions/*.json`.
 
 ---
 
@@ -223,6 +209,68 @@ Type any of the following `/` commands at the prompt:
 
 ---
 
+## ⚡ Auto-Route Dual-Model Routing
+
+**Auto-Route** separates read-only planning (`Planner`) and full-tool execution (`Executor`) into two configurable model/reasoning roles under the **same provider** (including pairing the same model with different `reasoning_effort` levels), balancing deep architectural reasoning with fast, cost-efficient execution.
+
+### How It Works
+
+```mermaid
+flowchart LR
+    User(["User Prompt"]) --> Planner["Planner (Read-Only)"]
+    Planner -- "Pure Q&A / Analysis" --> DirectReply(["Direct Reply (P)"])
+    Planner -- "Standalone handoff_to_executor<br/>(Clean Handoff)" --> Executor["Executor (Full Tools)"]
+    Executor -- "Action Audit Passed" --> FinalReply(["Final Reply (P→E)"])
+    Executor -- "Blocker / Soft-Fail Limit<br/>(report_to_planner)" --> Replan["Internal Re-plan<br/>(Evidence + Turn Ledger)"]
+    Replan --> Planner
+```
+
+- **Same-Provider & Read-Only Boundary**: Locks both `Planner` and `Executor` to the same provider, sharing authentication and HTTP connection pools. `Planner` is strictly limited to read-only inspection tools plus `ask_question` and scheduling tools—never file writes or shell commands.
+- **Atomic Handoff Guard**: Enforces that `handoff_to_executor` (and `report_to_planner`) must be called in a standalone round; concurrent calls with `read_file` or `search_files` in the same round are blocked so `Planner` never hands off before reading tool outputs.
+- **Clean Handoff & Clean History**: Passes only the structured blueprint (`target_files`, `steps`, `plan`, `replan_criteria`) and a concise read-only summary to `Executor`, eliminating duplicate plan prompts and raw exploration noise. All internal handoff and replan messages stay ephemeral in memory and are never persisted to `sessions/*.json`.
+- **Execution Audit & Evidence-Backed Re-plan**: Before `Executor` finishes, an action audit verifies that planned `target_files` were actually touched via tools (preventing prose-only answers or skipped edits). When execution hits blockers, consecutive errors, or repeated recoverable edit mismatches (e.g., `TARGET_NOT_FOUND`), `Executor` hands back internally with real failure evidence and a turn-scoped operation ledger (bounded by `max_replans`).
+
+### Setup and Live Controls
+
+- **Wizard & `/model`**: Configure per-provider Auto-Route profiles during `pocket setup` or anytime via `/model` (or `/model <provider> auto-route`). Providers without `reasoning_effort` support (e.g., Ollama) automatically skip the reasoning prompt.
+- **Per-Role Reasoning**: Run `/reasoning planner <effort>` or `/reasoning executor <effort>` (or `/reasoning` interactively) to tune `auto` / `high` / `medium` / `low` / `none` independently.
+- **Live Observability**: The bottom toolbar displays the active pair (`⚡ provider · planner (H) → executor (M)`), phase banners surface the handoff `summary` and replan `reason`, and the reply footer appends the route trace (`P`, `P (limit)`, `P→E`, or `P→E, N replan`).
+
+| Enable Auto-Route per Provider (`pocket setup` / `/model`) | Configure Planner / Executor & Reasoning Effort |
+| :---: | :---: |
+| ![Auto-Route selection in setup wizard](docs/assets/01-setup-auto_route-1.png) | ![Planner/Executor model and reasoning effort configuration](docs/assets/01-setup-auto_route-2.png) |
+
+### Configuration and Tuning
+
+| Config Key (`config.json`) | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `auto_route.enabled` | — | `false` | Enable or disable Auto-Route mode for the active provider. |
+| `auto_route.profiles.<provider>` | — | `{}` | Saved `planner` and `executor` `{model, reasoning_effort}` pair per provider. |
+| `auto_route.max_replans` | `POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS` | `3` | Maximum internal `Executor -> Planner` replan cycles per turn. |
+| `auto_route.planner_max_rounds` | `POCKET_AGENT_PLANNER_MAX_ROUNDS` | `25` | Maximum tool-call rounds for a single `Planner` phase (`>= 2`). |
+| `auto_route.executor_max_rounds` | `POCKET_AGENT_EXECUTOR_MAX_ROUNDS` | `50` | Maximum tool-call rounds for a single `Executor` phase (`>= 2`). |
+
+```json
+{
+  "auto_route": {
+    "enabled": true,
+    "max_replans": 3,
+    "planner_max_rounds": 25,
+    "executor_max_rounds": 50,
+    "profiles": {
+      "openai": {
+        "planner": { "model": "gpt-6-astra", "reasoning_effort": "high" },
+        "executor": { "model": "gpt-6-astra-mini", "reasoning_effort": "medium" }
+      }
+    }
+  }
+}
+```
+
+> 📖 For architectural details on internal phase signals and subagent routing, see [Routing, Layered Config & Subagents](docs/architecture/routing-and-subagents.md).
+
+---
+
 ## ✨ Architecture & Features
 
 ```mermaid
@@ -294,22 +342,12 @@ flowchart TB
 - **Ollama Chat Completions**: Adapter pattern with a built-in `<think>` tag state-machine parser so local reasoning models (e.g., DeepSeek-R1) stream thoughts cleanly with accurate token accounting.
 - **Dynamic Provider & Model Switching**: Switch and persist providers, models, or Auto-Route profiles mid-session in seconds using `/model`.
 
-### 2. Auto-Route: Dual-Model Planner / Executor Routing
-
-- **Read-Only Planner & Full-Tool Executor**: Pairs a strong reasoning model (`Planner`, restricted to read-only inspection tools) with a fast, cost-effective execution model (`Executor`) under the same provider, each with independent `reasoning_effort` (`auto` / `high` / `medium` / `low` / `none`).
-- **Automatic Handoff & Re-planning**: Simple questions are answered directly by the `Planner`; multi-step or write tasks automatically hand off a structured plan to the `Executor` (`handoff_to_executor`). If execution hits blockers or mismatched assumptions, the `Executor` reports back (`report_to_planner`, bounded by `max_replans`) so the `Planner` can revise the plan.
-- **Setup Wizard & Live Controls**: Configure per-provider Auto-Route profiles in `pocket setup` or mid-session via `/model`, tune per-role reasoning on the fly with `/reasoning [planner|executor]`, and monitor the active pair (`⚡ provider · planner (H) → executor (M)`) in the bottom status bar.
-
-| Enable Auto-Route per Provider (`pocket setup` / `/model`) | Configure Planner / Executor & Reasoning Effort |
-| :---: | :---: |
-| ![Auto-Route selection in setup wizard](docs/assets/01-setup-auto_route-1.png) | ![Planner/Executor model and reasoning effort configuration](docs/assets/01-setup-auto_route-2.png) |
-
-### 3. Native Document Generation
+### 2. Native Document Generation
 
 - **Automated Document Formatting**: Built-in `create_docx`, `create_pdf`, and `create_pptx` tools with zero external web dependencies.
 - **Seamless Export**: Generate structured Word reports, PDF documentation, or PowerPoint decks directly from natural language instructions.
 
-### 4. Extensibility & Multi-Agent
+### 3. Extensibility & Multi-Agent
 
 [![MCP Support](https://img.shields.io/badge/MCP-supported-blue)](docs/architecture/mcp-architecture.md)
 
@@ -328,7 +366,7 @@ flowchart TB
   - [Plan-Build-Verify — Safe AI Coding with Approval & TDD](https://agensi.io/skills/plan-build-verify)
   - [Reveal.js Presentation — From Notes to HTML Slides](https://agensi.io/skills/reveal-js-presentation-from-notes-to-html-slides)
 
-### 5. Enterprise Governance & Zero Project Pollution
+### 4. Enterprise Governance & Zero Project Pollution
 
 - **CLI Execution Confirmation**: Prompts `[y: once | a: session | A: allowlist | c: custom | N: deny]` before executing shell commands or file writes.
 - **MCP Default-Deny Policy**: External MCP tools require explicit user confirmation unless listed in `safe_read_tools`.
@@ -337,7 +375,7 @@ flowchart TB
 - **Context Budget Pipeline**: Dynamically manages context window usage with tool-output spillover to disk, history compaction (`HistoryCompactor`), and old tool-output pruning.
 - **Zero Project Pollution**: All runtime spillover files, screenshots, and notes are isolated under `~/.pocket-agent/scratch/<session_id>/` (with logs centralized in `~/.pocket-agent/logs/`), keeping your repository's `git status` clean.
 
-### 6. Deep Dive Documentation
+### 5. Deep Dive Documentation
 
 Technical architecture and specification documents are available under `docs/`:
 
