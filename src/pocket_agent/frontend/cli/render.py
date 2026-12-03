@@ -517,6 +517,7 @@ class CliRenderer:
         self._auto_multi_status: bool = False
         self._active_phase_label: str | None = None
         self._active_phase_model: str | None = None
+        self._suppress_next_planner_banner: bool = False
 
     def _stop_status(self) -> None:
         """停止思考中 spinner（若仍在執行），確保不與串流輸出衝突。"""
@@ -726,6 +727,7 @@ class CliRenderer:
         self._thinking_buffer = ""
         self._active_phase_label = None
         self._active_phase_model = None
+        self._suppress_next_planner_banner = False
         from pocket_agent.system.i18n import t
 
         footer = t("cli.reply_footer", seconds=seconds, tokens=tokens)
@@ -1082,10 +1084,20 @@ class CliRenderer:
         if self.console.is_terminal and not is_multi and not is_cancelled:
             from rich.status import Status
 
-            from pocket_agent.system.i18n import t
-
-            self._active_status = Status(t("cli.status_thinking"), spinner="dots", console=self.console)
+            self._active_status = Status(self._phase_spinner_message(), spinner="dots", console=self.console)
             self._active_status.start()
+
+    def _phase_spinner_message(self) -> str:
+        from pocket_agent.system.i18n import t
+
+        phase = str(getattr(self._state, "active_phase", "") or "").strip().lower()
+        if phase == "planner":
+            return t("cli.status_planning")
+        if phase == "executor":
+            return t("cli.status_executing")
+        if phase == "replan":
+            return t("cli.status_replanning")
+        return t("cli.status_thinking")
 
     def _on_phase_change(self, data: object) -> None:
         from pocket_agent.system.i18n import t
@@ -1102,22 +1114,34 @@ class CliRenderer:
         phase = str(info.get("phase") or "").strip().lower()
         model = str(info.get("model") or "")
         effort = str(info.get("effort") or "auto").capitalize()
+        term_w = getattr(self.console, "width", 80) or 80
         if self._state is not None:
             self._state.active_phase = phase or None
 
         if phase == "planner":
             self._active_phase_label = "Planner"
             self._active_phase_model = model
-            self.console.print()
-            self.message(t("cli.phase_planner_banner", model=model, effort=effort), "bold magenta")
-            spinner_msg = t("cli.status_planning")
+            replan_count = int(info.get("replan_count") or 0)
+            if self._suppress_next_planner_banner and replan_count > 0:
+                self._suppress_next_planner_banner = False
+                spinner_msg = t("cli.status_replanning")
+            else:
+                self._suppress_next_planner_banner = False
+                self.console.print()
+                self.message(t("cli.phase_planner_banner", model=model, effort=effort), "bold magenta")
+                spinner_msg = t("cli.status_planning")
         elif phase == "executor":
+            self._suppress_next_planner_banner = False
             self._active_phase_label = "Executor"
             self._active_phase_model = model
             self.console.print()
             self.message(t("cli.phase_executor_banner", model=model, effort=effort), "bold cyan")
+            summary = str(info.get("summary") or "").strip()
+            if summary:
+                self.message(f"  └─ {middle_truncate(summary, max(40, term_w - 6))}", "dim")
             spinner_msg = t("cli.status_executing")
         elif phase == "replan":
+            self._suppress_next_planner_banner = True
             self._active_phase_label = "Planner"
             self._active_phase_model = model
             attempt = int(info.get("attempt") or 1)
@@ -1127,6 +1151,9 @@ class CliRenderer:
                 t("cli.phase_replan_banner", attempt=attempt, max_replans=max_replans, model=model),
                 "bold yellow",
             )
+            reason = str(info.get("reason") or "").strip()
+            if reason:
+                self.message(f"  └─ {middle_truncate(reason, max(40, term_w - 6))}", "dim")
             spinner_msg = t("cli.status_replanning")
         else:
             return

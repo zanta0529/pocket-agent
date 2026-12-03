@@ -442,9 +442,13 @@ async def send_turn(
         ctx_usage = getattr(agent, "context_usage", None)
         if ctx_usage is not None and isinstance(getattr(ctx_usage, "used_tokens", None), int):
             state.context_used_tokens = max(0, ctx_usage.used_tokens)
-        budget_obj = getattr(agent, "_budget", None)
-        if budget_obj is not None and getattr(budget_obj, "window", 0) > 0:
-            state.context_window = budget_obj.window
+        ctx_window = getattr(ctx_usage, "window", 0) if ctx_usage is not None else 0
+        if isinstance(ctx_window, int) and not isinstance(ctx_window, bool) and ctx_window > 0:
+            state.context_window = ctx_window
+        else:
+            budget_obj = getattr(agent, "_budget", None)
+            if budget_obj is not None and getattr(budget_obj, "window", 0) > 0:
+                state.context_window = budget_obj.window
 
         _sync_bg_state(agent, state)
         state.last_turn_route_summary = getattr(agent, "last_turn_route_summary", "")

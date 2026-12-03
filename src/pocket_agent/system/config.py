@@ -186,6 +186,7 @@ class EnvConfigProvider(ConfigProvider):
         "providers.openai.add_organizations": "OPENAI_ADD_ORGANIZATIONS",
         "providers.openai.simplified_flow": "OPENAI_CODEX_SIMPLIFIED_FLOW",
         "providers.openai.image_wrapper_model": "OPENAI_IMAGE_WRAPPER_MODEL",
+        "auto_route.max_replans": "POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS",
         "auto_route.planner_max_rounds": "POCKET_AGENT_PLANNER_MAX_ROUNDS",
         "auto_route.executor_max_rounds": "POCKET_AGENT_EXECUTOR_MAX_ROUNDS",
         "system.use_sandbox": "USE_SANDBOX",
