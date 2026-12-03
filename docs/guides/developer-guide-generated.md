@@ -7,10 +7,6 @@ language: 'zh-TW'
 
 # PocketAgent 開發者指南
 
-> **語系說明**：本文件語系遵循使用者提問語系（預設繁體中文）。若使用者以英文提問，請切換為英文輸出。
-
----
-
 ## 1. 專案快速上手
 
 ### 1.1 環境需求
@@ -76,9 +72,9 @@ pocket-agent/
 ├── dist/                       # 打包產出目錄 (gitignore)
 │   └── PocketAgent-portable.zip
 ├── docs/                       # 專案文件
-│   ├── architecture/           # 架構文件 (6 份)
-│   ├── guides/                 # 使用指南 (2 份)
-│   └── research/               # 研究報告 (3 份)
+│   ├── architecture/           # 架構文件
+│   ├── guides/                 # 使用指南
+│   └── research/               # 研究報告
 ├── mcp_servers/                # 內建 MCP 伺服器 (Stdio)
 │   ├── _shared/                # 跨伺服器共用基礎設施 (bootstrap/redaction/audit/tty/credentials/db_base)
 │   ├── sqlite/                 # SQLite 領域子套件 (sql_guard/adapter/server/tools/)

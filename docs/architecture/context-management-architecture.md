@@ -108,16 +108,4 @@ flowchart TD
 
 ## 4. 相關配置選項 (`config.json`)
 
-使用者可在 `~/.pocket-agent/config.json` 的 `system` 區塊微調預算參數（完整欄位見 `docs/guides/configuration-specification.md`）：
-
-```json
-{
-  "system": {
-    "context_window": null,
-    "context_reserve_output": 4096,
-    "context_safety_margin": 1024,
-    "context_compact_target_ratio": 0.6,
-    "max_tool_rounds": 20
-  }
-}
-```
+使用者可在 `~/.pocket-agent/config.json` 的 `system` 區塊微調上下文預算與工具輪次上限；完整欄位與預設值請參閱 [設定檔規格說明書](../guides/configuration-specification.md)。
