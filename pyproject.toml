@@ -34,13 +34,13 @@ keywords = [
     "chatgpt",
     "gemini",
 ]
-urls = {
-    "Homepage" = "https://github.com/zanta0529/pocket-agent",
-    "Repository" = "https://github.com/zanta0529/pocket-agent",
-    "Issues" = "https://github.com/zanta0529/pocket-agent/issues",
-    "Documentation" = "https://github.com/zanta0529/pocket-agent/tree/main/docs",
-    "Changelog" = "https://github.com/zanta0529/pocket-agent/releases",
-}
+
+[project.urls]
+Homepage = "https://github.com/zanta0529/pocket-agent"
+Repository = "https://github.com/zanta0529/pocket-agent"
+Issues = "https://github.com/zanta0529/pocket-agent/issues"
+Documentation = "https://github.com/zanta0529/pocket-agent/tree/main/docs"
+Changelog = "https://github.com/zanta0529/pocket-agent/releases"
 
 [project.scripts]
 pocket = "pocket_agent.main:main"
