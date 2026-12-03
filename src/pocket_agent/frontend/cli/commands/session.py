@@ -34,6 +34,7 @@ def _load_session_into_context(ctx: CommandContext, session_id: str) -> None:
 
     sync_session_context(ctx.state, ctx.agent, data["id"])
     ctx.state.session_tokens = 0
+    ctx.state.context_used_tokens = 0
     ctx.state.last_failed_input = ""
     ctx.renderer.message(
         t(
@@ -65,6 +66,7 @@ def _delete_session_by_id(ctx: CommandContext, session_id: str) -> None:
                 ctx.agent.activity.clear()
         sync_session_context(ctx.state, ctx.agent, new_session_id())
         ctx.state.session_tokens = 0
+        ctx.state.context_used_tokens = 0
         ctx.state.last_failed_input = ""
     ctx.renderer.message(t("session_cmd.deleted", title=title))
 
@@ -354,6 +356,7 @@ class CompactCommand(CliCommand):
             return CommandResult()
 
         saved_tokens = max(0, orig_tokens - comp_tokens)
+        ctx.state.context_used_tokens = 0
         ctx.renderer.message(
             t(
                 "session_cmd.compact_done",
@@ -409,6 +412,7 @@ class NewCommand(CliCommand):
         ctx.state.pending_files.clear()
         ctx.state.last_failed_input = ""
         ctx.state.session_tokens = 0
+        ctx.state.context_used_tokens = 0
         ctx.state.session_approved_commands.clear()
         ctx.state.accept_edits = False
 

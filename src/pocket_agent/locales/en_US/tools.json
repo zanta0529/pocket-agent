@@ -49,10 +49,17 @@
     "missing_docx_dep": "python-docx is not installed. Run: pip install python-docx",
     "missing_pptx_dep": "python-pptx is not installed. Run: pip install python-pptx",
     "page_header": "--- Page {page} ---",
+    "page_range_header": "[PDF pages {start}-{end} of {total}]",
+    "slide_range_header": "[Slides {start}-{end} of {total}]",
+    "invalid_int_arg": "{name} must be an integer",
+    "arg_below_min": "{name} must be at least {min_value}",
+    "invalid_page_range": "Invalid page/slide range: {start}-{end} (document has {total} total).",
+    "invalid_char_offset": "char_offset ({offset}) exceeds document length ({total} chars).",
     "table_header": "\n--- Table {index} ---",
     "slide_header": "\n--- Slide {index} ---",
     "notes_header": "[Speaker Notes]",
-    "truncated_notice": "\n\n... (Document content too long, truncated to the first {max_chars} characters.)"
+    "truncated_notice": "\n\n... (Document content truncated at {max_chars} chars out of {total_chars} total; pass char_offset={next_offset} to continue reading.)",
+    "truncated_notice_paged": "\n\n... (Document truncated at {max_chars} chars; requested pages {start_page}-{end_page} of {total_pages}, segment length {total_chars} chars. Pass a smaller start_page/end_page range or char_offset={next_offset} to continue.)"
   },
   "rag_tool": {
     "missing_query": "Missing required parameter 'query'",

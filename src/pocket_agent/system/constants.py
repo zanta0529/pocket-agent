@@ -213,6 +213,10 @@ MAX_RAG_TOP_K = 10  # 本機 FTS5 檢索最大片段數
 DEFAULT_RAG_MAX_FILE_LINES = 2000  # 舊版 RAG 索引單檔行數常數（保留向下相容）
 RAG_SNIPPET_MAX_CHARS = 240  # RAG 單筆命中片段顯示最大字元上限
 RAG_SNIPPET_MAX_LINES = 3  # RAG 單筆命中片段最多擷取行數
+ESTIMATED_IMAGE_TOKENS = 1_200  # 單張多模態圖片之保守 Token 估算值（取代 Base64 字元數除以 3）
+ATTACHMENT_INLINE_MAX_CHARS = 12_000  # 附件直接內嵌全文的字元上限，超過時改走按需讀取參考模式
+ATTACHMENT_INLINE_MAX_PDF_PAGES = 5  # 附件直接內嵌 PDF 的頁數上限，超過時改走按需分頁讀取
+ATTACHMENT_REFERENCE_PREVIEW_CHARS = 1_500  # 按需參考附件附帶的開頭預覽字元數
 
 
 # ==============================================================================

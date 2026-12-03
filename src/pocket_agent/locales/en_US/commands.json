@@ -143,6 +143,7 @@
     "partial_warning": "Pending attachments kept; turn may be partially complete, check before resending. Not auto-retried.",
     "parallel_usage": "Usage: /parallel <subagent1>:<task1> | <subagent2>:<task2>\nExample: /parallel researcher:check trends | coder:write script\nTip: Use '|' to separate tasks.",
     "parallel_format_error": "Invalid parallel task format, missing colon (name:task) => {part}",
+    "parallel_unknown_subagent": "Unknown subagent \"{name}\". Available subagents: {available} (Usage: /parallel <name>:<task> | ...)",
     "parallel_empty": "No valid parallel tasks parsed. Separate tasks with '|'.",
     "parallel_running": "System routing: running {count} subagents in parallel...",
     "parallel_summarizing": "System routing: summarizing subagent reports...",

@@ -49,10 +49,17 @@
     "missing_docx_dep": "尚未安裝 python-docx 套件，請使用 run_command 執行 pip install python-docx",
     "missing_pptx_dep": "尚未安裝 python-pptx 套件，請使用 run_command 執行 pip install python-pptx",
     "page_header": "--- 第 {page} 頁 ---",
+    "page_range_header": "[PDF 第 {start}–{end} 頁／共 {total} 頁]",
+    "slide_range_header": "[投影片第 {start}–{end} 張／共 {total} 張]",
+    "invalid_int_arg": "{name} 必須為整數",
+    "arg_below_min": "{name} 不可小於 {min_value}",
+    "invalid_page_range": "無效的頁碼／投影片範圍：{start}–{end}（文件共 {total} 頁）。",
+    "invalid_char_offset": "char_offset ({offset}) 超出文件字元長度（共 {total} 字元）。",
     "table_header": "\n--- 表格 {index} ---",
     "slide_header": "\n--- 投影片 {index} ---",
     "notes_header": "[演講者備忘稿]",
-    "truncated_notice": "\n\n...（文件內容過長，已達單次讀取上限 {max_chars} 字元，已自動截斷。）"
+    "truncated_notice": "\n\n...（文件內容過長，已達單次讀取上限 {max_chars} 字元，全文共 {total_chars} 字元；請傳入 char_offset={next_offset} 續讀後續內容。）",
+    "truncated_notice_paged": "\n\n...（文件內容過長，已達單次讀取上限 {max_chars} 字元；本次讀取第 {start_page}–{end_page} 頁／共 {total_pages} 頁，區段共 {total_chars} 字元。請縮小 start_page/end_page 範圍或傳入 char_offset={next_offset} 續讀。）"
   },
   "rag_tool": {
     "missing_query": "缺少必填參數 'query'",

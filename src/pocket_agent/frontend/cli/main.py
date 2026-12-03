@@ -319,6 +319,7 @@ def _restore_session_to_cli(
     else:
         agent.history = history
     sync_session_context(state, agent, data["id"])
+    state.context_used_tokens = 0
     renderer.message(
         t(
             "cli.session_resumed",
@@ -438,6 +439,9 @@ async def send_turn(
     else:
         turn_tokens = getattr(agent, "total_tokens", 0)
         state.session_tokens += turn_tokens
+        ctx_usage = getattr(agent, "context_usage", None)
+        if ctx_usage is not None and isinstance(getattr(ctx_usage, "used_tokens", None), int):
+            state.context_used_tokens = max(0, ctx_usage.used_tokens)
         budget_obj = getattr(agent, "_budget", None)
         if budget_obj is not None and getattr(budget_obj, "window", 0) > 0:
             state.context_window = budget_obj.window

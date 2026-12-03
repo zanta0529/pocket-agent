@@ -108,6 +108,7 @@ class ClearCommand(CliCommand):
         if args:
             raise ValueError(t("misc_cmd.clear_no_args"))
         ctx.agent.clear_history()
+        ctx.state.context_used_tokens = 0
         ctx.renderer.message(t("misc_cmd.clear_done"))
         return CommandResult()
 

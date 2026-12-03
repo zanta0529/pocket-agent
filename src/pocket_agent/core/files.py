@@ -15,6 +15,11 @@ from typing import Callable, Optional
 from openai import AsyncOpenAI
 
 from pocket_agent.core.cancellation import run_sync
+from pocket_agent.system.constants import (
+    ATTACHMENT_INLINE_MAX_CHARS,
+    ATTACHMENT_INLINE_MAX_PDF_PAGES,
+    ATTACHMENT_REFERENCE_PREVIEW_CHARS,
+)
 
 log = logging.getLogger("pocket-agent")
 
@@ -40,9 +45,6 @@ TEXT_DOCUMENT_TYPES = {
     ".go",
     ".rs",
 }
-
-# 嵌入內容的字數上限（含說明文字），避免單一附件灌爆 context
-MAX_DOC_CHARS = 60_000
 
 # PDF 內嵌圖片：張數與邊長上限，避免圖表多的 PDF 把單輪對話灌爆
 MAX_PDF_IMAGES = 12
@@ -103,57 +105,81 @@ class FileUploader:
             "image_url": f"data:{mime};base64,{b64}",
         }
 
-    @staticmethod
-    def _truncate(text: str) -> tuple[str, bool]:
-        if len(text) <= MAX_DOC_CHARS:
-            return text, False
-        return text[:MAX_DOC_CHARS], True
-
     def _read_pdf(self, p: Path) -> list[dict]:
-        """用 pypdf 逐頁擷取文字＋內嵌圖片（PDF 是二進位格式，不能當純文字讀）。"""
+        """用 pypdf 擷取 PDF：小檔直接內嵌圖文，大檔改採按需分段讀取參考模式。"""
         from pypdf import PdfReader
 
         reader = PdfReader(str(p))
         page_count = len(reader.pages)
 
-        pages_text = []
-        image_parts: list[dict] = []
-        images_skipped = 0
+        if page_count > ATTACHMENT_INLINE_MAX_PDF_PAGES:
+            preview_pages = []
+            for idx, page in enumerate(reader.pages[:2], 1):
+                if self.cancel_check():
+                    break
+                extracted = (page.extract_text() or "").strip()
+                if extracted:
+                    preview_pages.append(f"--- 第 {idx} 頁 ---\n{extracted}")
+            preview_text = "\n\n".join(preview_pages)[:ATTACHMENT_REFERENCE_PREVIEW_CHARS].strip()
+            note = (
+                f"[{p.name}]（PDF，共 {page_count} 頁；已改採按需讀取模式）\n"
+                f"檔案路徑：{p}\n"
+                "提示：此 PDF 頁數較多，為避免每輪對話重複消耗大量上下文，"
+                "已省略其餘頁面與內嵌圖片。\n"
+                "請使用 `read_document` 工具並指定 `start_page` 與 `end_page` 分段讀取所需內容。"
+            )
+            if preview_text:
+                note += f"\n\n=== 前段內容預覽 ===\n{preview_text}"
+            return [{"type": "input_text", "text": note}]
 
+        pages_text = []
+        cancelled = False
         for page in reader.pages:
             if self.cancel_check():
                 pages_text.append("\n\n... (讀取已由使用者中斷) ...\n\n")
+                cancelled = True
                 break
-
             pages_text.append(page.extract_text() or "")
 
-            try:
-                page_images = list(page.images)
-            except Exception:
-                page_images = []
-
-            for img in page_images:
-                if len(image_parts) >= MAX_PDF_IMAGES:
-                    images_skipped += 1
-                    continue
-                part = self._pdf_image_to_part(img)
-                if part is not None:
-                    image_parts.append(part)
-                else:
-                    images_skipped += 1
-
         text = "\n\n".join(pages_text).strip()
+        if len(text) > ATTACHMENT_INLINE_MAX_CHARS:
+            preview_text = text[:ATTACHMENT_REFERENCE_PREVIEW_CHARS].strip()
+            note = (
+                f"[{p.name}]（PDF，共 {page_count} 頁，約 {len(text):,} 字元；已改採按需讀取模式）\n"
+                f"檔案路徑：{p}\n"
+                "提示：此 PDF 文字量較大，請使用 `read_document` 搭配 "
+                "`start_page`/`end_page` 或 `char_offset` 按需讀取。\n\n"
+                f"=== 前段內容預覽 ===\n{preview_text}"
+            )
+            return [{"type": "input_text", "text": note}]
+
+        image_parts: list[dict] = []
+        images_skipped = 0
+        if not cancelled:
+            for page in reader.pages:
+                if self.cancel_check():
+                    break
+                try:
+                    page_images = list(page.images)
+                except Exception:
+                    page_images = []
+                for img in page_images:
+                    if len(image_parts) >= MAX_PDF_IMAGES:
+                        images_skipped += 1
+                        continue
+                    part = self._pdf_image_to_part(img)
+                    if part is not None:
+                        image_parts.append(part)
+                    else:
+                        images_skipped += 1
 
         if not text and not image_parts:
             text = "（此 PDF 擷取不到文字也沒有內嵌圖片，可能是掃描影像檔，需要 OCR。）"
         elif not text:
             text = "（此 PDF 沒有文字層，內容以下方擷取到的內嵌圖片呈現。）"
 
-        text, truncated = self._truncate(text)
         note = f"[{p.name}]（PDF，共 {page_count} 頁"
         details = []
-        if truncated:
-            details.append("文字過長已截斷")
         if image_parts:
             details.append(f"含 {len(image_parts)} 張內嵌圖片")
         if images_skipped:
@@ -204,9 +230,22 @@ class FileUploader:
         except UnicodeDecodeError:
             text = p.read_text(errors="replace")
 
-        text, truncated = self._truncate(text)
-        suffix_note = "\n…（內容過長已截斷）" if truncated else ""
-        return {"type": "input_text", "text": f"[{p.name}]\n```\n{text}{suffix_note}\n```"}
+        if len(text) > ATTACHMENT_INLINE_MAX_CHARS:
+            total_lines = text.count("\n") + 1
+            preview = text[:ATTACHMENT_REFERENCE_PREVIEW_CHARS]
+            return {
+                "type": "input_text",
+                "text": (
+                    f"[{p.name}]（純文字檔，共 {total_lines:,} 行 / {len(text):,} 字元；"
+                    "已改採按需讀取模式）\n"
+                    f"檔案路徑：{p}\n"
+                    "提示：請使用 `read_file`（搭配 `start_line`/`end_line`）"
+                    "或 `search_files` 精準閱讀所需段落。\n\n"
+                    f"=== 開頭預覽 ===\n```\n{preview}\n```"
+                ),
+            }
+
+        return {"type": "input_text", "text": f"[{p.name}]\n```\n{text}\n```"}
 
     def _read_directory(self, p: Path) -> dict:
         import os

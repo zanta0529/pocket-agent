@@ -1,3 +1,4 @@
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Optional
@@ -14,6 +15,14 @@ DEFAULT_RATE_LIMIT_RESET_HEADERS: tuple[str, ...] = (
     "x-ratelimit-reset-requests-day",
     "x-ratelimit-reset-tokens-day",
     "x-ratelimit-reset",
+)
+
+_CONTEXT_LIMIT_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"maximum context length(?:\s+is|\s*:)\s*([\d,]+)", re.IGNORECASE),
+    re.compile(r"context[_\s]window(?:\s+(?:of|is)|\s*:)\s*([\d,]+)", re.IGNORECASE),
+    re.compile(r"maximum (?:number of )?tokens(?: allowed)?[:\s(]+([\d,]+)", re.IGNORECASE),
+    re.compile(r">\s*([\d,]+)\s*maximum", re.IGNORECASE),
+    re.compile(r"limit of\s*([\d,]+)\s*tokens", re.IGNORECASE),
 )
 
 
@@ -185,6 +194,33 @@ class BaseEngine:
         return any(
             key in err_msg for key in ("context_length_exceeded", "context length", "too large", "maximum context")
         )
+
+    @classmethod
+    def parse_context_window_from_error(cls, exc: Exception) -> int | None:
+        """從上下文超載錯誤訊息中解析模型實際視窗上限；無有效數字時回傳 None。"""
+        _, clean_msg = cls.extract_error_payload(exc)
+        for text in (clean_msg, str(exc)):
+            if not text:
+                continue
+            for pattern in _CONTEXT_LIMIT_ERROR_PATTERNS:
+                match = pattern.search(text)
+                if not match:
+                    continue
+                try:
+                    val = int(match.group(1).replace(",", ""))
+                except ValueError:
+                    continue
+                if 1_024 <= val <= 100_000_000:
+                    return val
+        return None
+
+    def calibrate_context_window_from_error(self, exc: Exception) -> int | None:
+        """遇上下文超載錯誤時，自動解析實際視窗上限並更新快取供後續回合使用。"""
+        limit = self.parse_context_window_from_error(exc)
+        if limit is None:
+            return None
+        self._context_window_cache[self._cache_key()] = (limit, time.time() + 3600)
+        return limit
 
     def is_invalid_tool_call_error(self, exc: Exception) -> bool:
         """判斷例外是否為供應商回報的工具呼叫不成對或格式錯誤 (如 HTTP 400)。"""

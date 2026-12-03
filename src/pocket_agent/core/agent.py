@@ -234,6 +234,9 @@ class Agent:
         self.stream_retry_base_sec: float = DEFAULT_STREAM_RETRY_BASE_SEC
         self.context_usage: ContextUsage | None = None  # 最近一輪的上下文使用快照（/usage 顯示用）
         self._budget = ContextBudget(DEFAULT_CONTEXT_WINDOW)
+        self._turn_aborted_by_budget: bool = False
+        self._turn_committed_steps: bool = False
+        self._last_used_engine: BaseEngine | None = None
         self.cancel_requested = False  # 使用者按「停止」時設為 True（跨執行緒安全）
         self.last_images: list[Path] = []  # 本輪 chat 產生的圖片路徑（GUI 顯示用）
         self.last_files: list[Path] = []  # 本輪 chat 產生的文件路徑（GUI 顯示用）
@@ -363,6 +366,9 @@ class Agent:
         import time
 
         self.cancel_requested = False
+        self._turn_aborted_by_budget = False
+        self._turn_committed_steps = False
+        self._last_used_engine = None
         self.total_tokens = 0
         start_time = time.time()
         current_task = asyncio.current_task()
@@ -375,7 +381,7 @@ class Agent:
                 await run_sync(run_hooks, "before_send", {"user_input": user_input})
 
             content = await self._build_content(user_input, attachments or [])
-            hist_len_before = len(self.history)
+            pre_turn_history = list(self.history)
             self.history.append({"role": "user", "content": content})
 
             self.last_images = []
@@ -395,13 +401,18 @@ class Agent:
             try:
                 thinking, reply = await strategy.run_turn(self)
             except Exception as e:
-                engine = self.engine
+                engine = self._last_used_engine or self.engine
                 if engine.is_context_overflow(e):
                     log.info("Context exceeded intercepted.")
+                    calibrate_fn = getattr(engine, "calibrate_context_window_from_error", None)
+                    calibrated = calibrate_fn(e) if callable(calibrate_fn) else None
+                    if isinstance(calibrated, int) and calibrated > 0:
+                        log.info("Auto-calibrated context window for %s to %d tokens.", engine.model, calibrated)
+                        self._resolve_budget(engine_override=engine)
                     from pocket_agent.core.compaction import ensure_paired_tool_calls
 
-                    if len(self.history) == hist_len_before + 1:
-                        self.history.pop()  # Remove the failed user input from history
+                    if not self._turn_committed_steps:
+                        self.history = pre_turn_history  # Remove the failed user input from history
                     else:
                         self.history = ensure_paired_tool_calls(self.history)
                     notice = {
@@ -425,8 +436,8 @@ class Agent:
                     log.info(f"API Error {getattr(e, 'status_code', None)} intercepted.")
                     from pocket_agent.core.compaction import ensure_paired_tool_calls
 
-                    if len(self.history) == hist_len_before + 1:
-                        self.history.pop()
+                    if not self._turn_committed_steps:
+                        self.history = pre_turn_history
                     else:
                         self.history = ensure_paired_tool_calls(self.history)
                     if hasattr(engine, "format_api_error_async"):
@@ -442,6 +453,17 @@ class Agent:
                 if hint:
                     raise RuntimeError(f"{e}{hint}") from e
                 raise
+
+            if self._turn_aborted_by_budget:
+                from pocket_agent.core.compaction import ensure_paired_tool_calls
+
+                if not self._turn_committed_steps:
+                    self.history = pre_turn_history
+                else:
+                    self.history = ensure_paired_tool_calls(self.history)
+                if self._current_task is current_task:
+                    self._current_task = None
+                return thinking, reply, ""
 
             if self.last_images:
                 paths = "\n".join(f"🖼️ {p}" for p in self.last_images)
@@ -1377,6 +1399,7 @@ class Agent:
                 "並為使用者彙整成一份結構清晰、去蕪存菁的最終總結報告。請直接輸出報告內容，不需多餘的問候語。"
             ),
             reasoning_effort="none",
+            allowed_tools=[],
         )
         try:
             _, reply, _ = await summarizer.chat(raw_combined)
@@ -1423,10 +1446,12 @@ class Agent:
         commit_to_history: bool = True,
         max_rounds_override: int | None = None,
         replan_on_failure: bool = False,
+        sync_initial_compaction: bool = False,
     ) -> tuple[str, str]:
         initial_hist_len = len(self.history)
         tools = self._build_tools(allowed_tools_override=allowed_tools_override, extra_tools=extra_tools)
         engine = self.get_engine_for_model(model_override)
+        self._last_used_engine = engine
         budget = self._resolve_budget(engine_override=engine)
 
         input_items: list = working_items if working_items is not None else list(self.history)
@@ -1521,6 +1546,8 @@ class Agent:
         round_idx = 0
         while round_idx < max_rounds:
             round_idx += 1
+            if round_idx > 1:
+                self._turn_committed_steps = True
             if self.cancel_requested:
                 return "", self._stopped_reply("")
 
@@ -1602,9 +1629,14 @@ class Agent:
                     )
 
             # ── 統一送出前上下文管理流程 ─────────────────────────────────
+            prep_history = (
+                self.history
+                if (round_idx == 1 and sync_initial_compaction and not commit_to_history)
+                else target_history
+            )
             prep = await pipeline.prepare(
                 input_items,
-                target_history,
+                prep_history,
                 instructions,
                 tools,
                 cancel_check=lambda: self.cancel_requested,
@@ -1618,7 +1650,8 @@ class Agent:
                 input_items = prep.input_items
             estimated_tokens = prep.estimated_tokens
             if prep.overflow_error is not None:
-                return "", self._stopped_reply(prep.overflow_error)
+                self._turn_aborted_by_budget = True
+                return "", prep.overflow_error
 
             self.context_usage = budget.snapshot(
                 input_items,

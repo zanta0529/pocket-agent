@@ -812,3 +812,27 @@ def test_render_history_restores_goal_prompt_plain_legacy_and_multimodal():
         assert att_tag in out
         assert img_tag in out
         assert "long spec" not in out
+
+
+def test_toolbar_and_reply_footer_display_context_usage_separately():
+    """狀態列與回覆尾註應區分本輪累計消耗與當前上下文水位。"""
+    state = CliState("openai", "gpt-6.2-astra")
+    state.session_tokens = 98_475
+    state.context_used_tokens = 24_000
+    state.context_window = 200_000
+
+    bar_text = fragment_list_to_text(toolbar(state, 120))
+    assert "ctx 24k/200k (12%)" in bar_text
+    assert "98k/200k" not in bar_text
+
+    for locale, expected_ctx in (("zh_TW", "上下文 24k/200k (12%)"), ("en_US", "ctx 24k/200k (12%)")):
+        set_locale(locale)
+        stream, renderer = _make_renderer(width=120)
+        renderer._state = state
+        renderer.reply("完成", 1.5, 98_475, streamed=False)
+        out = stream.getvalue()
+        assert "98475 tokens" in out
+        assert expected_ctx in out
+
+    doc_args = json.dumps({"path": "report.pdf", "start_page": 1, "end_page": 5})
+    assert renderer._extract_tool_target("read_document", doc_args) == "report.pdf#p1-5"

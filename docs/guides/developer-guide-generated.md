@@ -2,7 +2,6 @@
 title: '開發者指南'
 project: 'PocketAgent'
 version: '0.1.0'
-date: '2025-01-20'
 language: 'zh-TW'
 ---
 
@@ -16,14 +15,14 @@ language: 'zh-TW'
 
 ### 1.1 環境需求
 
-| 工具          | 版本              | 安裝指令                | 驗證指令               |
-| ------------- | ----------------- | ----------------------- | ---------------------- |
-| Python        | 3.14+             | 官網下載 / `pyenv install 3.14` | `python --version`      |
-| Git           | 2.40+             | `winget install Git.Git` / `brew install git` | `git --version`         |
-| pip           | 24.0+             | `python -m ensurepip --upgrade` | `pip --version`         |
-| pip-tools     | 7.4+              | `pip install pip-tools` | `pip-compile --version` |
-| Ruff          | 0.8+              | `pip install ruff`      | `ruff --version`        |
-| pytest        | 8.0+              | `pip install pytest`    | `pytest --version`      |
+| 工具      | 版本  | 安裝指令                                      | 驗證指令                |
+| --------- | ----- | --------------------------------------------- | ----------------------- |
+| Python    | 3.14+ | 官網下載 / `pyenv install 3.14`               | `python --version`      |
+| Git       | 2.40+ | `winget install Git.Git` / `brew install git` | `git --version`         |
+| pip       | 24.0+ | `python -m ensurepip --upgrade`               | `pip --version`         |
+| pip-tools | 7.4+  | `pip install pip-tools`                       | `pip-compile --version` |
+| Ruff      | 0.8+  | `pip install ruff`                            | `ruff --version`        |
+| pytest    | 8.0+  | `pip install pytest`                          | `pytest --version`      |
 
 > **注意**：Windows 開發環境預設使用 `cmd.exe`，PowerShell 受群組原則封鎖。請勿嘗試繞過。
 
@@ -204,14 +203,14 @@ pocket-agent/
 
 ### 3.1 分支策略
 
-| 分支類型     | 命名規則                                   | 用途         | 合併目標           |
-| ------------ | ------------------------------------------ | ------------ | ------------------ |
-| **主分支**   | `main`                                     | 生產環境就緒 | -                  |
-| **開發分支** | `dev`                                      | 整合測試     | `main`             |
-| **功能分支** | `feature/<描述>`                           | 新功能開發   | `dev`              |
-| **修復分支** | `fix/<描述>`                               | 錯誤修復     | `dev` / `main`     |
-| **發布分支** | `release/v<版本>`                          | 發布準備     | `main` + `dev`     |
-| **熱修復**   | `hotfix/<描述>`                            | 線上緊急修復 | `main` + `dev`     |
+| 分支類型     | 命名規則          | 用途         | 合併目標       |
+| ------------ | ----------------- | ------------ | -------------- |
+| **主分支**   | `main`            | 生產環境就緒 | -              |
+| **開發分支** | `dev`             | 整合測試     | `main`         |
+| **功能分支** | `feature/<描述>`  | 新功能開發   | `dev`          |
+| **修復分支** | `fix/<描述>`      | 錯誤修復     | `dev` / `main` |
+| **發布分支** | `release/v<版本>` | 發布準備     | `main` + `dev` |
+| **熱修復**   | `hotfix/<描述>`   | 線上緊急修復 | `main` + `dev` |
 
 > 發布流程：推送 `v*` tag 觸發 `.github/workflows/release.yml` 自動建置 Modern Portable 並建立 GitHub Release。
 
@@ -238,13 +237,13 @@ pocket-agent/
 
 ### 3.3 程式碼品質門檻
 
-| 檢查項目     | 工具                 | 門檻                               | 執行指令                          |
-| ------------ | -------------------- | ---------------------------------- | --------------------------------- |
-| **靜態分析** | Ruff                 | 0 errors                           | `ruff check .`                    |
-| **格式化**   | Ruff                 | 通過                               | `ruff format --check .`           |
-| **單元測試** | pytest               | 全數通過                           | `pytest tests/`                   |
-| **匯入完整性** | check_imports.py   | 無未宣告匯入、無缺少依賴            | `python scripts/check_imports.py src scripts` |
-| **Markdown Lint** | markdownlint-cli2 | 0 errors                          | `markdownlint-cli2 docs/`         |
+| 檢查項目          | 工具              | 門檻                     | 執行指令                                      |
+| ----------------- | ----------------- | ------------------------ | --------------------------------------------- |
+| **靜態分析**      | Ruff              | 0 errors                 | `ruff check .`                                |
+| **格式化**        | Ruff              | 通過                     | `ruff format --check .`                       |
+| **單元測試**      | pytest            | 全數通過                 | `pytest tests/`                               |
+| **匯入完整性**    | check_imports.py  | 無未宣告匯入、無缺少依賴 | `python scripts/check_imports.py src scripts` |
+| **Markdown Lint** | markdownlint-cli2 | 0 errors                 | `markdownlint-cli2 docs/`                     |
 
 > **重要**：`requirements.txt` 和 `requirements-dev.txt` 為 `pip-compile` 產出的鎖定檔，**嚴禁手動修改**。修改依賴請編輯 `.in` 檔案後重新編譯。
 
@@ -361,14 +360,14 @@ pocket-agent/
 
 ### 6.2 關鍵測試檔案
 
-| 測試檔案 | 覆蓋範圍 |
-|---------|---------|
-| `test_agent_resilience.py` | Agent 韌性、工具派發、取消、中斷 |
-| `test_context_budget.py` | 預算計算、壓縮觸發、Spillover |
-| `test_cli_flow.py` | CLI 完整互動流程 |
-| `test_mcp_manager.py` | MCP 連線、工具命名空間、Secret Inject |
-| `test_security_agent.py` | 安全邊界、確認回呼、白名單 |
-| `test_*_mcp.py` | 各 MCP Server 功能與安全 |
+| 測試檔案                   | 覆蓋範圍                              |
+| -------------------------- | ------------------------------------- |
+| `test_agent_resilience.py` | Agent 韌性、工具派發、取消、中斷      |
+| `test_context_budget.py`   | 預算計算、壓縮觸發、Spillover         |
+| `test_cli_flow.py`         | CLI 完整互動流程                      |
+| `test_mcp_manager.py`      | MCP 連線、工具命名空間、Secret Inject |
+| `test_security_agent.py`   | 安全邊界、確認回呼、白名單            |
+| `test_*_mcp.py`            | 各 MCP Server 功能與安全              |
 
 ### 6.3 執行測試
 
@@ -429,6 +428,6 @@ build.bat
 
 ## 9. 變更記錄
 
-| 版本        | 日期     | 作者       | 變更摘要 |
-| ----------- | -------- | ---------- | -------- |
-| 0.1.0       | 2025-01-20 | PocketAgent Team | 初版建立 (由 generate-system-docs 自動生成) |
+| 版本  | 日期       | 作者             | 變更摘要                                    |
+| ----- | ---------- | ---------------- | ------------------------------------------- |
+| 0.1.0 | 2025-01-20 | PocketAgent Team | 初版建立 (由 generate-system-docs 自動生成) |

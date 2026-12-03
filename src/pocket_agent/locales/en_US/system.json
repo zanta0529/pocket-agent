@@ -156,6 +156,7 @@
     "window_source_line": "Window source: {source}",
     "source_config": "Config",
     "source_engine": "Provider API",
-    "source_default": "Fallback default (not configured or provided)"
+    "source_default": "Fallback default (not configured or provided)",
+    "budget_overflow_guard": "【Context Budget Guard】Current conversation and tool definitions (~{estimated:,} tokens) exceed the effective input budget ({budget:,} tokens).\n\nThis request was intercepted to prevent an API crash. Suggestions: use `/clear` to reset history, `/compact` to summarize, or `run_subagents_parallel` to split large tasks across subagents."
   }
 }

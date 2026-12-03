@@ -388,3 +388,141 @@ def test_build_operation_ledger_distinguishes_outcomes():
     assert "使用者拒絕" in ledger
     assert "失敗之工具" in ledger
     assert len(ledger) <= 500
+
+
+def test_context_pipeline_rescues_short_history_with_old_images_and_long_text():
+    """少於 14 則訊息但單則舊訊息過大時，Stage 3.5 應剝除舊圖／截斷舊文解除死鎖。"""
+
+    async def _test():
+        engine = MockSummaryEngine()
+        # effective_input_budget = 2000
+        pipeline = ContextPipeline(ContextBudget(window=2000, reserve_output=0, safety_margin=0), engine)
+        history = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "舊問題 " * 500},
+                    {"type": "input_image", "image_url": "data:image/png;base64,OLDIMG"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,OLDIMG2"},
+                ],
+            },
+            {"role": "assistant", "content": "舊回答 " * 1_500},
+            {"role": "user", "content": "最新精簡提問"},
+        ]
+
+        res = await pipeline.prepare(list(history), history, instructions="", tools=[], cancel_check=lambda: False)
+        assert res.overflow_error is None
+        assert res.estimated_tokens <= 2000
+        assert history[-1]["content"] == "最新精簡提問"
+
+    asyncio.run(_test())
+
+
+def test_agent_budget_overflow_rolls_back_input_without_stopped_marker(monkeypatch):
+    """不可縮減超限時，應回滾失敗提問、不寫入錯誤回覆進 history，且不得誤報已由使用者停止。"""
+
+    async def _test():
+        agent = Agent(client=MagicMock(), mcp=MagicMock(), model="test-model")
+        agent._budget = ContextBudget(window=1000, reserve_output=0, safety_margin=0)
+        monkeypatch.setattr(agent, "_resolve_budget", lambda **_kw: agent._budget)
+        agent.history = [{"role": "user", "content": "先前問題"}, {"role": "assistant", "content": "先前回答"}]
+        hist_snapshot = list(agent.history)
+
+        giant_prompt = "超長單次提問 " * 2_000
+        _, reply, usage_str = await agent.chat(giant_prompt)
+
+        assert "上下文預算防護" in reply
+        assert "⏹ 已由使用者停止" not in reply
+        assert usage_str == ""
+        assert agent.history == hist_snapshot
+
+    asyncio.run(_test())
+
+
+def test_auto_route_syncs_initial_compaction_to_agent_history(monkeypatch):
+    """Auto-Route Planner 第一輪觸發工具輸出壓縮時，結果應同步至 agent.history 避免下輪繼續累積。"""
+    from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig
+    from pocket_agent.system.constants import PROVIDER_GEMINI
+
+    async def _test():
+        class _MiniEngine(BaseEngine):
+            def context_window(self) -> int:
+                return 12_000
+
+            async def stream_chat(
+                self, input_items, instructions, tools, reasoning_param=None, cancel_check=None, **_kw
+            ):
+                yield EventText("ok")
+
+        eng = _MiniEngine(client=None, model="gemini-4-neon")
+        agent = Agent(client=MagicMock(), mcp=MagicMock(), model="gemini-4-neon", provider=PROVIDER_GEMINI)
+        agent.auto_route = AutoRouteConfig(
+            provider=PROVIDER_GEMINI,
+            planner=RoleModelConfig("gemini-4-neon", "high"),
+            executor=RoleModelConfig("gemini-4-neon", "low"),
+        )
+        monkeypatch.setattr(agent, "get_engine_for_model", lambda _m=None: eng)
+        big = "資料內容 " * 3_500
+        agent.history = [
+            {"role": "user", "content": "問題 1"},
+            {"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": big},
+            {"type": "function_call", "call_id": "c2", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c2", "output": "recent1"},
+            {"type": "function_call", "call_id": "c3", "name": "read_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c3", "output": "recent2"},
+        ]
+
+        _, reply, _ = await agent.chat("繼續")
+        assert reply == "ok"
+        assert "[舊工具輸出已清除" in agent.history[2]["output"]
+
+    asyncio.run(_test())
+
+
+def test_context_pipeline_rescue_truncates_long_text_before_dropping_messages():
+    """Stage 3.5 應先截斷超長純文字（Pass B）並保留訊息脈絡，而非直接跳過並由 Pass C 整則刪除。"""
+
+    async def _test():
+        engine = MockSummaryEngine()
+        pipeline = ContextPipeline(ContextBudget(window=3_000, reserve_output=0, safety_margin=0), engine)
+        history = [
+            {"role": "user", "content": "開頭問題"},
+            {"role": "assistant", "content": "X" * 12_000},
+            {"role": "user", "content": "最新提問"},
+        ]
+
+        res = await pipeline.prepare(list(history), history, instructions="", tools=[], cancel_check=lambda: False)
+        assert res.overflow_error is None
+        assert res.estimated_tokens <= 3_000
+        assert len(history) == 3
+        assert history[0]["content"] == "開頭問題"
+        assert "[中間已截斷" in history[1]["content"]
+        assert history[2]["content"] == "最新提問"
+
+    asyncio.run(_test())
+
+
+def test_agent_budget_overflow_rolls_back_even_after_stage3_sliding_window(monkeypatch):
+    """即使 Stage 3 已先縮減訊息數，Stage 4 仍超限攔截時也應完整回滾至本輪送出前的 history，並支援多語系。"""
+    from pocket_agent.system.i18n import get_locale, set_locale
+
+    async def _test():
+        agent = Agent(client=MagicMock(), mcp=MagicMock(), model="test-model")
+        agent._budget = ContextBudget(window=1_000, reserve_output=0, safety_margin=0)
+        monkeypatch.setattr(agent, "_resolve_budget", lambda **_kw: agent._budget)
+        agent.history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(16)]
+        hist_snapshot = [dict(m) for m in agent.history]
+
+        prev_locale = get_locale()
+        try:
+            set_locale("en_US")
+            _, reply, usage_str = await agent.chat("超長單次提問 " * 2_000)
+        finally:
+            set_locale(prev_locale)
+
+        assert "Context Budget Guard" in reply
+        assert usage_str == ""
+        assert agent.history == hist_snapshot
+
+    asyncio.run(_test())

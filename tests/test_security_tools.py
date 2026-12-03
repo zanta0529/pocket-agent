@@ -435,3 +435,134 @@ def test_doc_generation_defensive_heading_level_empty_table_and_pptx_roundtrip(t
     read_pptx_res = call_document_tool("read_document", {"path": str(pptx_path)}, ws)
     assert "第一頁" in read_pptx_res
     assert "這是演講者備忘稿秘密提醒" in read_pptx_res
+
+
+def test_read_document_pagination_char_offset_and_large_attachment_reference(tmp_path, monkeypatch):
+    """驗證 read_document 分頁／char_offset 續讀、越界提示，以及 FileUploader 大檔按需參考模式。"""
+    import asyncio
+
+    from pocket_agent.core.files import FileUploader
+    from pocket_agent.tools.doc import call_doc_tool
+
+    monkeypatch.chdir(tmp_path)
+    ws = [str(tmp_path)]
+
+    # 1. 多頁 PPTX 分頁讀取與越界檢查
+    _, pptx_path = call_doc_tool(
+        "create_pptx",
+        {
+            "filename": "multi",
+            "title": "多頁簡報",
+            "slides": [
+                {"title": "投影片二", "bullets": ["B2"]},
+                {"title": "投影片三", "bullets": ["B3"]},
+            ],
+        },
+        on_confirm=lambda _: True,
+        workspace_dirs=ws,
+    )
+    assert pptx_path is not None
+    page2 = call_document_tool("read_document", {"path": str(pptx_path), "start_page": 2, "end_page": 2}, ws)
+    assert "投影片二" in page2
+    assert "投影片三" not in page2
+
+    oob = call_document_tool("read_document", {"path": str(pptx_path), "start_page": 99}, ws)
+    assert oob.startswith("[ERROR]")
+
+    # 2. char_offset 續讀與超界檢查
+    _, docx_path = call_doc_tool(
+        "create_docx",
+        {
+            "filename": "longdoc",
+            "title": "長文件",
+            "blocks": [{"type": "paragraph", "text": "A" * 50 + "MARKER_TAIL"}],
+        },
+        on_confirm=lambda _: True,
+        workspace_dirs=ws,
+    )
+    assert docx_path is not None
+    full_docx = call_document_tool("read_document", {"path": str(docx_path)}, ws)
+    offset_pos = full_docx.index("MARKER_TAIL") - len("<external_content>\n")
+    tail_docx = call_document_tool("read_document", {"path": str(docx_path), "char_offset": offset_pos}, ws)
+    assert "MARKER_TAIL" in tail_docx
+
+    # 3. FileUploader 對大文字檔與 >5 頁 PDF 改採按需參考模式
+    big_txt = tmp_path / "huge.txt"
+    big_txt.write_text("LINE\n" * 4_000, encoding="utf-8")
+    uploader = FileUploader(client=MagicMock())
+    txt_part = asyncio.run(uploader.upload(str(big_txt), workspace_dirs=ws))
+    assert isinstance(txt_part, dict)
+    assert txt_part["text"].startswith("[huge.txt]")
+    assert "按需讀取模式" in txt_part["text"]
+    assert "read_file" in txt_part["text"]
+
+    fake_pages = [MagicMock(**{"extract_text.return_value": f"Page {i} text", "images": []}) for i in range(1, 8)]
+    big_pdf = tmp_path / "report.pdf"
+    big_pdf.write_bytes(b"%PDF-1.4")
+    with patch("pypdf.PdfReader", return_value=MagicMock(pages=fake_pages)):
+        pdf_parts = asyncio.run(uploader.upload(str(big_pdf), workspace_dirs=ws))
+    assert isinstance(pdf_parts, list) and len(pdf_parts) == 1
+    assert pdf_parts[0]["text"].startswith("[report.pdf]")
+    assert "read_document" in pdf_parts[0]["text"]
+
+
+def test_read_url_content_handles_pdf_and_blocks_binary(monkeypatch):
+    """驗證 read_url_content 遇遠端 PDF 轉文字解析、遇一般二進位直接阻擋不回傳亂碼。"""
+    monkeypatch.setattr(web, "_resolve_public_ip", lambda host, port: "8.8.8.8")
+    monkeypatch.setattr(
+        web,
+        "_fetch_pinned",
+        lambda url, ip, headers: (200, {"content-type": "application/pdf"}, b"%PDF-1.4 fake", False, False),
+    )
+    with patch(
+        "pocket_agent.tools.document.extract_pdf_bytes_text",
+        return_value=("Extracted EBA PDF Text", 15, 1, 15),
+    ):
+        pdf_res = call_web_tool("read_url_content", {"url": "https://eba.europa.eu/report.pdf"})
+    assert "遠端 PDF 文件，共 15 頁" in pdf_res
+    assert "Extracted EBA PDF Text" in pdf_res
+
+    monkeypatch.setattr(
+        web,
+        "_fetch_pinned",
+        lambda url, ip, headers: (200, {"content-type": "image/png"}, b"\x89PNG\r\n\x1a\n", False, False),
+    )
+    img_res = call_web_tool("read_url_content", {"url": "https://example.com/chart.png"})
+    assert img_res.startswith("[ERROR]")
+    assert "非純文字二進位內容" in img_res
+
+
+def test_read_document_int_validation_i18n_and_large_pdf_skips_image_encoding(tmp_path, monkeypatch):
+    """驗證 read_document 整數參數驗證走多語系鍵，且 <=5 頁但文字超限之 PDF 不會先浪費編碼圖片。"""
+    import asyncio
+
+    from pocket_agent.core.files import FileUploader
+    from pocket_agent.system.i18n import get_locale, set_locale
+
+    sample_pdf = tmp_path / "dummy.pdf"
+    sample_pdf.write_bytes(b"%PDF-1.4")
+    ws = [str(tmp_path)]
+
+    prev_locale = get_locale()
+    try:
+        set_locale("zh_TW")
+        err_zh = call_document_tool("read_document", {"path": str(sample_pdf), "start_page": "abc"}, ws)
+        assert "必須為整數" in err_zh
+
+        set_locale("en_US")
+        err_en_int = call_document_tool("read_document", {"path": str(sample_pdf), "start_page": "abc"}, ws)
+        err_en_min = call_document_tool("read_document", {"path": str(sample_pdf), "start_page": 0}, ws)
+        assert "must be an integer" in err_en_int
+        assert "must be at least 1" in err_en_min
+    finally:
+        set_locale(prev_locale)
+
+    fake_pages = [MagicMock(**{"extract_text.return_value": "A" * 5_000, "images": [object()]}) for _ in range(3)]
+    uploader = FileUploader(client=MagicMock())
+    img_spy = MagicMock(side_effect=AssertionError("should not encode images when text exceeds inline limit"))
+    monkeypatch.setattr(uploader, "_pdf_image_to_part", img_spy)
+    with patch("pypdf.PdfReader", return_value=MagicMock(pages=fake_pages)):
+        parts = asyncio.run(uploader.upload(str(sample_pdf), workspace_dirs=ws))
+    assert len(parts) == 1
+    assert "read_document" in parts[0]["text"]
+    img_spy.assert_not_called()

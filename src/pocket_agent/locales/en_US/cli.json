@@ -41,6 +41,7 @@
     "welcome_status_auto_route": "[ {provider} ] Auto-Route (Planner: {planner} [{planner_effort}] → Executor: {executor} [{executor_effort}]) · {tool_count} MCP tool(s) · Ready",
     "welcome_shortcuts": "/ Commands · @ Files · Tab Complete · Shift+Tab Accept-edits · Enter Send · Esc+Enter Newline",
     "reply_footer": "Completed in {seconds:.1f}s · {tokens} tokens",
+    "reply_footer_context": " · ctx {used}/{window} ({pct}%)",
     "reply_footer_route": " · Auto-Route ({summary})",
     "toolbar_pending": "Files {count}",
     "toolbar_quota": " · Quota ${used:.3f}/${limit:.3f}",

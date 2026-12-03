@@ -616,3 +616,17 @@ def test_make_title_extracts_goal_prompt_variants():
     assert make_title([{"role": "user", "content": "一般提問"}]) == "一般提問"
     malformed = f"{GOAL_PROMPT_PREFIX}缺少目標標記"
     assert make_title([{"role": "user", "content": malformed}]) == malformed[:40]
+
+
+def test_parallel_command_validates_url_colon_and_unknown_subagent():
+    """驗證 /parallel 會攔截含 URL 冒號誤切與不存在的子代理名稱，不啟動執行。"""
+    handler = _make_handler()
+    with pytest.raises(ValueError, match="平行任務格式錯誤"):
+        asyncio.run(handler.dispatch("/parallel 讀取這個網站：https://example.com"))
+
+    with (
+        patch("pocket_agent.core.subagents.get_subagent", return_value=None),
+        patch("pocket_agent.core.subagents.list_subagents", return_value=[{"name": "researcher"}]),
+    ):
+        with pytest.raises(ValueError, match="找不到子代理「ghost」"):
+            asyncio.run(handler.dispatch("/parallel ghost:檢查網站"))

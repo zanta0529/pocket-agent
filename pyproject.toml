@@ -40,3 +40,7 @@ indent-style = "space"
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
+filterwarnings = [
+    # 上游 pymupdf 於 Python 3.15 仍參照即將移除之 typing.ByteString，僅精準過濾該第三方警告
+    "ignore:.*typing\\.ByteString.*:DeprecationWarning:pymupdf",
+]

@@ -2,7 +2,6 @@
 title: '系統架構文件'
 project: 'PocketAgent'
 version: '0.1.0'
-date: '2025-01-20'
 language: 'zh-TW'
 ---
 
@@ -14,15 +13,15 @@ language: 'zh-TW'
 
 ## 1. 系統概覽
 
-| 項目           | 說明                                                    |
-| -------------- | ------------------------------------------------------- |
-| **專案名稱**   | PocketAgent                                             |
-| **版本**       | 0.1.0                                                   |
+| 項目           | 說明                                                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **專案名稱**   | PocketAgent                                                                                                       |
+| **版本**       | 0.1.0                                                                                                             |
 | **主要技術棧** | Python 3.14+, asyncio, Click 8.5.0, Rich 15.0.0, prompt-toolkit 3.0.53, httpx 0.28.1, OpenAI SDK, Pydantic 2.14.2 |
-| **架構類型**   | 本機互動式 CLI 應用程式（Local-First AI Agent） |
-| **部署環境**   | Windows 10/11, macOS (Apple Silicon / Intel), Linux (Ubuntu, Debian, RHEL, etc.) |
-| **文件語系**   | zh-TW                                                   |
-| **最後更新**   | 2025-01-20                                              |
+| **架構類型**   | 本機互動式 CLI 應用程式（Local-First AI Agent）                                                                   |
+| **部署環境**   | Windows 10/11, macOS (Apple Silicon / Intel), Linux (Ubuntu, Debian, RHEL, etc.)                                  |
+| **文件語系**   | zh-TW                                                                                                             |
+| **最後更新**   | 2025-01-20                                                                                                        |
 
 ---
 
@@ -175,23 +174,23 @@ flowchart TB
 
 ## 3. 模組職責
 
-| 模組 | 職責 | 技術實作 | 介面契約 | 依賴關係 |
-| ---- | ---- | -------- | -------- | -------- |
-| **Agent (core/agent.py)** | 主迴圈協調：歷史管理、工具派發、上下文預算、串流處理、取消控制 | asyncio, ContextBudget, ToolRegistry, HistoryCompactor | `chat(prompt, attachments)`, `request_stop()`, `spawn_background_task()` | Engine, MCPManager, ToolRegistry, ContextBudget, Sessions |
-| **ToolRegistry (core/tool_registry.py)** | 內建與 MCP 工具統一註冊、分類、敏感判定、取消收尾 | Protocol-based, `ToolHandler`, `_is_safe_read` 標記 | `register()`, `get_tool()`, `call_tool()`, `is_sensitive()` | FS, Shell, Web, Image, Doc, Document, RAG, RepoMap, MCP |
-| **ContextBudget (core/context_budget.py)** | 動態預算計算、工具輸出截斷/落盤、歷史壓縮觸發 | 保守估算 (3 chars/token), Spillover 整合 | `estimate_items()`, `compact()`, `snapshot()`, `truncate_tool_output()` | Agent, Spillover, HistoryCompactor |
-| **HistoryCompactor (core/compaction.py)** | AI 摘要壓縮舊歷史，保留近 N 則訊息與成對工具呼叫 | 單次無工具 LLM 呼叫, `find_safe_split_point()` | `compact(history, keep_recent)` | ContextBudget, Engine |
-| **Spillover (core/spillover.py)** | 巨量工具輸出落盤至沙盒，Context 僅注入頭尾預覽 | 工作區隔離 `~/.pocket-agent/workspaces/<slug>/scratch/outputs/` | `maybe_spillover(text, budget)`, `read_spillover(path)` | ContextBudget, Paths |
-| **MCPManager (extensions/mcp.py)** | 多傳輸層 MCP 連線、工具命名空間、Secret Inject、Artifact 隔離、連線參數動態詢問 | Stdio/SSE/Streamable HTTP, OAuth 2.1 PKCE, KeyringTokenStorage | `start()`, `get_tools()`, `call_tool()`, `normalize_mcp_server_name()` | 8 內建 MCP Server, Config, Auth |
-| **EngineFactory (engines/factory.py)** | 依 Provider 明確建立對應 Engine，避免 URL 推論 | `ENGINE_MAP` 註冊表, `create(provider, client, model)` | `create()` 回傳 `BaseEngine` | 4 Engine 實作, Providers |
-| **OpenAIResponsesEngine (engines/openai_engine.py)** | ChatGPT OAuth / OpenAI API 原生支援，Reasoning 內容解析 | OpenAI SDK Responses API, `reasoning_content` 獨立欄位 | `stream_chat()` 產出 `EventThinking`, `EventText`, `EventToolCallStart`, `EventUsage` | BaseEngine, OpenAI Provider |
-| **OllamaChatEngine (engines/ollama_engine.py)** | 本地/雲端 Ollama，內建 `think` 標籤狀態機解析 | 狀態機串流解析, `think`/`thinking` 事件分離 | `stream_chat()` 統一事件格式 | BaseEngine, Ollama Provider |
-| **StandardChatCompletionsEngine (engines/chat_engine.py)** | Gemini/Groq/Mistral/SambaNova 統一 Chat Completions 協定 | 標準工具格式封裝, `format_chat_tools()`, `format_chat_messages()` | `stream_chat()` 統一事件格式 | BaseEngine, 各 Provider |
-| **CliFrontend (frontend/cli/main.py)** | CLI 互動渲染、指令分派、會話自動存檔、歷史回放、離開恢復提示、中斷處理 | Rich, prompt-toolkit, `CommandHandler`, `run_operation()` | `run(system_prompt, resume, session_id)` | Agent, Commands, Input, Render, State |
-| **ConfirmationBridge (frontend/cli/confirmation.py)** | 同步/非同步確認流程統一橋接，Accept-edits 模式同步子代理 | `on_confirm` 回呼, `Accept-edits` 全域旗標 | `confirm(command) -> bool \| str` | Agent, CliFrontend |
-| **Config (system/config.py)** | 階層式配置：CLI > Env > config.json > Default，Keyring/Encrypted Provider | Strategy Pattern: `EnvConfigProvider`, `JsonConfigProvider`, `KeyringConfigProvider`, `EncryptedConfigProvider` | `get(key)`, `set(key, value)` | paths.py, constants.py |
-| **Auth (system/auth.py)** | OAuth 2.0 PKCE (OpenAI/Google)，Keyring 儲存，拒絕明碼降級，自動 Refresh | FastAPI + uvicorn 本機回呼, `keyring` 切塊寫入, JWE 加密庫 fallback | `get_token(provider)`, `save_token()`, `logout()` | Keyring, Config, Constants |
-| **Paths (system/paths.py)** | Bundle/使用者/工作區路徑解析，Portable 模式偵測 | `bundle_dir()`, `user_dir()`, `workspace_dir()`, `log_dir()`, `scratch_dir()` | `user_dir()`, `workspace_dir(slug)`, `log_dir()` | Config, Constants |
+| 模組                                                       | 職責                                                                            | 技術實作                                                                                                        | 介面契約                                                                              | 依賴關係                                                  |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **Agent (core/agent.py)**                                  | 主迴圈協調：歷史管理、工具派發、上下文預算、串流處理、取消控制                  | asyncio, ContextBudget, ToolRegistry, HistoryCompactor                                                          | `chat(prompt, attachments)`, `request_stop()`, `spawn_background_task()`              | Engine, MCPManager, ToolRegistry, ContextBudget, Sessions |
+| **ToolRegistry (core/tool_registry.py)**                   | 內建與 MCP 工具統一註冊、分類、敏感判定、取消收尾                               | Protocol-based, `ToolHandler`, `_is_safe_read` 標記                                                             | `register()`, `get_tool()`, `call_tool()`, `is_sensitive()`                           | FS, Shell, Web, Image, Doc, Document, RAG, RepoMap, MCP   |
+| **ContextBudget (core/context_budget.py)**                 | 動態預算計算、工具輸出截斷/落盤、歷史壓縮觸發                                   | 保守估算 (3 chars/token), Spillover 整合                                                                        | `estimate_items()`, `compact()`, `snapshot()`, `truncate_tool_output()`               | Agent, Spillover, HistoryCompactor                        |
+| **HistoryCompactor (core/compaction.py)**                  | AI 摘要壓縮舊歷史，保留近 N 則訊息與成對工具呼叫                                | 單次無工具 LLM 呼叫, `find_safe_split_point()`                                                                  | `compact(history, keep_recent)`                                                       | ContextBudget, Engine                                     |
+| **Spillover (core/spillover.py)**                          | 巨量工具輸出落盤至沙盒，Context 僅注入頭尾預覽                                  | 工作區隔離 `~/.pocket-agent/workspaces/<slug>/scratch/outputs/`                                                 | `maybe_spillover(text, budget)`, `read_spillover(path)`                               | ContextBudget, Paths                                      |
+| **MCPManager (extensions/mcp.py)**                         | 多傳輸層 MCP 連線、工具命名空間、Secret Inject、Artifact 隔離、連線參數動態詢問 | Stdio/SSE/Streamable HTTP, OAuth 2.1 PKCE, KeyringTokenStorage                                                  | `start()`, `get_tools()`, `call_tool()`, `normalize_mcp_server_name()`                | 8 內建 MCP Server, Config, Auth                           |
+| **EngineFactory (engines/factory.py)**                     | 依 Provider 明確建立對應 Engine，避免 URL 推論                                  | `ENGINE_MAP` 註冊表, `create(provider, client, model)`                                                          | `create()` 回傳 `BaseEngine`                                                          | 4 Engine 實作, Providers                                  |
+| **OpenAIResponsesEngine (engines/openai_engine.py)**       | ChatGPT OAuth / OpenAI API 原生支援，Reasoning 內容解析                         | OpenAI SDK Responses API, `reasoning_content` 獨立欄位                                                          | `stream_chat()` 產出 `EventThinking`, `EventText`, `EventToolCallStart`, `EventUsage` | BaseEngine, OpenAI Provider                               |
+| **OllamaChatEngine (engines/ollama_engine.py)**            | 本地/雲端 Ollama，內建 `think` 標籤狀態機解析                                   | 狀態機串流解析, `think`/`thinking` 事件分離                                                                     | `stream_chat()` 統一事件格式                                                          | BaseEngine, Ollama Provider                               |
+| **StandardChatCompletionsEngine (engines/chat_engine.py)** | Gemini/Groq/Mistral/SambaNova 統一 Chat Completions 協定                        | 標準工具格式封裝, `format_chat_tools()`, `format_chat_messages()`                                               | `stream_chat()` 統一事件格式                                                          | BaseEngine, 各 Provider                                   |
+| **CliFrontend (frontend/cli/main.py)**                     | CLI 互動渲染、指令分派、會話自動存檔、歷史回放、離開恢復提示、中斷處理          | Rich, prompt-toolkit, `CommandHandler`, `run_operation()`                                                       | `run(system_prompt, resume, session_id)`                                              | Agent, Commands, Input, Render, State                     |
+| **ConfirmationBridge (frontend/cli/confirmation.py)**      | 同步/非同步確認流程統一橋接，Accept-edits 模式同步子代理                        | `on_confirm` 回呼, `Accept-edits` 全域旗標                                                                      | `confirm(command) -> bool \| str`                                                     | Agent, CliFrontend                                        |
+| **Config (system/config.py)**                              | 階層式配置：CLI > Env > config.json > Default，Keyring/Encrypted Provider       | Strategy Pattern: `EnvConfigProvider`, `JsonConfigProvider`, `KeyringConfigProvider`, `EncryptedConfigProvider` | `get(key)`, `set(key, value)`                                                         | paths.py, constants.py                                    |
+| **Auth (system/auth.py)**                                  | OAuth 2.0 PKCE (OpenAI/Google)，Keyring 儲存，拒絕明碼降級，自動 Refresh        | FastAPI + uvicorn 本機回呼, `keyring` 切塊寫入, JWE 加密庫 fallback                                             | `get_token(provider)`, `save_token()`, `logout()`                                     | Keyring, Config, Constants                                |
+| **Paths (system/paths.py)**                                | Bundle/使用者/工作區路徑解析，Portable 模式偵測                                 | `bundle_dir()`, `user_dir()`, `workspace_dir()`, `log_dir()`, `scratch_dir()`                                   | `user_dir()`, `workspace_dir(slug)`, `log_dir()`                                      | Config, Constants                                         |
 
 ---
 
@@ -222,17 +221,17 @@ flowchart TB
 
 ## 5. 安全模型
 
-| 層級     | 機制             | 實作細節                                                                                                   |
-| -------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
-| **網路** | TLS/Truststore   | `truststore.inject_into_ssl()` 系統憑證庫；MCP Streamable HTTP 使用 `mcp.client.streamable_http` 原生支援 |
-| **應用** | Default-Deny MCP | `safe_read_tools` 白名單，未列工具需互動確認 `[y/N]`；`ConfirmationBridge` 統一確認流程                       |
-| **應用** | Secret Injection | `mcp_config.yaml` `inject` 參數從 Schema 抹除，執行期自動注入；LLM 完全不知情                              |
-| **應用** | Artifact 隔離    | 檔案寫入工具強制擴充 `ArtifactMetadata`，`UserFacing=true` 導向 `~/.pocket-agent/artifacts/`               |
-| **資料** | 憑證保護         | OS Keyring (Windows Credential Locker, macOS Keychain, Linux Secret Service)；超長 Token 自動切塊寫入       |
+| 層級     | 機制             | 實作細節                                                                                                       |
+| -------- | ---------------- | -------------------------------------------------------------------------------------------------------------- |
+| **網路** | TLS/Truststore   | `truststore.inject_into_ssl()` 系統憑證庫；MCP Streamable HTTP 使用 `mcp.client.streamable_http` 原生支援      |
+| **應用** | Default-Deny MCP | `safe_read_tools` 白名單，未列工具需互動確認 `[y/N]`；`ConfirmationBridge` 統一確認流程                        |
+| **應用** | Secret Injection | `mcp_config.yaml` `inject` 參數從 Schema 抹除，執行期自動注入；LLM 完全不知情                                  |
+| **應用** | Artifact 隔離    | 檔案寫入工具強制擴充 `ArtifactMetadata`，`UserFacing=true` 導向 `~/.pocket-agent/artifacts/`                   |
+| **資料** | 憑證保護         | OS Keyring (Windows Credential Locker, macOS Keychain, Linux Secret Service)；超長 Token 自動切塊寫入          |
 | **資料** | 拒絕明碼降級     | Keyring 失敗直接拋 `RuntimeError`，不落盤明碼；無 Keyring 環境改用主密碼保護 JWE 加密庫 (`encrypted_provider`) |
-| **資料** | 會話簽章         | `sessions/*.json` 含 HMAC-SHA256 數位簽章防竄改                                                            |
-| **身分** | OAuth 2.0 PKCE   | 動態產生 `code_verifier`/`code_challenge`，本機回呼伺服器 (Port 1455)，Access Token 自動刷新 (60秒前)      |
-| **身分** | SSH/RDP 雙軌     | RHEL MCP: 指定私鑰/加固帳密，停用 SSH Agent/Kerberos；Win RDP MCP: 綁定受信 `mstsc.exe` PID 與視窗類別       |
+| **資料** | 會話簽章         | `sessions/*.json` 含 HMAC-SHA256 數位簽章防竄改                                                                |
+| **身分** | OAuth 2.0 PKCE   | 動態產生 `code_verifier`/`code_challenge`，本機回呼伺服器 (Port 1455)，Access Token 自動刷新 (60秒前)          |
+| **身分** | SSH/RDP 雙軌     | RHEL MCP: 指定私鑰/加固帳密，停用 SSH Agent/Kerberos；Win RDP MCP: 綁定受信 `mstsc.exe` PID 與視窗類別         |
 
 > **架構師風險評估**：
 >
@@ -257,7 +256,7 @@ flowchart LR
     Tools -->|結果| Agent
     Agent -->|回應| CLI
     CLI --> User
-    
+
     Config[設定] -.-> Agent
     Auth[認證] -.-> Engine
     Sessions[會話持久化] -.-> Agent
@@ -301,6 +300,6 @@ flowchart TB
 
 ## 8. 變更記錄
 
-| 版本        | 日期     | 作者       | 變更摘要 |
-| ----------- | -------- | ---------- | -------- |
-| 0.1.0       | 2025-01-20 | PocketAgent Team | 初版建立 (由 generate-system-docs 自動生成) |
+| 版本  | 日期       | 作者             | 變更摘要                                    |
+| ----- | ---------- | ---------------- | ------------------------------------------- |
+| 0.1.0 | 2025-01-20 | PocketAgent Team | 初版建立 (由 generate-system-docs 自動生成) |

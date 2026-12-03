@@ -128,24 +128,48 @@ async def execute_subagent_flow(ctx: CommandContext, subagent_name: str, task: s
     return CommandResult("handled")
 
 
+def parse_parallel_tasks(args: str) -> list[dict[str, str]]:
+    """解析 `/parallel <name>:<task> | ...` 並預檢格式與子代理名稱是否有效。"""
+    from pocket_agent.core.subagents import get_subagent, list_subagents
+
+    tasks: list[dict[str, str]] = []
+    for raw_part in args.split("|"):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise ValueError(t("subagent_cmd.parallel_format_error", part=part))
+
+        sub_name, sub_task = part.split(":", 1)
+        sub_name = sub_name.strip()
+        sub_task = sub_task.strip()
+        if (
+            not sub_name
+            or any(ch.isspace() for ch in sub_name)
+            or "：" in sub_name
+            or "/" in sub_name
+            or not sub_task
+            or sub_task.startswith("//")
+        ):
+            raise ValueError(t("subagent_cmd.parallel_format_error", part=part))
+
+        if get_subagent(sub_name) is None:
+            available = ", ".join(sa["name"] for sa in list_subagents()) or "—"
+            raise ValueError(t("subagent_cmd.parallel_unknown_subagent", name=sub_name, available=available))
+
+        tasks.append({"name": sub_name, "task": sub_task})
+
+    if not tasks:
+        raise ValueError(t("subagent_cmd.parallel_empty"))
+    return tasks
+
+
 class ParallelCommand(CliCommand):
     async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
         if not args:
             raise ValueError(t("subagent_cmd.parallel_usage"))
 
-        tasks = []
-        for part in args.split("|"):
-            part = part.strip()
-            if not part:
-                continue
-            if ":" in part:
-                sub_name, sub_task = part.split(":", 1)
-                tasks.append({"name": sub_name.strip(), "task": sub_task.strip()})
-            else:
-                raise ValueError(t("subagent_cmd.parallel_format_error", part=part))
-
-        if not tasks:
-            raise ValueError(t("subagent_cmd.parallel_empty"))
+        tasks = parse_parallel_tasks(args)
 
         display_text = f"/parallel {args}"
         ctx.renderer.user(display_text)

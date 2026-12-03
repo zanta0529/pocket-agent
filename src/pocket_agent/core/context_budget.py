@@ -18,6 +18,7 @@ from pocket_agent.system.constants import (
     DEFAULT_RESERVE_OUTPUT_TOKENS,
     DEFAULT_SAFETY_MARGIN_TOKENS,
     DEFAULT_TOOL_OUTPUT_RATIO,
+    ESTIMATED_IMAGE_TOKENS,
 )
 
 log = logging.getLogger("pocket-agent")
@@ -87,8 +88,31 @@ _str_token_cache: dict[str, int] = {}
 _MAX_TOKEN_CACHE_SIZE = 512
 
 
+def is_image_part(obj: dict) -> bool:
+    """判斷物件是否為多模態圖片項目（避免將 Base64 圖片資料當成純文字估算）。"""
+    if obj.get("type") in ("input_image", "image_url"):
+        return True
+    img_url = obj.get("image_url")
+    if isinstance(img_url, str) and img_url.startswith("data:image/"):
+        return True
+    if isinstance(img_url, dict) and str(img_url.get("url") or "").startswith("data:image/"):
+        return True
+    return False
+
+
 def estimate_tokens(obj: Any) -> int:
-    """估算 token 數：以字元數保守推估，並快取常見字串結果。"""
+    """估算 token 數：圖片採固定多模態估算，文字採字元數保守推估並快取。"""
+    if isinstance(obj, dict):
+        if is_image_part(obj):
+            return ESTIMATED_IMAGE_TOKENS
+        content = obj.get("content")
+        if isinstance(content, list):
+            return 10 + sum(estimate_tokens(part) for part in content)
+    elif isinstance(obj, list):
+        if not obj:
+            return 1
+        return sum(estimate_tokens(item) for item in obj)
+
     text = obj if isinstance(obj, str) else str(obj)
     cached = _str_token_cache.get(text)
     if cached is not None:
