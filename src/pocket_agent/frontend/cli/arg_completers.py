@@ -308,6 +308,16 @@ class ReasoningArgCompleter(ArgCompleterStrategy):
         )
 
     def complete(self, rest: str, ctx: ArgCompletionContext) -> Iterator[Completion]:
+        from pocket_agent.engines.factory import provider_supports_reasoning
+
+        agent_flag = getattr(ctx.agent, "supports_reasoning_effort", None) if ctx.agent is not None else None
+        supported = (
+            agent_flag
+            if isinstance(agent_flag, bool)
+            else provider_supports_reasoning(getattr(ctx.state, "provider", None))
+        )
+        if not supported:
+            return
         if getattr(ctx.state, "auto_route_enabled", False):
             yield from self._two_stage.complete(rest, ctx)
             return

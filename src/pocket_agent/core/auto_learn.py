@@ -5,6 +5,8 @@ import re
 import time
 from typing import TYPE_CHECKING
 
+from pocket_agent.system.constants import DEFAULT_REASONING_EFFORT
+
 if TYPE_CHECKING:
     from pocket_agent.core.agent import Agent
 
@@ -47,7 +49,7 @@ class AutoLearnService:
 
         extractor = agent.create_ephemeral_subagent(
             system_prompt=("你是一個擅長知識萃取與歸納的軟體架構師，專門撰寫精準、具體的 Markdown 技能教學指南。"),
-            reasoning_effort="none",
+            reasoning_effort=DEFAULT_REASONING_EFFORT,
         )
         _, summary, _ = await extractor.chat(summary_prompt)
         return strip_markdown_fences(summary)

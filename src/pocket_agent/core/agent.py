@@ -69,6 +69,7 @@ from pocket_agent.system.constants import (
     LOG_FILE_MAX_BYTES,
     MCP_ACTIVATE_TOOL,
     PROVIDER_OPENAI,
+    VALID_REASONING_EFFORTS,
     WEB_RESEARCH_HARD_LIMIT,
     WEB_RESEARCH_SOFT_LIMIT,
 )
@@ -320,9 +321,14 @@ class Agent:
         """啟用或停用 Auto-Route 雙模型路由組態，並驗證同供應商不變量。"""
         self._prune_stale_model_engines()
         if cfg is None:
+            from pocket_agent.system.config import config as active_config
+
             self.auto_route = None
             self._active_phase = None
             self._phase_signal = None
+            raw_effort = active_config.get("system.reasoning_effort")
+            cleaned = str(raw_effort).strip().lower() if raw_effort else DEFAULT_REASONING_EFFORT
+            self.reasoning_effort = cleaned if cleaned in VALID_REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
             return
 
         current_provider = (self.provider or self.engine.provider_name or "").strip().lower()
@@ -704,7 +710,7 @@ class Agent:
         self,
         system_prompt: str,
         *,
-        reasoning_effort: str = "none",
+        reasoning_effort: str = DEFAULT_REASONING_EFFORT,
         model: str | None = None,
         allowed_tools: list[str] | None = None,
         max_tool_rounds: int | None = None,
@@ -1420,7 +1426,7 @@ class Agent:
                 "你是一個專業的報告彙整助手。請閱讀以下由多個平行子代理回傳的獨立原始報告，"
                 "並為使用者彙整成一份結構清晰、去蕪存菁的最終總結報告。請直接輸出報告內容，不需多餘的問候語。"
             ),
-            reasoning_effort="none",
+            reasoning_effort=DEFAULT_REASONING_EFFORT,
             allowed_tools=[],
         )
         try:
@@ -1588,7 +1594,6 @@ class Agent:
         effective_effort = (
             opts.reasoning_effort_override if opts.reasoning_effort_override is not None else self.reasoning_effort
         )
-        reasoning_param = engine.format_reasoning_param(effective_effort)
 
         # CR-001：於單次 _run_loop 起始非同步預先計算 RepoMap 與 Skills 目錄並快取，
         # 避免每輪工具迴圈都在 event loop 同步掃描磁碟與查詢 SQLite，同時穩定 Prompt Prefix。
@@ -1735,130 +1740,197 @@ class Agent:
                 estimated_tokens=estimated_tokens,
             )
 
-            try:
-                stream = engine.stream_chat(
-                    input_items=input_items,
-                    instructions=instructions,
-                    tools=tools,
-                    reasoning_param=reasoning_param,
-                    cancel_check=lambda: self.cancel_requested,
-                    build_tools_callback=lambda: self._build_tools(
-                        allowed_tools_override=allowed_tools_override,
-                        extra_tools=extra_tools,
-                        engine_override=engine,
-                    ),
-                )
+            resolve_reasoning = getattr(engine, "resolve_reasoning_param", None)
+            reasoning_param = (
+                resolve_reasoning(effective_effort)
+                if callable(resolve_reasoning)
+                else engine.format_reasoning_param(effective_effort)
+            )
+            reasoning_fallback_used = False
+            retry_round = False
 
-                async with aclosing(stream):
-                    async for event in stream:
-                        if self.cancel_requested:
-                            break
+            while True:
+                has_stream_output = False
+                try:
+                    stream = engine.stream_chat(
+                        input_items=input_items,
+                        instructions=instructions,
+                        tools=tools,
+                        reasoning_param=reasoning_param,
+                        cancel_check=lambda: self.cancel_requested,
+                        build_tools_callback=lambda: self._build_tools(
+                            allowed_tools_override=allowed_tools_override,
+                            extra_tools=extra_tools,
+                            engine_override=engine,
+                        ),
+                    )
 
-                        if isinstance(event, EventThinking):
-                            thinking_chunks.append(event.delta)
-                            self._emit("thinking", event.delta)
+                    async with aclosing(stream):
+                        async for event in stream:
+                            if self.cancel_requested:
+                                break
 
-                        elif isinstance(event, EventText):
-                            text_chunks.append(event.delta)
-                            self._emit("text", event.delta)
+                            if isinstance(event, EventThinking):
+                                has_stream_output = True
+                                thinking_chunks.append(event.delta)
+                                self._emit("thinking", event.delta)
 
-                        elif isinstance(event, EventToolCallStart):
-                            func_calls[event.call_id] = {
-                                "call_id": event.call_id,
-                                "name": event.name,
-                                "arguments": "",
-                                "completed": False,
-                            }
-                            log.debug("TOOL item.added call_id=%s name=%s", event.call_id, event.name)
-                            self._emit("tool_stream_start", event.name)
+                            elif isinstance(event, EventText):
+                                has_stream_output = True
+                                text_chunks.append(event.delta)
+                                self._emit("text", event.delta)
 
-                        elif isinstance(event, EventToolCallDelta):
-                            if event.call_id in func_calls:
-                                func_calls[event.call_id]["arguments"] += event.delta
-                            log.debug("TOOL args.delta call_id=%s chars=%d", event.call_id, len(event.delta))
+                            elif isinstance(event, EventToolCallStart):
+                                has_stream_output = True
+                                func_calls[event.call_id] = {
+                                    "call_id": event.call_id,
+                                    "name": event.name,
+                                    "arguments": "",
+                                    "completed": False,
+                                }
+                                log.debug("TOOL item.added call_id=%s name=%s", event.call_id, event.name)
+                                self._emit("tool_stream_start", event.name)
 
-                        elif isinstance(event, EventToolCallDone):
-                            if event.call_id in func_calls:
-                                func_calls[event.call_id]["arguments"] = event.full_args
-                                func_calls[event.call_id]["completed"] = True
-                            log.debug("TOOL item.done call_id=%s chars=%d", event.call_id, len(event.full_args))
+                            elif isinstance(event, EventToolCallDelta):
+                                has_stream_output = True
+                                if event.call_id in func_calls:
+                                    func_calls[event.call_id]["arguments"] += event.delta
+                                log.debug("TOOL args.delta call_id=%s chars=%d", event.call_id, len(event.delta))
 
-                        elif isinstance(event, EventImageGenerationDone):
-                            path = save_image_b64(event.b64)
-                            self.last_images.append(path)
-                            self.activity.record_file_change(path, "added", existed_before=False)
-                            log.debug("IMAGE saved %s", path)
-                            self._emit("image_saved", str(path))
+                            elif isinstance(event, EventToolCallDone):
+                                has_stream_output = True
+                                if event.call_id in func_calls:
+                                    func_calls[event.call_id]["arguments"] = event.full_args
+                                    func_calls[event.call_id]["completed"] = True
+                                log.debug("TOOL item.done call_id=%s chars=%d", event.call_id, len(event.full_args))
 
-                        # ── 串流結束，提取用量 ────────────────
-                        elif isinstance(event, EventUsage):
-                            self.total_tokens += event.total_tokens
-                            if event.input_tokens > 0:
-                                self.context_usage = budget.snapshot(
-                                    input_items, instructions, tools, actual_input_tokens=event.input_tokens
+                            elif isinstance(event, EventImageGenerationDone):
+                                has_stream_output = True
+                                path = save_image_b64(event.b64)
+                                self.last_images.append(path)
+                                self.activity.record_file_change(path, "added", existed_before=False)
+                                log.debug("IMAGE saved %s", path)
+                                self._emit("image_saved", str(path))
+
+                            # ── 串流結束，提取用量 ────────────────
+                            elif isinstance(event, EventUsage):
+                                self.total_tokens += event.total_tokens
+                                if event.input_tokens > 0:
+                                    self.context_usage = budget.snapshot(
+                                        input_items, instructions, tools, actual_input_tokens=event.input_tokens
+                                    )
+                except Exception as e:
+                    is_active_fn = getattr(engine, "is_reasoning_param_active", None)
+                    has_active_reasoning = (
+                        bool(is_active_fn(reasoning_param))
+                        if callable(is_active_fn)
+                        else (
+                            reasoning_param is not None
+                            and type(reasoning_param).__name__ not in ("NotGiven", "Omit")
+                            and bool(reasoning_param)
+                        )
+                    )
+                    calibrate_fn = getattr(engine, "calibrate_reasoning_capability_from_error", None)
+                    if (
+                        not reasoning_fallback_used
+                        and not has_stream_output
+                        and has_active_reasoning
+                        and callable(calibrate_fn)
+                    ):
+                        calibrated = calibrate_fn(e, effective_effort)
+                        if calibrated in ("model", "effort"):
+                            from pocket_agent.system.i18n import t
+
+                            reasoning_fallback_used = True
+                            reasoning_param = engine.format_reasoning_param("auto")
+                            if calibrated == "effort":
+                                notice = t(
+                                    "cli.reasoning_fallback_effort",
+                                    model=engine.model,
+                                    effort=str(effective_effort or "auto"),
                                 )
-            except Exception as e:
-                # 額度／用量類錯誤重試無意義；上下文超載亦不可偷偷自動重送，應立即向外拋出交由外層處理
-                if engine.is_non_retryable_error(e) or engine.is_context_overflow(e):
-                    raise
-                stream_consecutive_errors += 1
-                max_stream_retries = max(1, int(getattr(self, "max_stream_retries", DEFAULT_MAX_STREAM_RETRIES)))
-                if stream_consecutive_errors > max_stream_retries:
-                    log.error("連續錯誤過多，中斷代理執行：%s", e, exc_info=True)
-                    reason = " ".join(str(e).split())
-                    if len(reason) > 200:
-                        reason = reason[:200] + "…"
-                    return "", self._stopped_reply(
-                        "連續發生太多次執行錯誤，為保護系統穩定已自動中斷。\n\n"
-                        f"最後一次錯誤：{type(e).__name__}：{reason}"
-                        f"{self._build_interrupted_checkpoint_notice(input_items[initial_working_len:], reason)}"
+                            else:
+                                notice = t(
+                                    "cli.reasoning_fallback_model",
+                                    model=engine.model,
+                                    effort=str(effective_effort or "auto"),
+                                )
+                            log.warning(
+                                "模型 %s 不支援推理強度 %r（分類=%s），本輪改以預設模式重送：%s",
+                                engine.model,
+                                effective_effort,
+                                calibrated,
+                                e,
+                            )
+                            self._emit("system", notice)
+                            continue
+                    # 額度／用量類錯誤重試無意義；上下文超載亦不可偷偷自動重送，應立即向外拋出交由外層處理
+                    if engine.is_non_retryable_error(e) or engine.is_context_overflow(e):
+                        raise
+                    stream_consecutive_errors += 1
+                    max_stream_retries = max(1, int(getattr(self, "max_stream_retries", DEFAULT_MAX_STREAM_RETRIES)))
+                    if stream_consecutive_errors > max_stream_retries:
+                        log.error("連續錯誤過多，中斷代理執行：%s", e, exc_info=True)
+                        reason = " ".join(str(e).split())
+                        if len(reason) > 200:
+                            reason = reason[:200] + "…"
+                        return "", self._stopped_reply(
+                            "連續發生太多次執行錯誤，為保護系統穩定已自動中斷。\n\n"
+                            f"最後一次錯誤：{type(e).__name__}：{reason}"
+                            f"{self._build_interrupted_checkpoint_notice(input_items[initial_working_len:], reason)}"
+                        )
+                    log.warning(
+                        "串流連線遭遇異常，進行第 %d 次重試（最多 %d 次）：%s",
+                        stream_consecutive_errors,
+                        max_stream_retries,
+                        e,
                     )
-                log.warning(
-                    "串流連線遭遇異常，進行第 %d 次重試（最多 %d 次）：%s",
-                    stream_consecutive_errors,
-                    max_stream_retries,
-                    e,
-                )
-                self._emit(
-                    "thinking",
-                    f"\n[連線異常] 串流中斷或逾時，正在進行第 {stream_consecutive_errors}/{max_stream_retries} 次重試…",
-                )
-                if engine.is_invalid_tool_call_error(e):
-                    from pocket_agent.core.compaction import ensure_paired_tool_calls
+                    self._emit(
+                        "thinking",
+                        "\n[連線異常] 串流中斷或逾時，正在進行第 "
+                        f"{stream_consecutive_errors}/{max_stream_retries} 次重試…",
+                    )
+                    if engine.is_invalid_tool_call_error(e):
+                        from pocket_agent.core.compaction import ensure_paired_tool_calls
 
-                    input_items = ensure_paired_tool_calls(input_items)
-                    self.history = ensure_paired_tool_calls(self.history)
-                input_items = [
-                    m
-                    for m in input_items
-                    if not (
-                        isinstance(m, dict)
-                        and m.get("role") == "system"
-                        and "[System Error]" in str(m.get("content", ""))
+                        input_items = ensure_paired_tool_calls(input_items)
+                        self.history = ensure_paired_tool_calls(self.history)
+                    input_items = [
+                        m
+                        for m in input_items
+                        if not (
+                            isinstance(m, dict)
+                            and m.get("role") == "system"
+                            and "[System Error]" in str(m.get("content", ""))
+                        )
+                    ]
+                    err_msg = {"role": "system", "content": f"[System Error] 串流執行時發生例外：{e}。請換個方式重試。"}
+                    input_items.append(err_msg)
+                    base_sec = float(getattr(self, "stream_retry_base_sec", DEFAULT_STREAM_RETRY_BASE_SEC))
+                    backoff_sec = (
+                        min(base_sec * (2 ** (stream_consecutive_errors - 1)) + random.uniform(0.0, 0.25), 10.0)
+                        if base_sec > 0
+                        else 0.0
                     )
-                ]
-                err_msg = {"role": "system", "content": f"[System Error] 串流執行時發生例外：{e}。請換個方式重試。"}
-                input_items.append(err_msg)
-                base_sec = float(getattr(self, "stream_retry_base_sec", DEFAULT_STREAM_RETRY_BASE_SEC))
-                backoff_sec = (
-                    min(base_sec * (2 ** (stream_consecutive_errors - 1)) + random.uniform(0.0, 0.25), 10.0)
-                    if base_sec > 0
-                    else 0.0
-                )
-                await self._sleep_with_cancel(backoff_sec)
-                round_idx -= 1
+                    await self._sleep_with_cancel(backoff_sec)
+                    round_idx -= 1
+                    retry_round = True
+                    break
+                else:
+                    stream_consecutive_errors = 0
+                    input_items = [
+                        m
+                        for m in input_items
+                        if not (
+                            isinstance(m, dict)
+                            and m.get("role") == "system"
+                            and "[System Error]" in str(m.get("content", ""))
+                        )
+                    ]
+                    break
+
+            if retry_round:
                 continue
-            else:
-                stream_consecutive_errors = 0
-                input_items = [
-                    m
-                    for m in input_items
-                    if not (
-                        isinstance(m, dict)
-                        and m.get("role") == "system"
-                        and "[System Error]" in str(m.get("content", ""))
-                    )
-                ]
 
             thinking = "".join(thinking_chunks)
             text = "".join(text_chunks)

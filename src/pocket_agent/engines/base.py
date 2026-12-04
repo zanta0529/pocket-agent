@@ -1,7 +1,10 @@
+import logging
 import re
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Optional
+
+log = logging.getLogger("pocket-agent")
 
 DEFAULT_RATE_LIMIT_RESET_HEADERS: tuple[str, ...] = (
     "retry-after-ms",
@@ -24,6 +27,44 @@ _CONTEXT_LIMIT_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r">\s*([\d,]+)\s*maximum", re.IGNORECASE),
     re.compile(r"limit of\s*([\d,]+)\s*tokens", re.IGNORECASE),
 )
+
+_REASONING_CAPABILITY_TTL = 3600.0
+_REASONING_PARAM_RE = re.compile(
+    r"(?:reasoning_effort|reasoning\.effort|reasoning\s+effort|reasoning\s+parameter"
+    r"|['\"`]reasoning['\"`]|extra_body\.reasoning)",
+    re.IGNORECASE,
+)
+_REASONING_MODEL_UNSUPPORTED_RE = re.compile(
+    r"(?:does not support thinking|doesn't support thinking|thinking is not supported"
+    r"|not a reasoning model|only supported for reasoning|does not support reasoning"
+    r"|doesn't support reasoning|reasoning(?:_effort|\s+effort)?\s+is not supported"
+    r"|unknown parameter|unrecognized request argument|extra_forbidden"
+    r"|extra inputs are not permitted)",
+    re.IGNORECASE,
+)
+_REASONING_VALUE_REJECTED_RE = re.compile(
+    r"(?:invalid value|unsupported value|must be one of|allowed values|valid values"
+    r"|supported values|expected one of|unable to disable|cannot disable"
+    r"|cannot turn off|thinking cannot be disabled|budget cannot be 0)",
+    re.IGNORECASE,
+)
+_REASONING_REJECTION_RE = re.compile(
+    r"(?:unsupported|unknown|unrecognized|not supported|does not support|doesn't support"
+    r"|invalid|must be one of|expected|not allowed|disallowed|extra_forbidden"
+    r"|extra inputs are not permitted|cannot disable|unable to disable"
+    r"|cannot turn off|only supported for)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class ReasoningCapability:
+    """單一 (provider, base_url, model) 的推理強度能力快取項目。"""
+
+    supported: bool | None = None
+    allowed_efforts: frozenset[str] | None = None
+    rejected_efforts: frozenset[str] = frozenset()
+    expire_ts: float = 0.0
 
 
 @dataclass
@@ -158,6 +199,8 @@ class BaseEngine:
     _context_window_cache: dict[tuple[str, str, str], tuple[int, float]] = {}
     # (provider, base_url, model) -> RateLimitSnapshot
     _rate_limit_cache: dict[tuple[str, str, str], Any] = {}
+    # (provider, base_url, model) -> ReasoningCapability
+    _reasoning_capability_cache: dict[tuple[str, str, str], ReasoningCapability] = {}
 
     def __init__(self, client: Any, model: str, provider: str | None = None):
         self.client = client
@@ -306,6 +349,186 @@ class BaseEngine:
 
     def format_reasoning_param(self, reasoning_effort: str | None) -> Any:
         """將統一的 reasoning_effort ('auto'|'high'|'medium'|'low'|'none') 轉為供應商專屬參數。"""
+        return None
+
+    def get_reasoning_capability(self) -> ReasoningCapability | None:
+        """同步讀取目前模型的推理能力快取；過期或不存在時回傳 None。"""
+        cap = self._reasoning_capability_cache.get(self._cache_key())
+        if cap is not None and time.time() < cap.expire_ts:
+            return cap
+        return None
+
+    def record_reasoning_capability(
+        self,
+        *,
+        supported: bool | None = None,
+        allowed_efforts: set[str] | frozenset[str] | None = None,
+        rejected_effort: str | None = None,
+        ttl: float = _REASONING_CAPABILITY_TTL,
+    ) -> ReasoningCapability:
+        """寫入或合併目前模型的推理能力快取，預設 TTL 為 1 小時。"""
+        key = self._cache_key()
+        existing = self.get_reasoning_capability()
+
+        if supported is False:
+            new_supported: bool | None = False
+        elif supported is True:
+            new_supported = False if (existing is not None and existing.supported is False) else True
+        else:
+            new_supported = existing.supported if existing is not None else None
+
+        new_allowed = existing.allowed_efforts if existing is not None else None
+        if allowed_efforts is not None:
+            normalized_allowed = frozenset(
+                item.strip().lower() for item in allowed_efforts if isinstance(item, str) and item.strip()
+            )
+            if normalized_allowed:
+                new_allowed = new_allowed & normalized_allowed if new_allowed is not None else normalized_allowed
+
+        rejected_set = set(existing.rejected_efforts) if existing is not None else set()
+        if isinstance(rejected_effort, str):
+            norm_rejected = rejected_effort.strip().lower()
+            if norm_rejected and norm_rejected != "auto":
+                rejected_set.add(norm_rejected)
+
+        updated = ReasoningCapability(
+            supported=new_supported,
+            allowed_efforts=new_allowed,
+            rejected_efforts=frozenset(rejected_set),
+            expire_ts=time.time() + ttl,
+        )
+        self._reasoning_capability_cache[key] = updated
+        return updated
+
+    def is_reasoning_effort_supported(self, reasoning_effort: str | None) -> bool:
+        """依引擎旗標與模型快取判斷指定推理強度是否可送出。"""
+        effort = (reasoning_effort or "auto").strip().lower()
+        if effort in ("", "auto"):
+            return True
+        if not self.supports_reasoning_effort:
+            return False
+        cap = self.get_reasoning_capability()
+        if cap is None:
+            return True
+        if cap.supported is False:
+            return False
+        if effort in cap.rejected_efforts:
+            return False
+        if cap.allowed_efforts is not None and effort not in cap.allowed_efforts:
+            return False
+        return True
+
+    def resolve_reasoning_param(self, reasoning_effort: str | None) -> Any:
+        """依快取能力解析實際送出的推理參數；若已知不支援則自動略過。"""
+        effort = (reasoning_effort or "auto").strip().lower()
+        if effort not in ("", "auto") and not self.is_reasoning_effort_supported(effort):
+            log.debug(
+                "模型 %s（%s）已知不支援推理強度 %r，自動略過推理參數。",
+                self.model,
+                getattr(self, "provider_name", type(self).__name__),
+                effort,
+            )
+            return self.format_reasoning_param("auto")
+        return self.format_reasoning_param(reasoning_effort)
+
+    def is_reasoning_param_active(self, reasoning_param: Any) -> bool:
+        """判斷目前解析後的推理參數是否會實際隨請求送出。"""
+        if reasoning_param is None or type(reasoning_param).__name__ in ("NotGiven", "Omit"):
+            return False
+        return bool(reasoning_param)
+
+    def classify_reasoning_error(self, exc: Exception, effort: str | None = None) -> str | None:
+        """分類推理強度相關 HTTP 400/422 錯誤：回傳 'model'、'effort' 或 None。"""
+        if getattr(exc, "status_code", None) not in (400, 422):
+            return None
+        if self.is_context_overflow(exc) or self.is_invalid_tool_call_error(exc):
+            return None
+
+        err_data, clean_msg = self.extract_error_payload(exc)
+        err_dict = err_data if isinstance(err_data, dict) else {}
+        param = str(getattr(exc, "param", None) or err_dict.get("param") or "").strip().lower()
+        code = str(getattr(exc, "code", None) or err_dict.get("code") or "").strip().lower()
+        msg = f"{clean_msg}\n{exc}".lower()
+        effort_norm = (effort or "auto").strip().lower()
+
+        if code == "model_not_found" or "model_not_found" in msg or "model does not exist" in msg:
+            return None
+
+        if any(
+            tok in msg for tok in ("does not support thinking", "doesn't support thinking", "thinking is not supported")
+        ):
+            return "model"
+
+        thinking_disable_hits = effort_norm == "none" and any(
+            tok in msg
+            for tok in (
+                "thinking cannot be disabled",
+                "cannot disable thinking",
+                "unable to disable thinking",
+                "cannot turn off thinking",
+            )
+        )
+        if thinking_disable_hits:
+            return "effort"
+
+        param_hits = any(tok in param for tok in ("reasoning_effort", "reasoning"))
+        msg_hits = bool(_REASONING_PARAM_RE.search(msg))
+        if not (param_hits or msg_hits):
+            return None
+
+        allowed_codes = {
+            "unknown_parameter",
+            "unsupported_parameter",
+            "unsupported_value",
+            "invalid_value",
+            "invalid_request_error",
+            "3051",
+            "validation_error",
+        }
+        if code not in allowed_codes and not _REASONING_REJECTION_RE.search(msg):
+            return None
+
+        is_value_rejected = code in ("unsupported_value", "invalid_value") or bool(
+            _REASONING_VALUE_REJECTED_RE.search(msg)
+        )
+        if (
+            code in ("unknown_parameter", "unsupported_parameter")
+            or _REASONING_MODEL_UNSUPPORTED_RE.search(msg)
+            or any(
+                tok in msg
+                for tok in (
+                    "not supported with this model",
+                    "not supported for this model",
+                    "not supported by this model",
+                )
+            )
+        ):
+            if is_value_rejected and effort_norm not in ("", "auto"):
+                return "effort"
+            return "model"
+
+        if effort_norm not in ("", "auto") and (
+            is_value_rejected or f"'{effort_norm}'" in msg or f'"{effort_norm}"' in msg
+        ):
+            return "effort"
+
+        if effort_norm == "none":
+            return "effort"
+        return "model"
+
+    def is_unsupported_reasoning_error(self, exc: Exception, effort: str | None = None) -> bool:
+        """判斷例外是否為推理強度參數不被支援或強度值被拒絕的錯誤。"""
+        return self.classify_reasoning_error(exc, effort=effort) is not None
+
+    def calibrate_reasoning_capability_from_error(self, exc: Exception, effort: str | None) -> str | None:
+        """依據供應商 400/422 錯誤自動校準模型推理能力快取。"""
+        kind = self.classify_reasoning_error(exc, effort=effort)
+        if kind == "model":
+            self.record_reasoning_capability(supported=False)
+            return "model"
+        if kind == "effort":
+            self.record_reasoning_capability(rejected_effort=effort)
+            return "effort"
         return None
 
     async def stream_chat(

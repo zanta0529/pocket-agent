@@ -110,7 +110,9 @@
     "history_attachment_tag": "[Attachment: {name}]",
     "history_images_tag": "[Image × {count}]",
     "history_code_search_notice": "(Injected code-search context: {query})",
-    "history_code_search_generic": "(Injected code-search context)"
+    "history_code_search_generic": "(Injected code-search context)",
+    "reasoning_fallback_model": "ℹ Model {model} does not support reasoning_effort (configured: {effort}); retrying this turn with model defaults and auto-skipping subsequent requests.",
+    "reasoning_fallback_effort": "ℹ Model {model} does not support reasoning effort '{effort}'; retrying this turn with model defaults and auto-skipping this level."
   },
   "confirmation": {
     "accept_edits_enabled": "✓ Accept-edits mode enabled: file edits will be auto-allowed for this session",

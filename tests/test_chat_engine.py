@@ -423,6 +423,8 @@ def test_cloud_engines_fetch_context_window_and_cache(
         ),
         (AzureEngine, "o4-mini", None, "medium", {"reasoning_effort": "medium"}),
         (SambaNovaEngine, "GLM-5.3", None, "high", {"reasoning_effort": "high"}),
+        (OllamaChatEngine, "gpt-oss:20b", {"reasoning_effort": "none"}, "high", {"reasoning_effort": "high"}),
+        (MistralEngine, "mistral-large-latest", {"reasoning_effort": "none"}, "high", {"reasoning_effort": "high"}),
     ],
 )
 def test_cloud_engines_reasoning_params_and_stream_options(engine_cls, model, none_extra, level, expected_extra):
@@ -464,6 +466,44 @@ def test_cloud_engines_reasoning_params_and_stream_options(engine_cls, model, no
         else:
             assert "stream_options" not in call_kwargs
         assert any(isinstance(e, EventUsage) and e.total_tokens == 150 and e.input_tokens == 120 for e in events)
+        assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+def test_chat_engine_streams_structured_thinking_and_text_content_blocks():
+    """驗證 MistralEngine / StandardChatCompletionsEngine 可解析結構化 thinking/text 區塊清單。"""
+
+    async def _run():
+        chunks = [
+            _make_chunk(
+                content=[
+                    {"type": "thinking", "thinking": [{"type": "text", "text": "step 1 "}]},
+                    SimpleNamespace(type="thinking", thinking=[SimpleNamespace(type="text", text="step 2")]),
+                ]
+            ),
+            _make_chunk(
+                content=[
+                    {"type": "text", "text": "hello "},
+                    SimpleNamespace(type="text", text="<think>inner</think>world"),
+                    {"type": "unknown_block", "data": "ignored"},
+                ],
+                finish_reason="stop",
+            ),
+        ]
+        fake_stream = _AsyncChunkStream(chunks)
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(return_value=fake_stream)
+
+        engine = MistralEngine(client=mock_client, model="mistral-large-latest")
+        events = [
+            ev async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+
+        thinking = [ev.delta for ev in events if isinstance(ev, EventThinking)]
+        texts = [ev.delta for ev in events if isinstance(ev, EventText)]
+        assert thinking == ["step 1 ", "step 2", "inner"]
+        assert texts == ["hello ", "world"]
         assert fake_stream.closed is True
 
     asyncio.run(_run())

@@ -129,10 +129,9 @@ def _step_login(provider: str) -> None:
 
 
 def _provider_supports_reasoning(provider: str) -> bool:
-    from pocket_agent.engines.factory import ENGINE_MAP
+    from pocket_agent.engines.factory import provider_supports_reasoning
 
-    engine_cls = ENGINE_MAP.get(provider.lower())
-    return bool(getattr(engine_cls, "supports_reasoning_effort", False))
+    return provider_supports_reasoning(provider)
 
 
 def _prompt_valid_model_name(prompt_key: str) -> str:

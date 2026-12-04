@@ -110,7 +110,9 @@
     "history_attachment_tag": "[附件：{name}]",
     "history_images_tag": "[圖片 × {count}]",
     "history_code_search_notice": "（已注入程式碼檢索上下文：{query}）",
-    "history_code_search_generic": "（已注入程式碼檢索上下文）"
+    "history_code_search_generic": "（已注入程式碼檢索上下文）",
+    "reasoning_fallback_model": "ℹ 模型 {model} 不支援推理強度參數（已設定：{effort}），本輪改以模型預設模式重送，後續將自動略過。",
+    "reasoning_fallback_effort": "ℹ 模型 {model} 不支援推理強度 {effort}，本輪改以模型預設模式重送，後續將自動略過此強度。"
   },
   "confirmation": {
     "accept_edits_enabled": "✓ 已啟用 Accept-edits 模式：本次對話自動允許檔案編輯",

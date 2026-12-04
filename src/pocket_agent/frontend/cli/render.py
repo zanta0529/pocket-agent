@@ -247,21 +247,29 @@ def _toolbar_display_width(text: str) -> int:
 
 
 def toolbar(state: CliState, width: int) -> FormattedText:
+    from pocket_agent.engines.factory import provider_supports_reasoning
     from pocket_agent.system.i18n import t
 
     width = max(0, width)
     if width <= 0:
         return FormattedText([("", "")])
 
+    supports_reasoning = provider_supports_reasoning(getattr(state, "provider", None))
     if getattr(state, "auto_route_enabled", False):
         p_m = getattr(state, "planner_model", "") or state.model
         e_m = getattr(state, "executor_model", "") or state.model
-        p_e = _short_effort(getattr(state, "planner_effort", "auto"))
-        e_e = _short_effort(getattr(state, "executor_effort", "auto"))
-        model_part = plain(f"⚡ {state.provider} · {p_m} ({p_e}) → {e_m} ({e_e})")
+        if supports_reasoning:
+            p_e = _short_effort(getattr(state, "planner_effort", "auto"))
+            e_e = _short_effort(getattr(state, "executor_effort", "auto"))
+            model_part = plain(f"⚡ {state.provider} · {p_m} ({p_e}) → {e_m} ({e_e})")
+        else:
+            model_part = plain(f"⚡ {state.provider} · {p_m} → {e_m}")
     else:
-        reasoning_val = str(getattr(state, "reasoning_effort", "auto") or "auto").strip().capitalize()
-        model_part = plain(f"{state.provider} · {state.model} ({reasoning_val})")
+        if supports_reasoning:
+            reasoning_val = str(getattr(state, "reasoning_effort", "auto") or "auto").strip().capitalize()
+            model_part = plain(f"{state.provider} · {state.model} ({reasoning_val})")
+        else:
+            model_part = plain(f"{state.provider} · {state.model}")
 
     status_parts: list[str] = []
     ctx_used = getattr(state, "context_used_tokens", 0)
