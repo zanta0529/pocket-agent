@@ -267,13 +267,24 @@ _NETDIAG_CONFIRM_POLICY = ConfirmationPolicy(
     allow_allowlist=False,
     allowlist_blocked_key="confirmation.netdiag_allowlist_blocked",
 )
-_FS_EDIT_PREFIXES: tuple[str, ...] = (
-    "建立新檔：",
-    "修改檔案：",
-    "覆寫既有檔案：",
-    "附加內容至檔案：",
-    "局部修改檔案：",
-)
+# 內部字首（由 tools/fs.py 產生，供判定檔案編輯）對應顯示用語系鍵；字首本身不可翻譯。
+_FS_EDIT_PREFIX_KEYS: dict[str, str] = {
+    "建立新檔：": "confirmation.fs_action_create",
+    "修改檔案：": "confirmation.fs_action_modify",
+    "覆寫既有檔案：": "confirmation.fs_action_overwrite",
+    "附加內容至檔案：": "confirmation.fs_action_append",
+    "局部修改檔案：": "confirmation.fs_action_replace",
+}
+_FS_EDIT_PREFIXES: tuple[str, ...] = tuple(_FS_EDIT_PREFIX_KEYS)
+
+
+def _localize_fs_edit_text(command: str) -> str:
+    """將檔案編輯確認字串的內部中文字首轉為目前語系的顯示文字。"""
+    for prefix, key in _FS_EDIT_PREFIX_KEYS.items():
+        if command.startswith(prefix):
+            return t(key) + command[len(prefix) :]
+    return command
+
 
 _MCP_CONFIRM_SPECS: dict[str, _McpConfirmSpec] = {
     "github_create_pr": _McpConfirmSpec(_format_github_create_pr, _PR_CONFIRM_POLICY),
@@ -334,8 +345,9 @@ class ConfirmationBridge:
             return args_tuple[0]
         if len(args_tuple) == 1 and isinstance(args_tuple[0], str):
             cmd = args_tuple[0]
-            policy = _FS_EDIT_POLICY if ConfirmationBridge._is_fs_edit(cmd) else _DEFAULT_POLICY
-            return ConfirmationRequest(display_text=cmd, policy=policy)
+            if ConfirmationBridge._is_fs_edit(cmd):
+                return ConfirmationRequest(display_text=_localize_fs_edit_text(cmd), policy=_FS_EDIT_POLICY)
+            return ConfirmationRequest(display_text=cmd, policy=_DEFAULT_POLICY)
         if len(args_tuple) == 2 and isinstance(args_tuple[0], str) and isinstance(args_tuple[1], dict):
             tool_name, payload = args_tuple[0], args_tuple[1]
             _, raw_tool = parse_mcp_tool_name(tool_name)
