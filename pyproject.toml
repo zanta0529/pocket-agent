@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0.0", "wheel"]
+requires = ["setuptools>=64.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -47,7 +47,10 @@ pocket = "pocket_agent.main:main"
 pocket-agent = "pocket_agent.main:main"
 
 [tool.setuptools.dynamic]
-dependencies = {file = ["requirements.txt"]}
+dependencies = {file = ["requirements.in"]}
+
+[tool.setuptools.package-data]
+pocket_agent = ["locales/**/*.json"]
 
 [tool.ruff]
 # 與您的 .editorconfig 和 .prettierrc 保持一致

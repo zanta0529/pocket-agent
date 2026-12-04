@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from pocket_agent.system import config as config_mod
+from pocket_agent.system import paths as paths_mod
 from pocket_agent.system.paths import (
     DEFAULT_SCRATCH_SESSION_ID,
     delete_session_scratch,
@@ -119,3 +120,40 @@ def test_config_singleton_state_does_not_leak_across_tests(monkeypatch: pytest.M
     """前一測試對全域 config 單例的寫入不得外洩至後續測試。"""
     monkeypatch.delenv("POCKET_AGENT_LOG_LEVEL", raising=False)
     assert config_mod.config.get("system.log_level") == "WARNING"
+
+
+def test_installed_package_paths_and_mode_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """驗證開發模式、wheel 安裝模式、可攜版與 PyInstaller 的路徑與優先序判定。"""
+    assert paths_mod.is_installed_package() is False
+    assert paths_mod.is_packaged() is False
+    assert paths_mod.bundle_dir() == REPO_ROOT
+
+    bundled = tmp_path / "_bundled"
+    bundled.mkdir()
+    user_home = tmp_path / "user"
+
+    monkeypatch.setattr(paths_mod, "_bundled_assets_dir", lambda: bundled)
+    monkeypatch.setattr(paths_mod, "is_frozen", lambda: False)
+    monkeypatch.setattr(paths_mod, "is_portable", lambda: False)
+    monkeypatch.setattr(paths_mod, "user_dir", lambda: user_home)
+
+    assert paths_mod.is_installed_package() is True
+    assert paths_mod.is_packaged() is True
+    assert paths_mod.bundle_dir() == bundled
+    assert paths_mod.mcp_config_path() == user_home / "mcp_config.yaml"
+    assert paths_mod.env_path() == user_home / ".env"
+    assert paths_mod.mcp_example_path() == bundled / "mcp_config.example.yaml"
+
+    # 可攜版優先於 wheel 安裝判定
+    monkeypatch.setattr(paths_mod, "is_portable", lambda: True)
+    assert paths_mod.is_installed_package() is False
+    assert paths_mod.is_packaged() is True
+
+    # PyInstaller (frozen) 優先於其餘模式
+    meipass_dir = tmp_path / "meipass"
+    monkeypatch.setattr(paths_mod, "is_portable", lambda: False)
+    monkeypatch.setattr(paths_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass_dir), raising=False)
+    assert paths_mod.is_installed_package() is False
+    assert paths_mod.is_packaged() is True
+    assert paths_mod.bundle_dir() == meipass_dir
