@@ -1,7 +1,9 @@
 """一鍵安裝腳本與發布校驗流程靜態回歸測試。"""
 
+import importlib.util
 import tomllib
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER_DIR = REPO_ROOT / "build_scripts"
@@ -89,3 +91,59 @@ def test_legacy_launchers_require_python_314():
         text = (REPO_ROOT / name).read_text(encoding="utf-8")
         assert "3.11+" not in text
         assert "3.14+" in text
+
+
+def test_pyproject_and_manifest_support_git_pip_install():
+    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "setuptools>=64.0.0" in data["build-system"]["requires"]
+    assert data["tool"]["setuptools"]["dynamic"]["dependencies"] == {"file": ["requirements.in"]}
+    package_data = data["tool"]["setuptools"]["package-data"]["pocket_agent"]
+    assert "locales/**/*.json" in package_data
+
+    manifest_path = REPO_ROOT / "MANIFEST.in"
+    assert manifest_path.is_file()
+    manifest_text = manifest_path.read_text(encoding="utf-8")
+    for expected in (
+        "requirements.in",
+        "src/pocket_agent/locales",
+        "subagents",
+        "mcp_servers",
+        "mcp_config.example.yaml",
+        ".env.example",
+    ):
+        assert expected in manifest_text
+
+
+def test_setup_py_bundles_runtime_assets_and_skips_editable(tmp_path: Path):
+    spec = importlib.util.spec_from_file_location("pocket_agent_setup", REPO_ROOT / "setup.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    bundled_dir = tmp_path / "_bundled"
+    copied = mod.copy_bundled_assets(REPO_ROOT, bundled_dir)
+    assert copied
+
+    assert (bundled_dir / "subagents" / "finder.md").is_file()
+    assert (bundled_dir / "subagents" / "researcher.md").is_file()
+    assert (bundled_dir / "subagents" / "verifier.md").is_file()
+    assert not (bundled_dir / "subagents" / ".gitkeep").exists()
+
+    assert (bundled_dir / "mcp_servers" / "github_mcp.py").is_file()
+    assert (bundled_dir / "mcp_servers" / "_shared" / "bootstrap.py").is_file()
+    assert (bundled_dir / "mcp_servers" / "rhel" / "ssh_client.py").is_file()
+    assert not (bundled_dir / "mcp_servers" / "README.md").exists()
+    assert not any("__pycache__" in p.parts for p in bundled_dir.rglob("*"))
+
+    assert (bundled_dir / "mcp_config.example.yaml").is_file()
+    assert (bundled_dir / ".env.example").is_file()
+
+    # editable 模式不應複製 _bundled 資源，避免污染 src/
+    cmd = mod._BuildPyWithBundledAssets.__new__(mod._BuildPyWithBundledAssets)
+    cmd.initialize_options()
+    cmd.editable_mode = True
+    cmd.build_lib = str(tmp_path / "editable_lib")
+    with patch.object(mod.build_py, "run"):
+        cmd.run()
+    assert cmd._bundled_outputs == []
+    assert not (tmp_path / "editable_lib" / "pocket_agent" / "_bundled").exists()

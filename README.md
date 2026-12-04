@@ -95,6 +95,26 @@ Ideal for air-gapped or strictly managed Windows enterprise environments where r
 
 </details>
 
+<details>
+<summary><strong>Install via pip / pipx / uv tool (Git)</strong></summary>
+
+Requires **Python 3.14+** and **Git** installed locally. Choose one of the following (isolated `uv tool` or `pipx` is recommended):
+
+```bash
+# uv tool (recommended)
+uv tool install git+https://github.com/zanta0529/pocket-agent
+
+# pipx
+pipx install git+https://github.com/zanta0529/pocket-agent
+
+# pip (inside a virtual environment or system Python)
+pip install git+https://github.com/zanta0529/pocket-agent
+```
+
+> 💡 **Upgrade & Coexistence Notes**: Upgrade by re-running the corresponding tool's upgrade command (e.g., `uv tool upgrade pocket-agent`, `pipx upgrade pocket-agent`, or `pip install --upgrade git+https://github.com/zanta0529/pocket-agent`); `/update` inside the CLI applies only to Windows Modern Portable builds. Avoid mixing this method with the One-Line Install on the same machine so `PATH` does not contain duplicate `pocket` commands.
+
+</details>
+
 > 🛠️ **Installing from source for development?** See [Development & Contributing](#️-development--contributing).
 
 ---

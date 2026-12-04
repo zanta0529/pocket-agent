@@ -1,0 +1,6 @@
+include requirements.in
+include mcp_config.example.yaml
+include .env.example
+recursive-include src/pocket_agent/locales *.json
+recursive-include subagents *.md
+recursive-include mcp_servers *.py

@@ -250,6 +250,24 @@ def _resolve_is_sensitive(name: str, spec: dict) -> bool:
     )
 
 
+def _is_encrypted_ssh_key(key_path: str) -> bool:
+    """唯讀偵測 SSH 私鑰是否加密；相容原始碼、可攜版與 wheel 隨附之 mcp_servers。"""
+    try:
+        from mcp_servers.rhel.ssh_client import is_encrypted_private_key
+    except ImportError:
+        bundled_root = bundle_dir()
+        if not (bundled_root / "mcp_servers").is_dir():
+            return False
+        bundled_str = str(bundled_root)
+        if bundled_str not in sys.path:
+            sys.path.insert(0, bundled_str)
+        try:
+            from mcp_servers.rhel.ssh_client import is_encrypted_private_key
+        except ImportError:
+            return False
+    return bool(is_encrypted_private_key(key_path))
+
+
 def resolve_mcp_server_mode(spec: Any, server_name: str | None = None) -> str:
     """解析 mcp_config.yaml 單一 server 啟用模式：'eager' | 'lazy' | 'disabled'。"""
     if not isinstance(spec, dict):
@@ -800,13 +818,8 @@ class MCPManager:
             missing.append(env_key)
 
         if has_key and not resolved.get("RHEL_SSH_KEY_PASSPHRASE") and not resolved.get("RHEL_SSH_PASSWORD"):
-            try:
-                from mcp_servers.rhel.ssh_client import is_encrypted_private_key
-
-                if is_encrypted_private_key(resolved["RHEL_SSH_KEY_PATH"]):
-                    missing.append("RHEL_SSH_KEY_PASSPHRASE")
-            except ImportError:
-                pass
+            if _is_encrypted_ssh_key(resolved["RHEL_SSH_KEY_PATH"]):
+                missing.append("RHEL_SSH_KEY_PASSPHRASE")
 
         if missing and self.on_prompt_conn is not None:
             raw_prompted = await run_sync(self.on_prompt_conn, entry.server_name, missing)

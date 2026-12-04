@@ -1,11 +1,11 @@
 """執行環境路徑：區分「唯讀的隨附資源」與「可寫的使用者資料」。
 
-開發模式下 bundle 就是 repo 根目錄；PyInstaller 打包後兩者分家：
+開發模式下 bundle 就是 repo 根目錄；PyInstaller、可攜版與 wheel 安裝模式下兩者分家：
 
-    bundle_dir()   → <exe 目錄>/_internal   唯讀，隨程式發佈
+    bundle_dir()   → 唯讀，隨程式發佈（_MEIPASS / app / _bundled）
     user_dir()     → ~/.pocket-agent            可寫，使用者自己的東西
 
-之所以要分，是因為打包後 bundle 內容會被 exe 一起覆蓋更新，
+之所以要分，是因為打包後 bundle 內容會隨更新覆蓋，
 寫進去的東西下次升級就沒了；而且部分環境的程式目錄不可寫。
 凡是執行期會被寫入的檔案（mcp_config.yaml、plugin 裝進來的
 skills/commands/agents）一律走 user_dir()。
@@ -61,6 +61,16 @@ def session_scope(session_id: str | None) -> Iterator[None]:
         _active_session_id.reset(token)
 
 
+def _package_dir() -> Path:
+    """目前 pocket_agent 套件目錄（src/pocket_agent 或 site-packages/pocket_agent）。"""
+    return Path(__file__).resolve().parent.parent
+
+
+def _bundled_assets_dir() -> Path:
+    """wheel 安裝模式下的隨附唯讀資源目錄（pocket_agent/_bundled）。"""
+    return _package_dir() / "_bundled"
+
+
 def is_frozen() -> bool:
     """是否為 PyInstaller 打包後的執行檔。"""
     return getattr(sys, "frozen", False)
@@ -75,19 +85,26 @@ def is_portable() -> bool:
     return (Path(__file__).resolve().parent.parent.parent.parent / "PORTABLE").exists()
 
 
+def is_installed_package() -> bool:
+    """是否為透過 pip / pipx / uv tool 安裝至 site-packages 的 wheel 發行版。"""
+    return not is_frozen() and not is_portable() and _bundled_assets_dir().is_dir()
+
+
 def is_packaged() -> bool:
-    """是否為「發給使用者的成品」（PyInstaller 或可攜版皆算）。
+    """是否為「發給使用者的成品」（PyInstaller、可攜版或 wheel 安裝版皆算）。
 
     成品的程式目錄視同唯讀：可能放在共用磁碟，而且升級時整包
     替換，寫在裡面的東西會消失。
     """
-    return is_frozen() or is_portable()
+    return is_frozen() or is_portable() or is_installed_package()
 
 
 def bundle_dir() -> Path:
-    """唯讀隨附資源的根目錄（GUI 圖檔、內建 skills/commands/agents）。"""
+    """唯讀隨附資源的根目錄（內建 subagents、mcp_servers 與範本檔）。"""
     if is_frozen():
         return Path(sys._MEIPASS)
+    if is_installed_package():
+        return _bundled_assets_dir()
     return Path(__file__).resolve().parent.parent.parent.parent
 
 

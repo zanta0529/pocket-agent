@@ -95,6 +95,26 @@
 
 </details>
 
+<details>
+<summary><strong>透過 pip / pipx / uv tool 從 Git 安裝</strong></summary>
+
+需預先在本機安裝 **Python 3.14+** 與 **Git**，可依習慣擇一安裝（建議優先使用隔離環境 `uv tool` 或 `pipx`）：
+
+```bash
+# uv tool（推薦）
+uv tool install git+https://github.com/zanta0529/pocket-agent
+
+# pipx
+pipx install git+https://github.com/zanta0529/pocket-agent
+
+# pip（於虛擬環境或本機 Python 安裝）
+pip install git+https://github.com/zanta0529/pocket-agent
+```
+
+> 💡 **升級與並存提醒**：升級時請重新執行對應工具的升級指令（如 `uv tool upgrade pocket-agent`、`pipx upgrade pocket-agent` 或 `pip install --upgrade git+https://github.com/zanta0529/pocket-agent`）；CLI 內的 `/update` 僅適用 Windows Modern Portable 版。請避免與「一鍵安裝」混裝於同一台機器，以免 `PATH` 上同時存在兩份 `pocket` 指令。
+
+</details>
+
 > 🛠️ **想從原始碼進行二次開發或貢獻？** 請參閱 [開發與貢獻](#️-開發與貢獻-development--contributing)。
 
 ---
