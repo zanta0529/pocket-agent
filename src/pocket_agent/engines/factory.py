@@ -48,6 +48,14 @@ ENGINE_MAP = {
 }
 
 
+def provider_supports_reasoning(provider: str | None) -> bool:
+    """查詢指定供應商對應引擎是否支援傳遞 reasoning_effort 參數。"""
+    if not provider:
+        return False
+    engine_cls = ENGINE_MAP.get(str(provider).strip().lower())
+    return bool(getattr(engine_cls, "supports_reasoning_effort", False))
+
+
 def _matches_host(host: str, domain: str) -> bool:
     """嚴格比對主機名稱是否為指定網域或其子網域，避免不完整 URL 子字串比對漏洞。"""
     return host == domain or host.endswith(f".{domain}")

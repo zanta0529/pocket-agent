@@ -31,12 +31,19 @@ async def switch_model(
     if callable(getattr(type(agent), "_prune_stale_model_engines", None)):
         agent._prune_stale_model_engines()
     if was_auto_route:
+        from pocket_agent.system.constants import DEFAULT_REASONING_EFFORT, VALID_REASONING_EFFORTS
+
+        raw_effort = config.get("system.reasoning_effort")
+        cleaned_effort = str(raw_effort).strip().lower() if raw_effort else DEFAULT_REASONING_EFFORT
+        restored_effort = cleaned_effort if cleaned_effort in VALID_REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
         if callable(getattr(type(agent), "set_auto_route", None)):
             agent.set_auto_route(None)
         else:
             agent.auto_route = None
+            agent.reasoning_effort = restored_effort
         state.auto_route_enabled = False
         state.active_phase = None
+        state.reasoning_effort = getattr(agent, "reasoning_effort", restored_effort)
     state.provider, state.model = provider, model
     config.set("active_provider", provider)
     config.set("active_model", model)
@@ -117,10 +124,17 @@ async def switch_auto_route(
 
 
 def _provider_supports_reasoning(provider: str) -> bool:
-    from pocket_agent.engines.factory import ENGINE_MAP
+    from pocket_agent.engines.factory import provider_supports_reasoning
 
-    engine_cls = ENGINE_MAP.get(provider.lower())
-    return bool(getattr(engine_cls, "supports_reasoning_effort", False))
+    return provider_supports_reasoning(provider)
+
+
+def _agent_supports_reasoning(agent: object, state: object) -> bool:
+    if agent is not None:
+        flag = getattr(agent, "supports_reasoning_effort", None)
+        if isinstance(flag, bool):
+            return flag
+    return _provider_supports_reasoning(str(getattr(state, "provider", "") or ""))
 
 
 async def _choose_role_model(ctx: CommandContext, prompt_key: str, models: list[str]) -> str | None:
@@ -425,6 +439,11 @@ class ReasoningCommand(CliCommand):
     )
 
     async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
+        if not _agent_supports_reasoning(ctx.agent, ctx.state):
+            provider = str(getattr(ctx.state, "provider", "") or getattr(ctx.agent, "provider", "") or "")
+            ctx.renderer.message(t("system_cmd.auto_route_reasoning_unsupported", provider=provider), "yellow")
+            return CommandResult()
+
         from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig, save_auto_route_profile
         from pocket_agent.system.constants import VALID_REASONING_EFFORTS
 

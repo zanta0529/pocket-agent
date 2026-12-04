@@ -69,6 +69,7 @@ from pocket_agent.system.constants import (
     LOG_FILE_MAX_BYTES,
     MCP_ACTIVATE_TOOL,
     PROVIDER_OPENAI,
+    VALID_REASONING_EFFORTS,
     WEB_RESEARCH_HARD_LIMIT,
     WEB_RESEARCH_SOFT_LIMIT,
 )
@@ -320,9 +321,14 @@ class Agent:
         """啟用或停用 Auto-Route 雙模型路由組態，並驗證同供應商不變量。"""
         self._prune_stale_model_engines()
         if cfg is None:
+            from pocket_agent.system.config import config as active_config
+
             self.auto_route = None
             self._active_phase = None
             self._phase_signal = None
+            raw_effort = active_config.get("system.reasoning_effort")
+            cleaned = str(raw_effort).strip().lower() if raw_effort else DEFAULT_REASONING_EFFORT
+            self.reasoning_effort = cleaned if cleaned in VALID_REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
             return
 
         current_provider = (self.provider or self.engine.provider_name or "").strip().lower()
@@ -704,7 +710,7 @@ class Agent:
         self,
         system_prompt: str,
         *,
-        reasoning_effort: str = "none",
+        reasoning_effort: str = DEFAULT_REASONING_EFFORT,
         model: str | None = None,
         allowed_tools: list[str] | None = None,
         max_tool_rounds: int | None = None,
@@ -1420,7 +1426,7 @@ class Agent:
                 "你是一個專業的報告彙整助手。請閱讀以下由多個平行子代理回傳的獨立原始報告，"
                 "並為使用者彙整成一份結構清晰、去蕪存菁的最終總結報告。請直接輸出報告內容，不需多餘的問候語。"
             ),
-            reasoning_effort="none",
+            reasoning_effort=DEFAULT_REASONING_EFFORT,
             allowed_tools=[],
         )
         try:

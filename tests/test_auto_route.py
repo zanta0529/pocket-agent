@@ -1460,3 +1460,177 @@ def test_model_menu_skips_reasoning_for_unsupported_provider_and_env_max_replans
     assert loaded.planner == RoleModelConfig("qwen3:8b", "auto")
     assert loaded.executor == RoleModelConfig("qwen3:4b", "auto")
     assert loaded.max_replans == 5
+
+
+def test_reasoning_command_rejects_unsupported_provider_in_single_and_auto_route_mode(tmp_path, monkeypatch):
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("system.reasoning_effort", "medium")
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    agent = Agent(
+        client=MagicMock(),
+        mcp=_make_dummy_mcp(),
+        model="qwen3:8b",
+        provider="ollama",
+    )
+    state = CliState("ollama", "qwen3:8b", reasoning_effort="medium")
+    reader = SimpleNamespace(choose=AsyncMock())
+    renderer = Mock()
+    handler = CommandHandler(agent, state, reader, renderer, [])
+
+    asyncio.run(handler.dispatch("/reasoning high"))
+    asyncio.run(handler.dispatch("/reasoning"))
+
+    reader.choose.assert_not_awaited()
+    assert agent.reasoning_effort == "medium"
+    assert state.reasoning_effort == "medium"
+    assert isolated.get("system.reasoning_effort") == "medium"
+    expected_msg = t("system_cmd.auto_route_reasoning_unsupported", provider="ollama")
+    assert renderer.message.call_args_list == [
+        ((expected_msg, "yellow"),),
+        ((expected_msg, "yellow"),),
+    ]
+
+    cfg = AutoRouteConfig(
+        provider="ollama",
+        planner=RoleModelConfig("qwen3:8b", "auto"),
+        executor=RoleModelConfig("qwen3:4b", "auto"),
+    )
+    save_auto_route_profile(cfg)
+    agent.set_auto_route(cfg)
+    state.auto_route_enabled = True
+    state.planner_model = "qwen3:8b"
+    state.executor_model = "qwen3:4b"
+    renderer.message.reset_mock()
+
+    asyncio.run(handler.dispatch("/reasoning planner high"))
+    asyncio.run(handler.dispatch("/reasoning"))
+
+    reader.choose.assert_not_awaited()
+    assert renderer.message.call_args_list == [
+        ((expected_msg, "yellow"),),
+        ((expected_msg, "yellow"),),
+    ]
+    assert load_auto_route_profile("ollama") == cfg
+
+
+def test_toolbar_and_reasoning_completer_hide_effort_for_unsupported_provider():
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from pocket_agent.frontend.cli.input import SlashCommandCompleter
+
+    ollama_single = fragment_list_to_text(toolbar(CliState("ollama", "qwen3:8b", reasoning_effort="high"), 120))
+    assert "ollama · qwen3:8b" in ollama_single
+    assert "(High)" not in ollama_single
+
+    ollama_ar = fragment_list_to_text(
+        toolbar(
+            CliState(
+                "ollama",
+                "qwen3:8b",
+                auto_route_enabled=True,
+                planner_model="qwen3:8b",
+                planner_effort="high",
+                executor_model="qwen3:4b",
+                executor_effort="medium",
+            ),
+            120,
+        )
+    )
+    assert "⚡ ollama · qwen3:8b → qwen3:4b" in ollama_ar
+    assert "(H)" not in ollama_ar
+    assert "(M)" not in ollama_ar
+    assert "(A)" not in ollama_ar
+
+    openai_single = fragment_list_to_text(
+        toolbar(CliState(PROVIDER_OPENAI, "gpt-6.2-astra", reasoning_effort="high"), 120)
+    )
+    assert "openai · gpt-6.2-astra (High)" in openai_single
+
+    ev = CompleteEvent()
+    ollama_completer = SlashCommandCompleter(CliState("ollama", "qwen3:8b"))
+    assert list(ollama_completer.get_completions(Document("/reasoning ", 11), ev)) == []
+
+    openai_completer = SlashCommandCompleter(CliState(PROVIDER_OPENAI, "gpt-6.2-astra"))
+    assert [c.text for c in openai_completer.get_completions(Document("/reasoning ", 11), ev)] == [
+        "auto",
+        "high",
+        "medium",
+        "low",
+        "none",
+    ]
+
+
+def test_switch_model_exiting_auto_route_restores_configured_reasoning_effort(tmp_path, monkeypatch):
+    from pocket_agent.frontend.cli.commands.system import switch_auto_route, switch_model
+    from pocket_agent.system import config as config_mod
+
+    isolated = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+        eager_load=True,
+    )
+    isolated.set("system.reasoning_effort", "low")
+    monkeypatch.setattr(config_mod, "config", isolated)
+
+    agent = Agent(
+        client=SimpleNamespace(close=AsyncMock()),
+        mcp=_make_dummy_mcp(),
+        model="gpt-6.2-astra",
+        provider=PROVIDER_OPENAI,
+    )
+    state = CliState(PROVIDER_OPENAI, "gpt-6.2-astra", reasoning_effort="low")
+    cfg = AutoRouteConfig(
+        provider=PROVIDER_OPENAI,
+        planner=RoleModelConfig("gpt-6.2-astra", "high"),
+        executor=RoleModelConfig("gpt-6.2-sol", "medium"),
+    )
+
+    with patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())):
+        asyncio.run(switch_auto_route(agent, state, cfg, Mock()))
+        assert agent.reasoning_effort == "high"
+        assert state.reasoning_effort == "high"
+
+        asyncio.run(switch_model(agent, state, PROVIDER_OPENAI, "gpt-6.2-sol", Mock()))
+
+    assert agent.auto_route is None
+    assert state.auto_route_enabled is False
+    assert agent.reasoning_effort == "low"
+    assert state.reasoning_effort == "low"
+
+
+def test_internal_ephemeral_subagents_default_to_auto_reasoning_effort(monkeypatch):
+    from pocket_agent.core.auto_learn import AutoLearnService
+
+    agent = Agent(
+        client=MagicMock(),
+        mcp=_make_dummy_mcp(),
+        model="gemini-4-neon",
+        provider=PROVIDER_GEMINI,
+    )
+    assert agent.create_ephemeral_subagent("sp").reasoning_effort == "auto"
+
+    recorded_efforts: list[str] = []
+
+    def _spy_ephemeral(*_args, **kwargs):
+        recorded_efforts.append(kwargs.get("reasoning_effort", ""))
+        return SimpleNamespace(chat=AsyncMock(return_value=("", "summary result", "0s")))
+
+    monkeypatch.setattr(agent, "create_ephemeral_subagent", _spy_ephemeral)
+    monkeypatch.setattr(agent, "_run_subagent", AsyncMock(return_value="sub result"))
+    monkeypatch.setattr("pocket_agent.core.agent.get_subagent", lambda _name: None)
+
+    asyncio.run(agent.run_parallel_subagents([{"name": "researcher", "task": "check"}]))
+    assert recorded_efforts == ["auto"]
+
+    recorded_efforts.clear()
+    agent.history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "done"}]
+    asyncio.run(AutoLearnService.extract_skill(agent))
+    assert recorded_efforts == ["auto"]
