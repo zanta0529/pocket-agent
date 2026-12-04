@@ -153,3 +153,14 @@ flowchart TD
    - 缺金鑰提示、精靈提示與錯誤訊息一律於執行期透過 `t(key, **kwargs)` 解析，並同步更新 `src/pocket_agent/locales/*.json` 所有語系檔且維持佔位符一致。
 5. **離線測試與文件同步**：
    - 新增 `tests/test_<name>_provider.py`（完全離線、隔離網路與憑證、測試後清理 `_context_window_cache`），同步更新 `tests/test_system_constants.py`，並更新 `docs/PROJECT_INSTRUCTIONS.md`、`docs/architecture/llm-adapter-architecture.md`、`docs/guides/configuration-specification.md`、`README.md` 與 `README.zh-TW.md`；修改完成後將 Ruff、依賴掃描與 pytest 驗證指令交付使用者手動執行。
+
+## 單模型推理能力自動偵測與顯式降級機制
+
+為避免使用者在非推理模型或僅支援部分強度檔位的模型上手動指定 `reasoning_effort` 時觸發重複的 HTTP 400／422 錯誤，`BaseEngine` 與 `Agent._run_loop()` 採用雙層偵測搭配 1 小時記憶體快取（以 `(provider, base_url, model)` 為鍵，不覆寫使用者設定檔）：
+
+1. **Layer 1 主動 metadata 探測（零額外網路請求）**：於既有 `fetch_context_window()` 查詢時順便解析明確能力欄位：
+   - `OllamaChatEngine`：解析 `/api/show` 的 `capabilities`（是否含 `"thinking"`）與選用 `thinking.values`。
+   - `OpenRouterEngine`：解析 `/api/v1/models` 的 `supported_parameters`（是否含 `"reasoning"`／`"include_reasoning"`／`"reasoning_effort"`）。
+2. **Layer 2 被動錯誤校準與單次顯式降級**：
+   - `BaseEngine.classify_reasoning_error()` 嚴格限定 HTTP 400／422 且錯誤訊息明確指向推理參數時，區分「整顆模型不支援（`model`）」與「僅特定強度值被拒（`effort`，例如僅拒 `none`）」，並透過 `calibrate_reasoning_capability_from_error()` 更新快取，避免誤鎖其他有效檔位或 Auto-Route 的另一顆模型。
+   - `Agent._run_loop()` 於送出前呼叫 `engine.resolve_reasoning_param()` 自動略過已知不支援的參數；若首次遇錯且尚未產出任何串流內容／工具呼叫，先透過 `"system"` 事件通知使用者，再以預設模式（`format_reasoning_param("auto")`）單次重送該輪，避免落入連線異常重試迴圈。

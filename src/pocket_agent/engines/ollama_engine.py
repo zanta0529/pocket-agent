@@ -25,6 +25,36 @@ class OllamaChatEngine(StandardChatCompletionsEngine):
             return {"reasoning_effort": effort}
         return None
 
+    def _record_reasoning_capability_from_show(self, data: dict[str, Any]) -> None:
+        """從 Ollama /api/show 回應的 capabilities 與 thinking 欄位主動記錄模型推理能力。"""
+        capabilities = data.get("capabilities")
+        if not isinstance(capabilities, list):
+            return
+        caps = {c.strip().lower() for c in capabilities if isinstance(c, str) and c.strip()}
+        if caps and "thinking" not in caps:
+            self.record_reasoning_capability(supported=False)
+            return
+        if "thinking" not in caps:
+            return
+
+        thinking_meta = data.get("thinking")
+        if isinstance(thinking_meta, dict) and isinstance(thinking_meta.get("values"), list):
+            allowed: set[str] = set()
+            for item in thinking_meta["values"]:
+                if isinstance(item, bool):
+                    if item:
+                        allowed.update({"low", "medium", "high"})
+                    else:
+                        allowed.add("none")
+                elif isinstance(item, str):
+                    norm = item.strip().lower()
+                    if norm in ("low", "medium", "high", "none"):
+                        allowed.add(norm)
+            if allowed:
+                self.record_reasoning_capability(supported=True, allowed_efforts=allowed)
+                return
+        self.record_reasoning_capability(supported=True)
+
     async def fetch_context_window(self) -> int | None:
         import time
 
@@ -38,6 +68,8 @@ class OllamaChatEngine(StandardChatCompletionsEngine):
                 if resp.status_code != 200:
                     return None
                 data = resp.json()
+                if isinstance(data, dict):
+                    self._record_reasoning_capability_from_show(data)
                 model_info = data.get("model_info", {})
                 for k, v in model_info.items():
                     if k.endswith(".context_length") and isinstance(v, int) and v > 0:

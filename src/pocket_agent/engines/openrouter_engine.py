@@ -41,6 +41,12 @@ class OpenRouterEngine(StandardChatCompletionsEngine):
             data = resp.json().get("data", [])
             for m in data:
                 if m.get("id") == self.model:
+                    supported_params = m.get("supported_parameters")
+                    if isinstance(supported_params, list) and supported_params:
+                        params = {p.strip().lower() for p in supported_params if isinstance(p, str) and p.strip()}
+                        if params:
+                            has_reasoning = bool(params & {"reasoning", "include_reasoning", "reasoning_effort"})
+                            self.record_reasoning_capability(supported=has_reasoning)
                     ctx = m.get("context_length")
                     if isinstance(ctx, int) and ctx > 0:
                         key = self._cache_key()
