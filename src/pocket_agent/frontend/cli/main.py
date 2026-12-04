@@ -953,7 +953,7 @@ class CliFrontend(FrontendStrategy):
             mcp.on_secret_persisted = lambda result: _render_mcp_secret_persist(renderer, result)
 
             tools = list(mcp.list_tools())
-            renderer.welcome(state, tools)
+            renderer.welcome(state)
 
             # F7：-c <id> 或 --resume 自動恢復 session 並回放歷史對話
             if preloaded_session is not None:

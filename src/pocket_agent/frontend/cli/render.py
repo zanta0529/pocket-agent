@@ -682,7 +682,7 @@ class CliRenderer:
         self.message(Path.cwd(), "")
         self.message("─" * min(width, 80), "")
 
-    def welcome(self, state: CliState, tools: list[str]) -> None:
+    def welcome(self, state: CliState) -> None:
         from pocket_agent.system.i18n import t
 
         if getattr(state, "auto_route_enabled", False):
@@ -694,7 +694,6 @@ class CliRenderer:
                     planner_effort=str(state.planner_effort or "auto").capitalize(),
                     executor=state.executor_model,
                     executor_effort=str(state.executor_effort or "auto").capitalize(),
-                    tool_count=len(tools),
                 )
             )
         else:
@@ -703,7 +702,6 @@ class CliRenderer:
                     "cli.welcome_status",
                     provider=state.provider,
                     model=state.model,
-                    tool_count=len(tools),
                 )
             )
         self.message(t("cli.welcome_shortcuts"))

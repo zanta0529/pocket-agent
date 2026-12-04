@@ -836,3 +836,43 @@ def test_toolbar_and_reply_footer_display_context_usage_separately():
 
     doc_args = json.dumps({"path": "report.pdf", "start_page": 1, "end_page": 5})
     assert renderer._extract_tool_target("read_document", doc_args) == "report.pdf#p1-5"
+
+
+def test_welcome_omits_mcp_tool_count_in_single_and_auto_route_modes():
+    """啟動歡迎狀態列不應重複顯示 MCP 工具數量。"""
+    single_state = CliState("openai", "gpt-6.2-astra")
+    auto_state = CliState(
+        "openai",
+        "gpt-6.2-astra",
+        auto_route_enabled=True,
+        planner_model="gpt-6.2-astra",
+        planner_effort="high",
+        executor_model="gpt-6.2-sol",
+        executor_effort="medium",
+    )
+
+    for locale, expected_single, expected_auto in (
+        (
+            "zh_TW",
+            "[ openai ] gpt-6.2-astra · 就緒",
+            "[ openai ] Auto-Route (Planner: gpt-6.2-astra [High] → Executor: gpt-6.2-sol [Medium]) · 就緒",
+        ),
+        (
+            "en_US",
+            "[ openai ] gpt-6.2-astra · Ready",
+            "[ openai ] Auto-Route (Planner: gpt-6.2-astra [High] → Executor: gpt-6.2-sol [Medium]) · Ready",
+        ),
+    ):
+        set_locale(locale)
+
+        stream_single, renderer_single = _make_renderer(width=160)
+        renderer_single.welcome(single_state)
+        out_single = stream_single.getvalue()
+        assert expected_single in out_single
+        assert "MCP" not in out_single
+
+        stream_auto, renderer_auto = _make_renderer(width=160)
+        renderer_auto.welcome(auto_state)
+        out_auto = stream_auto.getvalue()
+        assert expected_auto in out_auto
+        assert "MCP" not in out_auto
