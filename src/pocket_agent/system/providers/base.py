@@ -221,6 +221,20 @@ class BaseProvider(ABC):
         limits = httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=60.0)
         return httpx.AsyncClient(timeout=timeout, limits=limits, http2=has_h2)
 
+    @staticmethod
+    def build_sdk_timeout(
+        *,
+        timeout: float,
+        connect: float,
+        read: float | None = None,
+    ) -> Any:
+        """建立與目前 openai SDK 相容的 Timeout 物件（v3+ 為 httpx2.Timeout）。"""
+        from openai import Timeout as OpenAITimeout
+
+        if read is not None:
+            return OpenAITimeout(timeout=timeout, connect=connect, read=read)
+        return OpenAITimeout(timeout=timeout, connect=connect)
+
     @abstractmethod
     def get_client(self) -> Any:
         """回傳可用於該 Provider 的 Client (例如 AsyncOpenAI 的實例)"""
@@ -311,19 +325,27 @@ class OpenAICompatibleProvider(BaseProvider):
             raise ValueError(self._resolve_missing_key_message())
         api_key = str(api_key).strip()
 
-        if self.read_timeout_seconds is not None:
-            timeout = httpx.Timeout(
-                timeout=self.timeout_seconds,
-                connect=self.connect_timeout_seconds,
-                read=self.read_timeout_seconds,
-            )
-        else:
-            timeout = httpx.Timeout(timeout=self.timeout_seconds, connect=self.connect_timeout_seconds)
+        sdk_timeout = self.build_sdk_timeout(
+            timeout=self.timeout_seconds,
+            connect=self.connect_timeout_seconds,
+            read=self.read_timeout_seconds,
+        )
+        http_client: httpx.AsyncClient | None = None
+        if self.use_shared_http_client:
+            if self.read_timeout_seconds is not None:
+                http_timeout = httpx.Timeout(
+                    timeout=self.timeout_seconds,
+                    connect=self.connect_timeout_seconds,
+                    read=self.read_timeout_seconds,
+                )
+            else:
+                http_timeout = httpx.Timeout(timeout=self.timeout_seconds, connect=self.connect_timeout_seconds)
+            http_client = self.build_async_http_client(http_timeout)
 
         kwargs: dict[str, Any] = {
             "api_key": api_key,
-            "http_client": self.build_async_http_client(timeout) if self.use_shared_http_client else None,
-            "timeout": timeout,
+            "http_client": http_client,
+            "timeout": sdk_timeout,
         }
         resolved_base_url = self._resolve_base_url()
         if resolved_base_url:

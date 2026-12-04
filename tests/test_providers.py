@@ -1,11 +1,14 @@
 """統一測試各 LLM 供應商策略（Azure / OpenAI-Compatible / Cerebras / Ollama / Codex）。"""
 
+import asyncio
 import os
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
 
 import httpx
 import pytest
+from openai import AsyncOpenAI
+from openai import Timeout as OpenAITimeout
 
 from pocket_agent.engines.azure_engine import AzureEngine
 from pocket_agent.engines.cerebras_engine import CerebrasEngine
@@ -32,10 +35,14 @@ from pocket_agent.system.providers.azure_provider import (
 )
 from pocket_agent.system.providers.base import BaseProvider
 from pocket_agent.system.providers.cerebras_provider import CEREBRAS_BASE_URL, CerebrasProvider
+from pocket_agent.system.providers.gemini_provider import GeminiProvider
+from pocket_agent.system.providers.groq_provider import GroqProvider
+from pocket_agent.system.providers.mistral_provider import MistralProvider
 from pocket_agent.system.providers.openai_compatible_provider import (
     OpenAICompatibleCustomProvider,
     _is_loopback_url,
 )
+from pocket_agent.system.providers.sambanova_provider import SambaNovaProvider
 
 
 @pytest.mark.parametrize(
@@ -616,3 +623,32 @@ def test_explicit_openai_client_preserves_headers():
             timeout=ANY,
         )
         assert isinstance(client.call_args.kwargs["http_client"], httpx.AsyncClient)
+
+
+@pytest.mark.parametrize(
+    ("provider_cls", "config_key"),
+    [
+        (MistralProvider, "providers.mistral.api_key"),
+        (GroqProvider, "providers.groq.api_key"),
+        (SambaNovaProvider, "providers.sambanova.api_key"),
+        (GeminiProvider, "providers.gemini.api_key"),
+        (CerebrasProvider, "providers.cerebras.api_key"),
+    ],
+)
+def test_openai_compatible_providers_instantiate_real_async_openai_client(provider_cls, config_key: str):
+    """驗證 Mistral/Groq/SambaNova/Gemini/Cerebras 建立真實 AsyncOpenAI 時不會因 httpx.Timeout 相容性失敗。"""
+    provider = provider_cls()
+
+    def fake_get(key: str, default=None):
+        if key == config_key:
+            return "test-api-key"
+        return default
+
+    with patch("pocket_agent.system.config.config.get", side_effect=fake_get):
+        client = provider.get_client()
+
+    try:
+        assert isinstance(client, AsyncOpenAI)
+        assert isinstance(client.timeout, OpenAITimeout)
+    finally:
+        asyncio.run(client.close())
