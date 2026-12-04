@@ -161,6 +161,55 @@ class StandardChatCompletionsEngine(BaseEngine):
         return None
 
     @staticmethod
+    def _block_field(obj: Any, key: str) -> Any:
+        """從 dict 或物件型態的內容區塊安全讀取欄位。"""
+        if isinstance(obj, dict):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    @classmethod
+    def _extract_content_events(
+        cls,
+        content: Any,
+        think_parser: ThinkTagStreamParser,
+    ) -> list[EventText | EventThinking]:
+        """解析串流 delta.content（相容純字串與結構化 thinking/text 區塊清單）。"""
+        if isinstance(content, str):
+            return think_parser.feed(content) if content else []
+        if not isinstance(content, list):
+            return []
+
+        events: list[EventText | EventThinking] = []
+        for part in content:
+            if isinstance(part, str):
+                if part:
+                    events.extend(think_parser.feed(part))
+                continue
+
+            part_type = cls._block_field(part, "type")
+            if part_type == "thinking":
+                thinking_val = cls._block_field(part, "thinking")
+                if isinstance(thinking_val, str) and thinking_val:
+                    events.append(EventThinking(thinking_val))
+                elif isinstance(thinking_val, list):
+                    for item in thinking_val:
+                        if isinstance(item, str) and item:
+                            events.append(EventThinking(item))
+                        else:
+                            nested_text = cls._block_field(item, "text")
+                            if isinstance(nested_text, str) and nested_text:
+                                events.append(EventThinking(nested_text))
+                else:
+                    fallback_text = cls._block_field(part, "text")
+                    if isinstance(fallback_text, str) and fallback_text:
+                        events.append(EventThinking(fallback_text))
+            elif part_type == "text" or (part_type is None and cls._block_field(part, "text") is not None):
+                text_val = cls._block_field(part, "text")
+                if isinstance(text_val, str) and text_val:
+                    events.extend(think_parser.feed(text_val))
+        return events
+
+    @staticmethod
     def _should_use_raw_response(completions: Any) -> bool:
         """僅在真實 OpenAI SDK 或明確提供非同步 with_raw_response.create 時啟用標頭攔截。"""
         raw_api = getattr(completions, "with_raw_response", None)
@@ -343,7 +392,7 @@ class StandardChatCompletionsEngine(BaseEngine):
                     yield EventThinking(reasoning_delta)
 
                 if delta and delta.content:
-                    for evt in think_parser.feed(delta.content):
+                    for evt in self._extract_content_events(delta.content, think_parser):
                         yield evt
 
                 if usage:

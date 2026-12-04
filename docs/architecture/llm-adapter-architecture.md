@@ -33,6 +33,7 @@ classDiagram
         +stream_chat()
         +context_window() int?
         -支援 ollama 與 ollamacloud
+        -傳遞 low / medium / high / none 推理強度
         -內建 State Machine 解析 think 標籤
         -回傳 prompt_tokens 用量
     }
@@ -63,6 +64,7 @@ classDiagram
         +stream_chat()
         +context_window() int?
         -支援 mistral
+        -傳遞 low / medium / high / none 推理強度
         -探測 /models 視窗 (max_context_length)
     }
 
@@ -83,7 +85,7 @@ classDiagram
         +context_window() int?
         +parse_api_error() str?
         -支援 openai-compatible
-        -共用 delta.reasoning、ThinkTag 狀態機、429 標頭與視窗探測基底
+        -共用 delta.reasoning、結構化 thinking 區塊、ThinkTag 狀態機、429 標頭與視窗探測基底
     }
 
     class EngineFactory {

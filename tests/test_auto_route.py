@@ -44,7 +44,11 @@ from pocket_agent.system.constants import (
     DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
     PROVIDER_GEMINI,
     PROVIDER_GEMINI_OAUTH,
+    PROVIDER_MISTRAL,
+    PROVIDER_OLLAMA,
+    PROVIDER_OLLAMACLOUD,
     PROVIDER_OPENAI,
+    PROVIDER_OPENAI_COMPATIBLE,
 )
 from pocket_agent.system.i18n import t
 
@@ -597,13 +601,13 @@ def test_wizard_step_model_single_model_skips_reasoning_when_unsupported(tmp_pat
     monkeypatch.setattr(config_mod, "config", isolated)
 
     with (
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["qwen3:8b"]),
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["local-model"]),
         patch("pocket_agent.system.wizard.Prompt.ask", side_effect=["2"]) as ask_mock,
     ):
-        wizard._step_model("ollama")
+        wizard._step_model(PROVIDER_OPENAI_COMPATIBLE)
 
     assert ask_mock.call_count == 1
-    assert isolated.get("active_model") == "qwen3:8b"
+    assert isolated.get("active_model") == "local-model"
     assert isolated.get("auto_route.enabled") is False
 
 
@@ -1437,28 +1441,28 @@ def test_model_menu_skips_reasoning_for_unsupported_provider_and_env_max_replans
     agent = Agent(
         client=SimpleNamespace(close=AsyncMock()),
         mcp=_make_dummy_mcp(),
-        model="qwen3:8b",
-        provider="ollama",
+        model="local-a",
+        provider=PROVIDER_OPENAI_COMPATIBLE,
     )
-    state = CliState("ollama", "qwen3:8b")
+    state = CliState(PROVIDER_OPENAI_COMPATIBLE, "local-a")
     renderer = Mock()
 
-    ollama_display = PROVIDER_STRATEGIES["ollama"].display_name
+    compat_display = PROVIDER_STRATEGIES[PROVIDER_OPENAI_COMPATIBLE].display_name
     ar_option = t("system_cmd.model_auto_route_option")
-    reader = SimpleNamespace(choose=AsyncMock(side_effect=[ollama_display, ar_option, "qwen3:8b", "qwen3:4b"]))
+    reader = SimpleNamespace(choose=AsyncMock(side_effect=[compat_display, ar_option, "local-a", "local-b"]))
     handler = CommandHandler(agent, state, reader, renderer, [])
 
     with (
-        patch("pocket_agent.system.auth.fetch_available_models", return_value=["qwen3:8b", "qwen3:4b"]),
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["local-a", "local-b"]),
         patch("pocket_agent.system.auth.get_provider_client", return_value=SimpleNamespace(close=AsyncMock())),
     ):
         asyncio.run(handler.dispatch("/model"))
 
     assert reader.choose.call_count == 4
-    loaded = load_auto_route_profile("ollama")
+    loaded = load_auto_route_profile(PROVIDER_OPENAI_COMPATIBLE)
     assert loaded is not None
-    assert loaded.planner == RoleModelConfig("qwen3:8b", "auto")
-    assert loaded.executor == RoleModelConfig("qwen3:4b", "auto")
+    assert loaded.planner == RoleModelConfig("local-a", "auto")
+    assert loaded.executor == RoleModelConfig("local-b", "auto")
     assert loaded.max_replans == 5
 
 
@@ -1476,10 +1480,10 @@ def test_reasoning_command_rejects_unsupported_provider_in_single_and_auto_route
     agent = Agent(
         client=MagicMock(),
         mcp=_make_dummy_mcp(),
-        model="qwen3:8b",
-        provider="ollama",
+        model="local-a",
+        provider=PROVIDER_OPENAI_COMPATIBLE,
     )
-    state = CliState("ollama", "qwen3:8b", reasoning_effort="medium")
+    state = CliState(PROVIDER_OPENAI_COMPATIBLE, "local-a", reasoning_effort="medium")
     reader = SimpleNamespace(choose=AsyncMock())
     renderer = Mock()
     handler = CommandHandler(agent, state, reader, renderer, [])
@@ -1491,22 +1495,22 @@ def test_reasoning_command_rejects_unsupported_provider_in_single_and_auto_route
     assert agent.reasoning_effort == "medium"
     assert state.reasoning_effort == "medium"
     assert isolated.get("system.reasoning_effort") == "medium"
-    expected_msg = t("system_cmd.auto_route_reasoning_unsupported", provider="ollama")
+    expected_msg = t("system_cmd.auto_route_reasoning_unsupported", provider=PROVIDER_OPENAI_COMPATIBLE)
     assert renderer.message.call_args_list == [
         ((expected_msg, "yellow"),),
         ((expected_msg, "yellow"),),
     ]
 
     cfg = AutoRouteConfig(
-        provider="ollama",
-        planner=RoleModelConfig("qwen3:8b", "auto"),
-        executor=RoleModelConfig("qwen3:4b", "auto"),
+        provider=PROVIDER_OPENAI_COMPATIBLE,
+        planner=RoleModelConfig("local-a", "auto"),
+        executor=RoleModelConfig("local-b", "auto"),
     )
     save_auto_route_profile(cfg)
     agent.set_auto_route(cfg)
     state.auto_route_enabled = True
-    state.planner_model = "qwen3:8b"
-    state.executor_model = "qwen3:4b"
+    state.planner_model = "local-a"
+    state.executor_model = "local-b"
     renderer.message.reset_mock()
 
     asyncio.run(handler.dispatch("/reasoning planner high"))
@@ -1517,55 +1521,71 @@ def test_reasoning_command_rejects_unsupported_provider_in_single_and_auto_route
         ((expected_msg, "yellow"),),
         ((expected_msg, "yellow"),),
     ]
-    assert load_auto_route_profile("ollama") == cfg
+    assert load_auto_route_profile(PROVIDER_OPENAI_COMPATIBLE) == cfg
 
 
 def test_toolbar_and_reasoning_completer_hide_effort_for_unsupported_provider():
     from prompt_toolkit.completion import CompleteEvent
     from prompt_toolkit.document import Document
 
+    from pocket_agent.engines.factory import provider_supports_reasoning
     from pocket_agent.frontend.cli.input import SlashCommandCompleter
 
-    ollama_single = fragment_list_to_text(toolbar(CliState("ollama", "qwen3:8b", reasoning_effort="high"), 120))
-    assert "ollama · qwen3:8b" in ollama_single
-    assert "(High)" not in ollama_single
+    assert provider_supports_reasoning(PROVIDER_OPENAI_COMPATIBLE) is False
+    assert provider_supports_reasoning(PROVIDER_OLLAMA) is True
+    assert provider_supports_reasoning(PROVIDER_OLLAMACLOUD) is True
+    assert provider_supports_reasoning(PROVIDER_MISTRAL) is True
 
-    ollama_ar = fragment_list_to_text(
+    compat_single = fragment_list_to_text(
+        toolbar(CliState(PROVIDER_OPENAI_COMPATIBLE, "local-a", reasoning_effort="high"), 120)
+    )
+    assert "openai-compatible · local-a" in compat_single
+    assert "(High)" not in compat_single
+
+    compat_ar = fragment_list_to_text(
         toolbar(
             CliState(
-                "ollama",
-                "qwen3:8b",
+                PROVIDER_OPENAI_COMPATIBLE,
+                "local-a",
                 auto_route_enabled=True,
-                planner_model="qwen3:8b",
+                planner_model="local-a",
                 planner_effort="high",
-                executor_model="qwen3:4b",
+                executor_model="local-b",
                 executor_effort="medium",
             ),
             120,
         )
     )
-    assert "⚡ ollama · qwen3:8b → qwen3:4b" in ollama_ar
-    assert "(H)" not in ollama_ar
-    assert "(M)" not in ollama_ar
-    assert "(A)" not in ollama_ar
+    assert "⚡ openai-compatible · local-a → local-b" in compat_ar
+    assert "(H)" not in compat_ar
+    assert "(M)" not in compat_ar
+    assert "(A)" not in compat_ar
 
-    openai_single = fragment_list_to_text(
-        toolbar(CliState(PROVIDER_OPENAI, "gpt-6.2-astra", reasoning_effort="high"), 120)
-    )
-    assert "openai · gpt-6.2-astra (High)" in openai_single
+    for prov, model in (
+        (PROVIDER_OPENAI, "gpt-6.2-astra"),
+        (PROVIDER_OLLAMA, "qwen3:8b"),
+        (PROVIDER_MISTRAL, "mistral-large-latest"),
+    ):
+        single = fragment_list_to_text(toolbar(CliState(prov, model, reasoning_effort="high"), 120))
+        assert f"{prov} · {model} (High)" in single
 
     ev = CompleteEvent()
-    ollama_completer = SlashCommandCompleter(CliState("ollama", "qwen3:8b"))
-    assert list(ollama_completer.get_completions(Document("/reasoning ", 11), ev)) == []
+    compat_completer = SlashCommandCompleter(CliState(PROVIDER_OPENAI_COMPATIBLE, "local-a"))
+    assert list(compat_completer.get_completions(Document("/reasoning ", 11), ev)) == []
 
-    openai_completer = SlashCommandCompleter(CliState(PROVIDER_OPENAI, "gpt-6.2-astra"))
-    assert [c.text for c in openai_completer.get_completions(Document("/reasoning ", 11), ev)] == [
-        "auto",
-        "high",
-        "medium",
-        "low",
-        "none",
-    ]
+    for prov, model in (
+        (PROVIDER_OPENAI, "gpt-6.2-astra"),
+        (PROVIDER_OLLAMA, "qwen3:8b"),
+        (PROVIDER_MISTRAL, "mistral-large-latest"),
+    ):
+        completer = SlashCommandCompleter(CliState(prov, model))
+        assert [c.text for c in completer.get_completions(Document("/reasoning ", 11), ev)] == [
+            "auto",
+            "high",
+            "medium",
+            "low",
+            "none",
+        ]
 
 
 def test_switch_model_exiting_auto_route_restores_configured_reasoning_effort(tmp_path, monkeypatch):
