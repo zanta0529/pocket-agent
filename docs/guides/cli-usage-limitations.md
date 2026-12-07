@@ -149,12 +149,10 @@
 ## 工作區沙盒與暫存生命週期 (Workspace Storage & Housekeeping)
 
 - **專案目錄零污染 (Zero Project Pollution)**：
-  借鑑 Claude Code 架構，執行期產生的所有暫存檔（Spillover 巨量日誌、剪貼簿截圖快取）與執行日誌（`agent.log`），一律收攏於全域家目錄中的工作區專屬沙盒：
-  `~/.pocket-agent/workspaces/<workspace-slug>/`
-  其中 `<workspace-slug>` 依據啟動時的工作區絕對路徑經過標準化轉換生成（例如 `D--_Personal-Repositories-Git-pocket-agent`）。專案目錄內絕不自動建立任何 `.agents/` 暫存資料夾。
+  借鑑 Claude Code 架構，執行期產生的所有暫存檔（Spillover 巨量日誌、筆記與剪貼簿截圖快取）集中隔離於全域 `~/.pocket-agent/scratch/<session_id>/`，系統執行日誌（`agent_YYYY-MM-DD.log`）集中於 `~/.pocket-agent/logs/`；而工作區專屬長期記憶（`memory.json`）與舊版清理路徑則位於 `~/.pocket-agent/workspaces/<workspace-slug>/`（`<workspace-slug>` 依工作區絕對路徑標準化轉換生成）。專案目錄內絕不自動建立任何 `.agents/logs` 或 `.agents/scratch` 暫存資料夾。
 - **管家維護機制 (Housekeeping)**：
   - **自動清理**：預設每 24 小時於啟動時自動檢查並淘汰超過 TTL（預設 7 天）或超出容量上限（預設 50 MB / 100 檔）的暫存日誌與過期截圖。
-  - **手動清理**：可隨時於 CLI 輸入 `/clean` 指令，系統將對全域 `~/.pocket-agent/workspaces/` 下的所有工作區進行批次巡檢與空間釋放。
+  - **手動清理**：可隨時於 CLI 輸入 `/clean` 指令，系統將對全域 `~/.pocket-agent/logs/`、`~/.pocket-agent/scratch/`（含舊版 `workspaces/`）進行批次巡檢與空間釋放。
 
 ## 執行邊界與安全隔離對照 (Execution & Isolation Boundaries)
 
@@ -179,6 +177,7 @@
 - **其他設定、查詢與離開指令**：
   - `/config [set <key> <value>]`：互動式編輯全域設定或直接設定鍵值（機密欄位顯示時遮罩處理）。
   - `/skills [name]` 與 `/learn`：列出／檢視工作區、全域與內建技能，或從近期對話萃取並儲存為 `SKILL.md`（可直接使用 `/<技能名>` 觸發）。
+  - `/pr [參數]`、`/ci [參數]`、`/issue [參數]`：內建於 `commands/` 的英文 GitHub 指令巨集（支援 Lazy `github` MCP 自動啟用、無長期記憶時自動推斷儲存庫，並相容 Auto-Route）；亦可於 `~/.pocket-agent/commands/*.md` 或 `.agents/commands/*.md` 新增或覆寫自訂巨集。
   - `/agents`：列出所有已註冊子代理的描述、指定模型、工具權限與最大輪次。
   - `/usage`（別名 `/quota`）：顯示累計 Token、上下文視窗水位、Auto-Route 狀態與供應商配額（若支援）。
   - `/reasoning`（別名 `/effort`）：調整推理強度（`auto`／`high`／`medium`／`low`／`none`），Auto-Route 模式下支援分別指定 `planner` 或 `executor`。

@@ -652,3 +652,37 @@ def test_builtin_pr_command_macro_and_packaging_sync():
 
     assert "commands" in updater.APP_SYNC_ITEMS
     assert "commands" in build_portable.APP_ITEMS
+
+
+def test_builtin_ci_and_issue_command_macros():
+    from pocket_agent.system.commands import expand_command, get_command
+
+    ci_cmd = get_command("ci")
+    assert ci_cmd is not None
+    assert "CI" in ci_cmd["description"]
+    assert ci_cmd["argument_hint"]
+
+    ci_expanded = expand_command("/ci #42")
+    assert ci_expanded is not None
+    assert "github_get_pr_checks" in ci_expanded
+    assert "github_get_check_annotations" in ci_expanded
+    assert "github_list_workflow_runs" in ci_expanded
+    assert "github_get_workflow_job_logs" in ci_expanded
+    assert "pyproject.toml" in ci_expanded
+    assert "ask_question" in ci_expanded
+    assert "#42" in ci_expanded
+
+    issue_cmd = get_command("issue")
+    assert issue_cmd is not None
+    assert "GitHub Issue" in issue_cmd["description"]
+    assert issue_cmd["argument_hint"]
+
+    issue_expanded = expand_command("/issue #15")
+    assert issue_expanded is not None
+    assert "github_read_issue" in issue_expanded
+    assert "github_read_comments" in issue_expanded
+    assert "github_list_issues" in issue_expanded
+    assert "github_create_issue" in issue_expanded
+    assert "pyproject.toml" in issue_expanded
+    assert "ask_question" in issue_expanded
+    assert "#15" in issue_expanded

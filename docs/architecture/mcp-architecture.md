@@ -42,7 +42,7 @@ flowchart TD
 在 `mcp_config.yaml` 的各伺服器設定區塊中可選填三態 `enabled` 欄位（省略時預設為 `true`）與選填 `description` 欄位：
 
 - **`enabled: true`（預設）**：`MCPManager.start()` 立即建立連線並將完整 Tool Schema 送入 LLM 上下文。
-- **`enabled: lazy`（按需熱掛載）**：啟動時略過連線與大量 Tool Schema（零啟動耗時、大幅節省 Token），僅在對話提示詞注入精簡服務清單（可透過 `description` 自訂用途描述）。對話中 AI 可自動呼叫 `activate_mcp_server(server_name)` 即時熱掛載並於下一輪直接使用（Auto-Route Planner 階段亦支援，且掛載後仍嚴格受 `safe_read_tools` 唯讀過濾限制）；所有工具仍 100% 遵循既有 `on_confirm` 與 `ALWAYS_CONFIRM_MCP_TOOLS` 閘道。
+- **`enabled: lazy`（按需熱掛載）**：啟動時略過連線與大量 Tool Schema（零啟動耗時、大幅節省 Token），僅在對話提示詞注入精簡服務清單（可透過 `description` 自訂用途描述）。對話中 AI 可自動呼叫 `activate_mcp_server(server_name)` 即時熱掛載並於下一輪直接使用（Auto-Route Planner 階段亦支援；掛載後僅回報實際可呼叫之唯讀工具，若寫入工具遭過濾或無唯讀工具，會明確引導改以 `handoff_to_executor` 交棒給 Executor 執行）；所有工具仍 100% 遵循既有 `on_confirm` 與 `ALWAYS_CONFIRM_MCP_TOOLS` 閘道。
 - **`enabled: false`（停用）**：啟動時略過連線且不列入 AI 可按需啟用清單，AI 絕對不可自行激活；僅限使用者手動輸入 `/mcp enable <server>` 於當次會話臨時啟用。
 - **防呆回退**：若誤填為無效值（例如字串 `"false"`、`0` 或 `null`），`resolve_mcp_server_mode()` 會寫入警告日誌並預設視為停用（fail-closed）。
 - **免重啟熱切換**：使用者隨時可在對話中執行 `/mcp enable [server]`、`/mcp disable [server]` 或 `/mcp toggle` 即時掛載或卸載（釋放 Schema Token），無需儲存會話或重啟程式。
@@ -72,6 +72,7 @@ Pocket Agent 的解決方案：
 
 - **白名單自動放行**：工具名稱帶有特定前綴（如 `_safe_read`），或在 `mcp_config.yaml` 的伺服器設定中明確列於 `safe_read_tools` 清單內的唯讀安全工具（系統會在 Schema 標記 `"_is_safe_read": True`），在被 LLM 呼叫時會自動放行執行。
 - **未知工具攔截**：對於所有未在白名單內或不具備安全標記的工具，系統預設視為高風險操作。當 LLM 試圖呼叫這些工具時，執行緒會被暫停，並在 CLI 介面強制要求使用者互動確認 (`[y/N]`)。若使用者拒絕，該次工具呼叫會被直接攔截並回傳錯誤給 LLM，保障系統安全。
+- **強制預覽工具執行期閘門註記（`ALWAYS_CONFIRM_MCP_TOOLS`）**：針對 `github_create_pr`、`github_update_pr`、`github_create_pr_review` 等禁止自動放行的外部寫入工具，`Agent._build_tools()` 會在傳送給模型的 Tool Schema 副本上自動附加 `[Runtime Confirmation Gate]` 說明（不修改原清單且具備冪等性），並搭配系統指令的 `[確認閘門機制]`，讓模型直接發起工具呼叫以觸發 CLI 預覽確認面板，而非因過度謹慎而在未呼叫工具前即文字拒絕。
 
 ### 4. 彈性連線參數配置與執行期互動詢問機制
 
