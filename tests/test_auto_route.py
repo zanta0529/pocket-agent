@@ -17,6 +17,7 @@ from pocket_agent.core.routing import (
     RoleModelConfig,
     build_executor_instructions,
     build_planner_instructions,
+    detect_planner_missing_tool_excuse,
     is_auto_route_enabled,
     load_auto_route_profile,
     resolve_auto_route_max_rounds,
@@ -348,15 +349,23 @@ def test_auto_route_planner_blocks_write_tools():
             [
                 EventText("已結束。"),
             ],
+            [
+                EventText("已確認純說明結束。"),
+            ],
         ],
     )
     executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
     agent = _make_auto_route_agent(planner_eng, executor_eng)
 
     _, reply, _ = asyncio.run(agent.chat("測試唯讀邊界"))
-    assert "已結束" in reply
-    assert len(planner_eng.calls) == 2
+    assert "已確認純說明結束" in reply
+    assert len(planner_eng.calls) == 3
     assert len(executor_eng.calls) == 0
+    round2_input = json.dumps(planner_eng.calls[1]["input_items"], ensure_ascii=False)
+    assert "未經授權" in round2_input
+    assert AUTO_ROUTE_HANDOFF_TOOL in round2_input
+    round3_input = json.dumps(planner_eng.calls[2]["input_items"], ensure_ascii=False)
+    assert "[系統交棒稽核]" in round3_input
 
 
 def test_auto_route_max_replans_guard():
@@ -777,6 +786,9 @@ def test_auto_route_instructions_enforce_scope_and_executor_budget():
     assert "scoped strictly to THIS turn" in p_inst
     assert "out-of-scope" in p_inst
     assert "hand off promptly" in p_inst
+    assert "Protocol Precedence" in p_inst
+    assert "Intentional Tool Withholding" in p_inst
+    assert "standalone utility script" in p_inst
 
     e_inst = build_executor_instructions("Edit test_compaction.py")
     assert "do NOT re-scan or re-read unrelated modules" in e_inst
@@ -1019,17 +1031,21 @@ def test_auto_route_blocks_same_round_read_and_handoff(tmp_path):
     assert target.read_text(encoding="utf-8") == "x = 2\n"
 
 
-def test_auto_route_planner_instructions_respect_readonly_and_suppress_accept_edits():
+def test_auto_route_planner_instructions_respect_readonly_and_suppress_accept_edits(tmp_path):
     planner_eng = _ScriptedEngine("gemini-4-neon", [[EventText("純問答結束。")]])
     executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
     agent = _make_auto_route_agent(planner_eng, executor_eng)
     agent.accept_edits = True
+    agent.workspace_dirs = [str(tmp_path)]
 
     asyncio.run(agent.chat("說明目前架構"))
     p_inst = planner_eng.calls[0]["instructions"]
-    assert "write_scratch_note" in p_inst
+    assert "write_scratch_note" not in p_inst
+    assert "write_scratch_note" not in planner_eng.calls[0]["tool_names"]
     assert "write_to_file" not in p_inst
     assert "Accept-edits mode" not in p_inst
+    assert "額外讀寫" not in p_inst
+    assert "唯讀檢索階段" in p_inst
 
 
 def test_auto_route_clean_handoff_deduplicates_plan_and_preserves_skill_query(tmp_path):
@@ -1654,3 +1670,143 @@ def test_internal_ephemeral_subagents_default_to_auto_reasoning_effort(monkeypat
     agent.history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "done"}]
     asyncio.run(AutoLearnService.extract_skill(agent))
     assert recorded_efforts == ["auto"]
+
+
+def test_auto_route_planner_blocked_write_guides_handoff_and_narrows_after_consecutive_errors(tmp_path):
+    target = tmp_path / "mini_tool.py"
+    handoff_args = json.dumps(
+        {
+            "plan": f"Create standalone utility script {target}.",
+            "target_files": [str(target)],
+            "steps": ["Create mini_tool.py"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("w1", "write_to_file"),
+                EventToolCallDone(
+                    "w1",
+                    "write_to_file",
+                    json.dumps({"path": str(target), "content": "print(1)\n"}),
+                ),
+            ],
+            [
+                EventToolCallStart("s1", "run_command"),
+                EventToolCallDone("s1", "run_command", '{"command": "echo hi"}'),
+            ],
+            [
+                EventToolCallStart("h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone(
+                    "e1",
+                    "write_to_file",
+                    json.dumps({"path": str(target), "content": "print(1)\n"}),
+                ),
+            ],
+            [EventText("已建立 mini_tool.py。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+
+    _, reply, _ = asyncio.run(agent.chat("幫我寫一個小工具 mini_tool.py"))
+    assert "已建立 mini_tool.py" in reply
+    assert len(planner_eng.calls) == 3
+    assert planner_eng.calls[2]["tool_names"] == [AUTO_ROUTE_HANDOFF_TOOL]
+    round3_msgs = " ".join(str(m.get("content", "")) for m in planner_eng.calls[2]["input_items"])
+    assert "[系統強制導引]" in round3_msgs
+    assert target.read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_auto_route_planner_missing_tool_excuse_triggers_single_handoff_audit(tmp_path):
+    assert detect_planner_missing_tool_excuse("我目前沒有寫入檔案的工具，只能先提供以下程式碼。") is True
+    assert detect_planner_missing_tool_excuse("目前處於唯讀模式，無法建立檔案。") is True
+    assert detect_planner_missing_tool_excuse("I do not have write_to_file in this phase.") is True
+    assert detect_planner_missing_tool_excuse("Planner is in read-only mode and cannot create files.") is True
+    assert detect_planner_missing_tool_excuse("Strategy Pattern 是將演算法封裝為獨立類別的設計模式。") is False
+    assert detect_planner_missing_tool_excuse("") is False
+
+    target = tmp_path / "helper.py"
+    handoff_args = json.dumps(
+        {
+            "plan": f"Create {target}.",
+            "target_files": [str(target)],
+            "steps": ["Write helper.py"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [EventText("我目前沒有可以寫入檔案的工具，以下是小工具程式碼：\n```python\nprint('ok')\n```")],
+            [
+                EventToolCallStart("h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone(
+                    "e1",
+                    "write_to_file",
+                    json.dumps({"path": str(target), "content": "print('ok')\n"}),
+                ),
+            ],
+            [EventText("已完成建立 helper.py。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+
+    _, reply, _ = asyncio.run(agent.chat("幫我寫一個 helper.py"))
+    assert "已完成建立 helper.py" in reply
+    assert len(planner_eng.calls) == 2
+    nudge_msgs = " ".join(str(m.get("content", "")) for m in planner_eng.calls[1]["input_items"])
+    assert "[系統交棒稽核]" in nudge_msgs
+    assert target.read_text(encoding="utf-8") == "print('ok')\n"
+
+
+def test_auto_route_planner_web_checkpoint_omits_write_and_scratch_reminders(monkeypatch):
+    monkeypatch.setattr("pocket_agent.core.agent.call_web_tool", lambda _name, _args: "搜尋結果")
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [EventToolCallStart("s1", "search_web"), EventToolCallDone("s1", "search_web", '{"query": "q1"}')],
+            [EventToolCallStart("s2", "search_web"), EventToolCallDone("s2", "search_web", '{"query": "q2"}')],
+            [EventToolCallStart("s3", "search_web"), EventToolCallDone("s3", "search_web", '{"query": "q3"}')],
+            [EventText("已完成唯讀整理。")],
+        ],
+    )
+    executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+
+    _, reply, _ = asyncio.run(agent.chat("查詢網路資料"))
+    assert "已完成唯讀整理" in reply
+    last_outputs = [
+        str(m.get("output", ""))
+        for m in planner_eng.calls[3]["input_items"]
+        if isinstance(m, dict) and m.get("type") == "function_call_output"
+    ]
+    assert len(last_outputs) == 3
+    joined = "\n".join(last_outputs)
+    assert "階段性筆記" not in joined
+    assert "write_to_file" not in joined
+    assert "write_scratch_note" not in joined

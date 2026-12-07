@@ -9,7 +9,7 @@ import pytest
 from openai import NOT_GIVEN
 
 from pocket_agent.core.agent import Agent
-from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig
+from pocket_agent.core.routing import AutoRouteConfig, LoopRunOptions, RoleModelConfig
 from pocket_agent.engines.base import BaseEngine, EventText, EventUsage
 from pocket_agent.engines.mistral_engine import MistralEngine
 from pocket_agent.engines.ollama_engine import OllamaChatEngine
@@ -288,27 +288,7 @@ def test_agent_run_loop_retries_without_reasoning_on_400_and_skips_next_turn():
 
         # 第一輪：先送 "high" 被拒 → 印出 zh_TW 系統通知 → 單次無參數重送成功
         items1 = [{"role": "user", "content": "hi"}]
-        _, reply1 = await agent._run_loop(
-            options=SimpleNamespace(
-                allowed_tools_override=None,
-                extra_tools=None,
-                phase_instructions=None,
-                working_items=items1,
-                commit_to_history=False,
-                replan_on_failure=False,
-                sync_initial_compaction=False,
-                model_override=None,
-                reasoning_effort_override=None,
-                skill_query_override=None,
-                max_rounds_override=None,
-                penultimate_reminder=None,
-                require_action_audit=False,
-                expected_target_files=(),
-                soft_fail_replan_threshold=0,
-                redundant_read_hint=None,
-                allowed_tools_refresh_fn=None,
-            )
-        )
+        _, reply1 = await agent._run_loop(options=LoopRunOptions(working_items=items1, commit_to_history=False))
         assert reply1 == "ok-fallback"
         assert sent_params == ["high", None]
         assert not any(isinstance(m, dict) and "[System Error]" in str(m.get("content", "")) for m in items1)
@@ -321,27 +301,7 @@ def test_agent_run_loop_retries_without_reasoning_on_400_and_skips_next_turn():
         emitted.clear()
         sent_params.clear()
         items2 = [{"role": "user", "content": "hi again"}]
-        _, reply2 = await agent._run_loop(
-            options=SimpleNamespace(
-                allowed_tools_override=None,
-                extra_tools=None,
-                phase_instructions=None,
-                working_items=items2,
-                commit_to_history=False,
-                replan_on_failure=False,
-                sync_initial_compaction=False,
-                model_override=None,
-                reasoning_effort_override=None,
-                skill_query_override=None,
-                max_rounds_override=None,
-                penultimate_reminder=None,
-                require_action_audit=False,
-                expected_target_files=(),
-                soft_fail_replan_threshold=0,
-                redundant_read_hint=None,
-                allowed_tools_refresh_fn=None,
-            )
-        )
+        _, reply2 = await agent._run_loop(options=LoopRunOptions(working_items=items2, commit_to_history=False))
         assert reply2 == "ok-fallback"
         assert sent_params == [None]
         assert [data for kind, data in emitted if kind == "system"] == []
@@ -352,27 +312,7 @@ def test_agent_run_loop_retries_without_reasoning_on_400_and_skips_next_turn():
         emitted.clear()
         sent_params.clear()
         items3 = [{"role": "user", "content": "hello"}]
-        _, reply3 = await agent._run_loop(
-            options=SimpleNamespace(
-                allowed_tools_override=None,
-                extra_tools=None,
-                phase_instructions=None,
-                working_items=items3,
-                commit_to_history=False,
-                replan_on_failure=False,
-                sync_initial_compaction=False,
-                model_override=None,
-                reasoning_effort_override=None,
-                skill_query_override=None,
-                max_rounds_override=None,
-                penultimate_reminder=None,
-                require_action_audit=False,
-                expected_target_files=(),
-                soft_fail_replan_threshold=0,
-                redundant_read_hint=None,
-                allowed_tools_refresh_fn=None,
-            )
-        )
+        _, reply3 = await agent._run_loop(options=LoopRunOptions(working_items=items3, commit_to_history=False))
         assert reply3 == "ok-fallback"
         en_notices = [str(data) for kind, data in emitted if kind == "system"]
         assert len(en_notices) == 1
@@ -383,8 +323,6 @@ def test_agent_run_loop_retries_without_reasoning_on_400_and_skips_next_turn():
 
 def test_agent_run_loop_openai_responses_and_effort_only_and_midstream_guard():
     async def _run():
-        from pocket_agent.core.routing import LoopRunOptions
-
         # 1. OpenAIResponsesEngine 使用 NOT_GIVEN 降級重送
         oai_sent: list[object] = []
 

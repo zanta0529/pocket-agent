@@ -15,7 +15,7 @@ from pocket_agent.extensions.mcp import (
 from pocket_agent.frontend.cli.arg_completers import complete_slash_command_args
 from pocket_agent.frontend.cli.commands.misc import McpCommand
 from pocket_agent.frontend.cli.state import CliState
-from pocket_agent.system.constants import MCP_ACTIVATE_TOOL, PROVIDER_GEMINI
+from pocket_agent.system.constants import AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL, PROVIDER_GEMINI
 
 
 def _make_tool(name: str, description: str = "") -> SimpleNamespace:
@@ -172,6 +172,7 @@ class _FakeScriptedEngine:
             {
                 "tool_names": [tool.get("name") for tool in tools],
                 "instructions": instructions,
+                "input_items": list(input_items),
             }
         )
         for ev in self._scripts.pop(0):
@@ -279,6 +280,80 @@ def test_auto_route_planner_activates_lazy_server_with_readonly_filter(tmp_path)
             assert MCP_ACTIVATE_TOOL in planner_eng.calls[0]["tool_names"]
             assert "mcp__mysql__mysql_list_tables" in planner_eng.calls[1]["tool_names"]
             assert "mcp__mysql__mysql_check_table" not in planner_eng.calls[1]["tool_names"]
+            activate_outputs = [
+                str(item.get("output", ""))
+                for item in planner_eng.calls[1]["input_items"]
+                if isinstance(item, dict) and item.get("type") == "function_call_output"
+            ]
+            assert len(activate_outputs) == 1
+            assert "mcp__mysql__mysql_list_tables" in activate_outputs[0]
+            assert "mcp__mysql__mysql_check_table" not in activate_outputs[0]
+            assert AUTO_ROUTE_HANDOFF_TOOL in activate_outputs[0]
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_auto_route_planner_activates_write_only_lazy_mcp_guides_handoff(tmp_path):
+    cfg = tmp_path / "mcp_config.yaml"
+    cfg.write_text(
+        "\n".join(
+            [
+                "servers:",
+                "  writer_mcp:",
+                "    enabled: lazy",
+                "    description: Write-only MCP",
+                "    transport: stdio",
+                "    command: python",
+                "    args: [writer.py]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    mgr = MCPManager(config_path=cfg)
+    sess = _fake_session([_make_tool("write_item")])
+
+    async def _fake_connect(name: str, _spec: dict):
+        stop_ev = asyncio.Event()
+        task = asyncio.create_task(stop_ev.wait())
+        mgr._runners[name] = SimpleNamespace(name=name, task=task, stop_event=stop_ev, session=sess)
+        return sess
+
+    planner_eng = _FakeScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", MCP_ACTIVATE_TOOL),
+                EventToolCallDone("p1", MCP_ACTIVATE_TOOL, '{"server_name": "writer_mcp"}'),
+            ],
+            [EventText("確認須交棒處理。")],
+        ],
+    )
+    executor_eng = _FakeScriptedEngine("gemini-4-hydrogen", [])
+
+    async def _run():
+        with patch.object(mgr, "_connect", side_effect=_fake_connect):
+            await mgr.start()
+            agent = Agent(client=MagicMock(), mcp=mgr, model="gemini-4-neon", provider=PROVIDER_GEMINI)
+            agent.auto_route = AutoRouteConfig(
+                provider=PROVIDER_GEMINI,
+                planner=RoleModelConfig("gemini-4-neon", "high"),
+                executor=RoleModelConfig("gemini-4-hydrogen", "medium"),
+            )
+            engines = {"gemini-4-neon": planner_eng, "gemini-4-hydrogen": executor_eng}
+            agent.get_engine_for_model = lambda model=None: engines[model or agent.model]  # type: ignore[method-assign]
+
+            _, reply, _ = await agent.chat("使用 writer_mcp 建立項目")
+            assert "確認須交棒處理" in reply
+            activate_outputs = [
+                str(item.get("output", ""))
+                for item in planner_eng.calls[1]["input_items"]
+                if isinstance(item, dict) and item.get("type") == "function_call_output"
+            ]
+            assert len(activate_outputs) == 1
+            assert "沒有可直接呼叫的唯讀工具" in activate_outputs[0]
+            assert AUTO_ROUTE_HANDOFF_TOOL in activate_outputs[0]
+            assert "mcp__writer_mcp__write_item" not in planner_eng.calls[1]["tool_names"]
             await mgr.stop()
 
     asyncio.run(_run())
