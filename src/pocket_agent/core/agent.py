@@ -1578,6 +1578,9 @@ class Agent:
         touched_target_keys: set[str] = set()
         completed_mutated_files: list[str] = []
         audit_nudge_count = 0
+        unauthorized_tool_attempted = False
+        handoff_audit_nudge_count = 0
+        blocked_tool_fallback_used = False
 
         from contextlib import aclosing
 
@@ -1981,6 +1984,24 @@ class Agent:
                         )
                         input_items.append({"role": "user", "content": audit_msg})
                         continue
+                if (
+                    opts.handoff_audit_nudge
+                    and handoff_audit_nudge_count == 0
+                    and round_idx < max_rounds
+                    and not self.cancel_requested
+                ):
+                    should_nudge_handoff = unauthorized_tool_attempted or (
+                        callable(opts.handoff_audit_trigger_fn) and opts.handoff_audit_trigger_fn(text)
+                    )
+                    if should_nudge_handoff:
+                        handoff_audit_nudge_count += 1
+                        self._append_intermediate_assistant_text(
+                            input_items,
+                            text,
+                            commit_to_history=commit_to_history,
+                        )
+                        input_items.append({"role": "user", "content": opts.handoff_audit_nudge})
+                        continue
                 return thinking, text
 
             control_tools = {AUTO_ROUTE_HANDOFF_TOOL, AUTO_ROUTE_REPORT_TOOL}
@@ -2110,7 +2131,9 @@ class Agent:
                     continue
 
                 if effective_allowed is not None and fc["name"] not in effective_allowed:
-                    result = f"[ERROR] 工具 {fc['name']} 未經授權，無法執行。"
+                    unauthorized_tool_attempted = True
+                    hint = f"{opts.unauthorized_tool_hint}" if opts.unauthorized_tool_hint else ""
+                    result = f"[ERROR] 工具 {fc['name']} 未經授權，無法執行。" + hint
                     self._emit(
                         "tool_done",
                         {
@@ -2317,6 +2340,7 @@ class Agent:
                     and "write_scratch_note" in effective_allowed
                     and "write_to_file" not in effective_allowed
                 )
+                allow_write_file = effective_allowed is None or "write_to_file" in effective_allowed
                 result = web_guard.decorate_result(
                     fc["name"],
                     result,
@@ -2325,6 +2349,7 @@ class Agent:
                     scratch_note_filename=(
                         (self.scratch_note_filename or "research_notes.md") if use_scratch_note_only else None
                     ),
+                    allow_scratch_reminder=(use_scratch_note_only or allow_write_file),
                 )
 
                 self._emit(
@@ -2427,6 +2452,25 @@ class Agent:
                             f"tool_consecutive_all_errors={tool_consecutive_all_errors}",
                         )
                         return thinking, text
+                    if (
+                        unauthorized_tool_attempted
+                        and opts.blocked_tool_fallback_tool
+                        and not blocked_tool_fallback_used
+                        and round_idx + 1 < max_rounds
+                    ):
+                        narrowed_tools = [t for t in tools if t.get("name") == opts.blocked_tool_fallback_tool]
+                        if narrowed_tools:
+                            blocked_tool_fallback_used = True
+                            tool_consecutive_all_errors = 0
+                            tools = narrowed_tools
+                            effective_allowed = [opts.blocked_tool_fallback_tool]
+                            allowed_tools_override = [opts.blocked_tool_fallback_tool]
+                            fallback_msg = opts.blocked_tool_fallback_prompt or (
+                                "[系統強制導引] 偵測到連續嘗試未授權工具，"
+                                f"系統已將可用工具收斂為僅保留 `{opts.blocked_tool_fallback_tool}`。"
+                            )
+                            input_items.append({"role": "user", "content": fallback_msg})
+                            continue
                     input_items.append(
                         {
                             "role": "user",

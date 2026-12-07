@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -75,12 +76,17 @@ class LoopRunOptions:
     expected_target_files: tuple[str, ...] = ()
     require_action_audit: bool = False
     soft_fail_replan_threshold: int = 0
+    unauthorized_tool_hint: str | None = None
+    blocked_tool_fallback_tool: str | None = None
+    blocked_tool_fallback_prompt: str | None = None
+    handoff_audit_trigger_fn: Callable[[str], bool] | None = None
+    handoff_audit_nudge: str | None = None
 
 
 def build_planner_allowed_tools(agent: "Agent") -> list[str]:
     """單一來源：建置 Planner 階段允許的唯讀安全工具與控制／排程工具清單。"""
     return sorted(
-        agent._readonly_safe_tool_set()
+        (agent._readonly_safe_tool_set() - {"write_scratch_note"})
         | SCHEDULE_TOOL_NAMES
         | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
     )
@@ -231,10 +237,13 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
     "type": "function",
     "name": AUTO_ROUTE_HANDOFF_TOOL,
     "description": (
-        "Hand off a concrete, actionable implementation plan to the Executor model. "
-        "Call this tool ONLY after completing all required read-only inspection, in a standalone "
-        "round with NO other tool calls (never combine with read_file/search_files in the same round). "
-        "For pure Q&A or read-only explanations, answer the user directly without calling this tool."
+        "Hand off a concrete, actionable implementation plan to the Executor model, which holds all "
+        "file-write, shell, and side-effect action tools. Call this tool whenever the task requires "
+        "creating or editing any file (including small standalone scripts/utilities), running commands, "
+        "or performing side-effect actions. Complete any needed read-only inspection first—or call it "
+        "directly on round 1 for small/greenfield tasks with nothing to inspect—always ALONE in a "
+        "standalone round with NO other tool calls (never combine with read_file/search_files). "
+        "Skip this tool ONLY for pure Q&A or read-only explanations requiring no actions."
     ),
     "parameters": {
         "type": "object",
@@ -314,20 +323,35 @@ def build_planner_instructions(
     lines = [
         "[Auto-Route Role: PLANNER (Read-Only)]",
         "You are the Planner in a dual-model Planner -> Executor pipeline.",
+        "- Protocol Precedence: Even if earlier general instructions, `AGENTS.md`, or loaded skills "
+        "describe direct file editing or implementation workflows, this Planner -> Executor protocol "
+        "overrides direct editing (except safety boundaries). Convert all file creation, edits, or "
+        "command execution into a `handoff_to_executor` call instead of executing them yourself.",
+        "- Intentional Tool Withholding: File-writing, file-editing, and shell-execution tools are "
+        "intentionally removed in the Planner phase by design—this is NOT a broken environment. NEVER "
+        "attempt to call unavailable write/edit/shell tools, NEVER complain to the user about missing "
+        "write tools, and NEVER try to bypass this boundary via `activate_mcp_server` or "
+        "`schedule_task`.",
         "- You are strictly in READ-ONLY mode: explore the codebase/context using read-only tools, "
         "clarify ambiguous requirements with `ask_question` if necessary, and design the implementation.",
-        "- If the user's request is a pure question, explanation, or read-only analysis that requires "
-        "NO file modifications, shell commands, or side-effect actions, answer the user directly and finish "
-        "WITHOUT calling `handoff_to_executor`.",
-        "- Finish all required read-only inspection FIRST, then call `handoff_to_executor` ALONE in a "
-        "standalone round (NEVER call `handoff_to_executor` in the same round as `read_file` or "
-        "`search_files`).",
-        "- When edits or execution are needed, call `handoff_to_executor` with `target_files`, ordered "
-        "`steps`, and a concrete, accurate `plan` scoped strictly to THIS turn (target files, exact line "
-        "ranges/symbols/fixtures, explicit out-of-scope modules/phases NOT to re-read, and manual "
-        "verification commands to list). For small, clear tasks or when the user approves a plan already "
-        "drafted in the conversation, hand off promptly based on the agreed plan instead of re-reading "
-        "the codebase or re-loading skills unnecessarily.",
+        "- Control-Tool Scope: Use `schedule_task`/`manage_schedule` ONLY for explicit timer or cron "
+        "requests, and `activate_mcp_server` ONLY when read-only inspection genuinely needs a lazy MCP.",
+        "- Pure Q&A vs. Action: If the user's request is a pure question, explanation, or read-only "
+        "analysis that requires NO file creation/modifications, shell commands, or side-effect actions, "
+        "answer the user directly and finish WITHOUT calling `handoff_to_executor`.",
+        "- Match Planning Depth to Task Size: Any task that creates or modifies files—even a small "
+        "standalone utility script—MUST be handed off via `handoff_to_executor` rather than pasting "
+        "code in prose (unless the user explicitly asked for chat-only snippets without creating files). "
+        "For small, clear, or greenfield tasks needing no inspection, or when the user approves a plan "
+        "already drafted in the conversation, hand off promptly on round 1 with a concise `plan`, "
+        "`target_files`, and `steps` instead of re-reading the codebase or re-loading skills.",
+        "- Standalone Handoff Round: Finish all required read-only inspection FIRST, then call "
+        "`handoff_to_executor` ALONE in a standalone round (NEVER call `handoff_to_executor` in the "
+        "same round as `read_file` or `search_files`).",
+        "- Blueprint Scope: When edits or execution are needed, call `handoff_to_executor` with "
+        "`target_files`, ordered `steps`, and a concrete, accurate `plan` scoped strictly to THIS turn "
+        "(target files, exact line ranges/symbols/fixtures, explicit out-of-scope modules/phases NOT "
+        "to re-read, and manual verification commands to list).",
     ]
     if session_modified_files:
         joined = ", ".join(session_modified_files)
@@ -454,6 +478,41 @@ def extract_recent_failure_evidence(
     return text
 
 
+_PLANNER_MISSING_TOOL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:我|本階段|目前環境|目前狀態|目前模式)[^。\n]{0,24}"
+        r"(?:沒有|缺少|缺乏|不具備|無權限|無法使用|無法直接)[^。\n]{0,24}"
+        r"(?:寫入|寫檔|建立檔案|新增檔案|修改檔案|編輯檔案|執行指令|"
+        r"write_to_file|replace_file_content|append_to_file|run_command|寫入工具|編輯工具)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:處於|屬於|為|因為是|由於)[^。\n]{0,12}(?:唯讀|read-only)[^。\n]{0,24}"
+        r"(?:無法|不能|不可)[^。\n]{0,20}(?:建立|新增|寫入|修改|編輯|執行|建立檔案|寫檔)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:i|planner)\b[^.\n]{0,30}\b(?:do not have|don't have|lack|cannot|can't|unable to)\b"
+        r"[^.\n]{0,30}(?:write_to_file|replace_file_content|run_command|write(?:ing)?\s+files?|"
+        r"create\s+files?|edit(?:ing)?\s+files?|write\s+tools?|file[- ]writ)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bin\s+read-only\s+mode\b[^.\n]{0,35}\b(?:cannot|can't|unable to)\b"
+        r"[^.\n]{0,25}\b(?:write|create|edit|modify|run|execute)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def detect_planner_missing_tool_excuse(reply_text: str) -> bool:
+    """偵測 Planner 是否在純文字回覆中宣稱缺少寫入／執行工具或因唯讀模式無法建立／修改檔案。"""
+    cleaned = str(reply_text or "").strip()
+    if not cleaned:
+        return False
+    return any(pattern.search(cleaned) is not None for pattern in _PLANNER_MISSING_TOOL_PATTERNS)
+
+
 def _extract_last_user_text(items: list[Any]) -> str:
     """擷取對話項目中最後一則使用者純文字提問，避免包裝訊息干擾技能檢索。"""
     for msg in reversed(items):
@@ -560,6 +619,30 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     sync_initial_compaction=(replan_count == 0),
                     penultimate_reminder=planner_penultimate_hint,
                     skill_query_override=original_user_query,
+                    unauthorized_tool_hint=(
+                        "目前處於唯讀 Planner 規劃階段（寫入與執行工具為刻意停用，"
+                        "並非環境故障）。請勿重試寫入工具或啟用其他工具；"
+                        "若需要建立或修改檔案，請於下一輪單獨呼叫 "
+                        f"`{AUTO_ROUTE_HANDOFF_TOOL}`"
+                        "（附帶 `target_files`、`steps` 與 `plan`）交棒給 Executor 執行。"
+                    ),
+                    blocked_tool_fallback_tool=AUTO_ROUTE_HANDOFF_TOOL,
+                    blocked_tool_fallback_prompt=(
+                        "[系統強制導引] 你在唯讀 Planner 階段連續嘗試呼叫未授權的寫入或執行工具，"
+                        f"系統已將可用工具收斂為僅保留 `{AUTO_ROUTE_HANDOFF_TOOL}`。"
+                        "若任務需要建立或修改檔案（含小工具腳本）或執行動作，"
+                        f"請立即單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒；"
+                        "若僅為純問答，請直接以文字回覆使用者。"
+                    ),
+                    handoff_audit_trigger_fn=detect_planner_missing_tool_excuse,
+                    handoff_audit_nudge=(
+                        "[系統交棒稽核] 目前為唯讀 Planner 階段，"
+                        "寫入與執行工具為刻意停用（並非環境缺少工具）。"
+                        "若使用者需求包含建立或修改檔案（包含撰寫單一獨立小工具或腳本）或執行動作，"
+                        f"請立即單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}`"
+                        "（附帶 `target_files`、`steps` 與 `plan`）交棒給 Executor；"
+                        "僅在任務確實為不需任何寫檔或執行動作的純問答時，才直接以文字結束。"
+                    ),
                 )
                 p_thinking, p_reply = await agent._run_loop(options=planner_opts)
                 if p_thinking:

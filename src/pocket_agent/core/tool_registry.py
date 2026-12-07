@@ -195,6 +195,35 @@ class ActivateMcpServerHandler(ToolHandler):
         tool_names = [
             str(item.get("name") or "") for item in tool_entries if isinstance(item, dict) and item.get("name")
         ]
+        is_planner = getattr(agent, "_active_phase", None) == "planner"
+        if is_planner:
+            from pocket_agent.core.routing import build_planner_allowed_tools
+
+            allowed_set = set(build_planner_allowed_tools(agent))
+            callable_tools = [n for n in tool_names if n in allowed_set]
+            blocked_count = len(tool_names) - len(callable_tools)
+            if callable_tools:
+                preview = ", ".join(callable_tools[:15])
+                if len(callable_tools) > 15:
+                    preview += f", ... (共 {len(callable_tools)} 個)"
+                output = (
+                    f"[SUCCESS] 已啟用 MCP 服務 '{detail}'，目前唯讀 Planner 階段可呼叫 "
+                    f"{len(callable_tools)} 個唯讀工具：{preview}。"
+                )
+                if blocked_count > 0:
+                    output += (
+                        f"（另有 {blocked_count} 個非唯讀／需確認工具於 Planner 階段已過濾，"
+                        f"若需使用請單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。）"
+                    )
+            else:
+                output = (
+                    f"[SUCCESS] 已為本次會話啟用 MCP 服務 '{detail}'（共 {count} 個工具），"
+                    "但唯讀 Planner 階段沒有可直接呼叫的唯讀工具。"
+                    "請勿在此階段嘗試呼叫其工具，若需使用請立即單獨呼叫 "
+                    f"`{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。"
+                )
+            return ToolExecutionResult(output=output, refresh_tools=True)
+
         preview = ", ".join(tool_names[:15])
         if len(tool_names) > 15:
             preview += f", ... (共 {len(tool_names)} 個)"
@@ -797,6 +826,7 @@ class WebResearchGuard:
         ok_status: bool,
         is_sensitive_session: bool,
         scratch_note_filename: str | None = None,
+        allow_scratch_reminder: bool = True,
     ) -> str:
         if not is_web_tool(name):
             return result
@@ -808,6 +838,7 @@ class WebResearchGuard:
             )
         if (
             ok_status
+            and allow_scratch_reminder
             and self.call_count < self.soft_limit
             and self.call_count > 0
             and self.call_count % WEB_RESEARCH_CHECKPOINT_INTERVAL == 0
