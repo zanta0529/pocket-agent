@@ -93,6 +93,12 @@ _PATH_GATED_SAFE_TOOLS = {
     "sqlite_switch_database": "target_db_path",
     "db_switch_database": "target_db_path",
 }
+_RUNTIME_CONFIRM_GATE_NOTE = (
+    "[Runtime Confirmation Gate: Calling this tool pauses execution in PocketAgent "
+    "to show a full interactive preview (including title/body for PR actions) and "
+    "requires explicit user approval before sending any external request; it never "
+    "executes or merges automatically.]"
+)
 
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 
@@ -1078,6 +1084,12 @@ class Agent:
             tc = dict(t)
             if tc.pop("_is_safe_read", False):
                 self._safe_read_tools.add(tc.get("name"))
+            t_name = str(tc.get("name") or "")
+            _, raw_name = parse_mcp_tool_name(t_name)
+            if t_name in ALWAYS_CONFIRM_MCP_TOOLS or raw_name in ALWAYS_CONFIRM_MCP_TOOLS:
+                desc = str(tc.get("description") or "").strip()
+                if "[Runtime Confirmation Gate:" not in desc:
+                    tc["description"] = f"{desc}\n{_RUNTIME_CONFIRM_GATE_NOTE}" if desc else _RUNTIME_CONFIRM_GATE_NOTE
             cleaned_tools.append(tc)
 
         return cleaned_tools
