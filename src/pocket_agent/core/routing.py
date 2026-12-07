@@ -237,13 +237,14 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
     "type": "function",
     "name": AUTO_ROUTE_HANDOFF_TOOL,
     "description": (
-        "Hand off a concrete, actionable implementation plan to the Executor model, which holds all "
-        "file-write, shell, and side-effect action tools. Call this tool whenever the task requires "
-        "creating or editing any file (including small standalone scripts/utilities), running commands, "
-        "or performing side-effect actions. Complete any needed read-only inspection first—or call it "
-        "directly on round 1 for small/greenfield tasks with nothing to inspect—always ALONE in a "
-        "standalone round with NO other tool calls (never combine with read_file/search_files). "
-        "Skip this tool ONLY for pure Q&A or read-only explanations requiring no actions."
+        "Hand off a complete, self-contained implementation blueprint to the Executor model, which "
+        "runs with lower reasoning capacity, holds all file-write/shell/action tools, and cannot ask "
+        "you follow-up questions. Before calling this tool, finish all necessary read-only inspection "
+        "and resolve architecture, interfaces, edge cases, and implementation decisions—only skip "
+        "codebase inspection for greenfield scripts or already-approved plans while still providing "
+        "full design details. Deliver `target_files`, non-empty ordered `steps`, and a concrete "
+        "`plan`. Always call ALONE in a standalone round (never combine with read_file/search_files). "
+        "Skip ONLY for pure Q&A or read-only explanations requiring no actions."
     ),
     "parameters": {
         "type": "object",
@@ -267,7 +268,9 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
             "steps": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Ordered, concrete implementation steps scoped strictly to this turn.",
+                "description": (
+                    "Required non-empty list of ordered, concrete implementation steps scoped strictly to this turn."
+                ),
             },
             "replan_criteria": {
                 "type": "string",
@@ -281,7 +284,7 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
                 "description": "Concise one-line summary of the plan for status display.",
             },
         },
-        "required": ["plan"],
+        "required": ["plan", "target_files", "steps"],
     },
 }
 
@@ -332,6 +335,13 @@ def build_planner_instructions(
         "attempt to call unavailable write/edit/shell tools, NEVER complain to the user about missing "
         "write tools, and NEVER try to bypass this boundary via `activate_mcp_server` or "
         "`schedule_task`.",
+        "- Planner Ownership & Self-Contained Handoff: Executor runs with lower reasoning capacity, "
+        "is dedicated to faithful execution rather than architectural design, and cannot ask you "
+        "follow-up questions mid-execution. Nothing you decided survives unless written into "
+        "`handoff_to_executor` (or already in the conversation). Resolve all architecture, file "
+        "paths, API/CLI interfaces, dependencies, edge cases, exact logic changes, and "
+        "`replan_criteria` BEFORE handing off; if requirements are genuinely ambiguous with major "
+        "design trade-offs, clarify with `ask_question` first instead of guessing or punting design.",
         "- You are strictly in READ-ONLY mode: explore the codebase/context using read-only tools, "
         "clarify ambiguous requirements with `ask_question` if necessary, and design the implementation.",
         "- Control-Tool Scope: Use `schedule_task`/`manage_schedule` ONLY for explicit timer or cron "
@@ -342,9 +352,10 @@ def build_planner_instructions(
         "- Match Planning Depth to Task Size: Any task that creates or modifies files—even a small "
         "standalone utility script—MUST be handed off via `handoff_to_executor` rather than pasting "
         "code in prose (unless the user explicitly asked for chat-only snippets without creating files). "
-        "For small, clear, or greenfield tasks needing no inspection, or when the user approves a plan "
-        "already drafted in the conversation, hand off promptly on round 1 with a concise `plan`, "
-        "`target_files`, and `steps` instead of re-reading the codebase or re-loading skills.",
+        "Do not waste rounds scanning unrelated files for small, clear, or greenfield tasks (or when "
+        "the user approves a plan already drafted), and hand off promptly once ready—without "
+        "sacrificing blueprint completeness: deliver a concrete, self-contained `plan` with "
+        "`target_files` and non-empty ordered `steps` so Executor never has to design on the fly.",
         "- Standalone Handoff Round: Finish all required read-only inspection FIRST, then call "
         "`handoff_to_executor` ALONE in a standalone round (NEVER call `handoff_to_executor` in the "
         "same round as `read_file` or `search_files`).",
@@ -622,16 +633,18 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     unauthorized_tool_hint=(
                         "目前處於唯讀 Planner 規劃階段（寫入與執行工具為刻意停用，"
                         "並非環境故障）。請勿重試寫入工具或啟用其他工具；"
-                        "若需要建立或修改檔案，請於下一輪單獨呼叫 "
+                        "請先完成必要的唯讀查證與具體實作設計（勿把整體設計留給推理較弱的 "
+                        "Executor），再於後續單獨一輪呼叫 "
                         f"`{AUTO_ROUTE_HANDOFF_TOOL}`"
-                        "（附帶 `target_files`、`steps` 與 `plan`）交棒給 Executor 執行。"
+                        "（附帶 `target_files`、非空 `steps` 與完整 `plan`）交棒執行。"
                     ),
                     blocked_tool_fallback_tool=AUTO_ROUTE_HANDOFF_TOOL,
                     blocked_tool_fallback_prompt=(
                         "[系統強制導引] 你在唯讀 Planner 階段連續嘗試呼叫未授權的寫入或執行工具，"
                         f"系統已將可用工具收斂為僅保留 `{AUTO_ROUTE_HANDOFF_TOOL}`。"
                         "若任務需要建立或修改檔案（含小工具腳本）或執行動作，"
-                        f"請立即單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒；"
+                        f"請於 `{AUTO_ROUTE_HANDOFF_TOOL}` 寫明 `target_files`、非空 `steps` "
+                        "與完整自包含 `plan` 後交棒（勿讓 Executor 自行決定設計方向）；"
                         "若僅為純問答，請直接以文字回覆使用者。"
                     ),
                     handoff_audit_trigger_fn=detect_planner_missing_tool_excuse,
@@ -639,8 +652,9 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                         "[系統交棒稽核] 目前為唯讀 Planner 階段，"
                         "寫入與執行工具為刻意停用（並非環境缺少工具）。"
                         "若使用者需求包含建立或修改檔案（包含撰寫單一獨立小工具或腳本）或執行動作，"
-                        f"請立即單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}`"
-                        "（附帶 `target_files`、`steps` 與 `plan`）交棒給 Executor；"
+                        "請先完成必要的唯讀查證與具體設計（切勿草率交棒讓推理較弱的 Executor 自行設計），"
+                        f"再單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}`"
+                        "（附帶 `target_files`、非空 `steps` 與完整 `plan`）交棒執行；"
                         "僅在任務確實為不需任何寫檔或執行動作的純問答時，才直接以文字結束。"
                     ),
                 )

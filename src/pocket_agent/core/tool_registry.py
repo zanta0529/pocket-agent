@@ -144,10 +144,19 @@ class HandoffToExecutorHandler(ToolHandler):
         plan = str(args.get("plan") or "").strip()
         if not plan:
             return ToolExecutionResult(output="[ERROR] plan 參數不可為空。")
+        steps = _normalize_str_tuple(args.get("steps"))
+        if not steps:
+            return ToolExecutionResult(
+                output=(
+                    "[ERROR] steps 參數不可為空；請先完成具體規劃，"
+                    "提供有序且可執行的實作步驟清單（`steps`），"
+                    f"再重新呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}`。"
+                )
+            )
         agent._phase_signal = HandoffSignal(
             plan=plan,
             target_files=_normalize_str_tuple(args.get("target_files")),
-            steps=_normalize_str_tuple(args.get("steps")),
+            steps=steps,
             replan_criteria=str(args.get("replan_criteria") or "").strip(),
             summary=str(args.get("summary") or "").strip(),
         )

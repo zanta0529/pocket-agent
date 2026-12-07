@@ -13,6 +13,7 @@ from rich.console import Console
 
 from pocket_agent.core.agent import Agent
 from pocket_agent.core.routing import (
+    HANDOFF_TO_EXECUTOR_SCHEMA,
     AutoRouteConfig,
     RoleModelConfig,
     build_executor_instructions,
@@ -266,6 +267,8 @@ def test_auto_route_handoff_and_replan_keeps_clean_history():
     handoff_args = json.dumps(
         {
             "plan": "1. Edit target file.",
+            "target_files": [],
+            "steps": ["Edit target.py"],
             "replan_criteria": "If file is missing, report back.",
             "summary": "Edit target file",
         }
@@ -280,6 +283,8 @@ def test_auto_route_handoff_and_replan_keeps_clean_history():
     revised_handoff_args = json.dumps(
         {
             "plan": "1. Create new file instead.",
+            "target_files": [],
+            "steps": ["Create target.py"],
             "summary": "Create new file",
         }
     )
@@ -369,7 +374,7 @@ def test_auto_route_planner_blocks_write_tools():
 
 
 def test_auto_route_max_replans_guard():
-    handoff = json.dumps({"plan": "Step 1"})
+    handoff = json.dumps({"plan": "Step 1", "target_files": [], "steps": ["Execute Step 1"]})
     replan = json.dumps({"issue": "Still broken"})
     planner_eng = _ScriptedEngine(
         "gemini-4-neon",
@@ -729,7 +734,13 @@ def test_auto_route_executor_round_limit_notifies_model_instead_of_silent_strip(
     sample_file = tmp_path / "sample.txt"
     sample_file.write_text("hello", encoding="utf-8")
 
-    handoff_args = json.dumps({"plan": f"Inspect {sample_file} and report."})
+    handoff_args = json.dumps(
+        {
+            "plan": f"Inspect {sample_file} and report.",
+            "target_files": [],
+            "steps": [f"Inspect {sample_file} and summarize"],
+        }
+    )
     read_args = json.dumps({"path": str(sample_file)})
 
     planner_eng = _ScriptedEngine(
@@ -782,12 +793,15 @@ def test_auto_route_executor_round_limit_notifies_model_instead_of_silent_strip(
 def test_auto_route_instructions_enforce_scope_and_executor_budget():
     assert DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS == 25
     assert DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS == 50
+    assert HANDOFF_TO_EXECUTOR_SCHEMA["parameters"]["required"] == ["plan", "target_files", "steps"]
     p_inst = build_planner_instructions()
     assert "scoped strictly to THIS turn" in p_inst
     assert "out-of-scope" in p_inst
     assert "hand off promptly" in p_inst
     assert "Protocol Precedence" in p_inst
     assert "Intentional Tool Withholding" in p_inst
+    assert "Planner Ownership" in p_inst
+    assert "self-contained" in p_inst
     assert "standalone utility script" in p_inst
 
     e_inst = build_executor_instructions("Edit test_compaction.py")
@@ -919,9 +933,21 @@ def test_auto_route_replan_resets_stale_working_items_and_preserves_ledger(tmp_p
     sample_file = tmp_path / "target.py"
     sample_file.write_text("print('hi')\n", encoding="utf-8")
 
-    handoff_1 = json.dumps({"plan": f"1. Inspect and edit {sample_file}."})
+    handoff_1 = json.dumps(
+        {
+            "plan": f"1. Inspect and edit {sample_file}.",
+            "target_files": [],
+            "steps": [f"Inspect and edit {sample_file}"],
+        }
+    )
     replan_args = json.dumps({"issue": "Need updated plan.", "completed_steps": "Read target.py"})
-    handoff_2 = json.dumps({"plan": "1. Finish edit cleanly."})
+    handoff_2 = json.dumps(
+        {
+            "plan": "1. Finish edit cleanly.",
+            "target_files": [],
+            "steps": ["Finish edit cleanly"],
+        }
+    )
     read_args = json.dumps({"path": str(sample_file)})
 
     planner_eng = _ScriptedEngine(
@@ -1166,8 +1192,20 @@ def test_auto_route_executor_action_audit_catches_no_op_and_missing_target_file(
 def test_auto_route_soft_edit_failures_trigger_replan_with_evidence_and_turn_scoped_ledger(tmp_path):
     target = tmp_path / "soft.py"
     target.write_text("hello = 1\n", encoding="utf-8")
-    handoff_1 = json.dumps({"plan": f"Edit {target}.", "target_files": [str(target)]})
-    handoff_2 = json.dumps({"plan": f"Edit {target} with exact target.", "target_files": [str(target)]})
+    handoff_1 = json.dumps(
+        {
+            "plan": f"Edit {target}.",
+            "target_files": [str(target)],
+            "steps": [f"Update {target}"],
+        }
+    )
+    handoff_2 = json.dumps(
+        {
+            "plan": f"Edit {target} with exact target.",
+            "target_files": [str(target)],
+            "steps": [f"Replace exact line in {target}"],
+        }
+    )
     bad_replace = json.dumps(
         {
             "path": str(target),
@@ -1810,3 +1848,60 @@ def test_auto_route_planner_web_checkpoint_omits_write_and_scratch_reminders(mon
     assert "階段性筆記" not in joined
     assert "write_to_file" not in joined
     assert "write_scratch_note" not in joined
+
+
+def test_auto_route_handoff_rejects_empty_steps_and_recovers(tmp_path):
+    target = tmp_path / "script.py"
+    bad_handoff = json.dumps(
+        {
+            "plan": f"Write utility script {target}.",
+            "target_files": [str(target)],
+            "steps": [],
+        }
+    )
+    good_handoff = json.dumps(
+        {
+            "plan": f"Create {target} with main() printing ok.",
+            "target_files": [str(target)],
+            "steps": [f"Write {target} with main() printing ok"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("h_bad", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h_bad", AUTO_ROUTE_HANDOFF_TOOL, bad_handoff),
+            ],
+            [
+                EventToolCallStart("h_good", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h_good", AUTO_ROUTE_HANDOFF_TOOL, good_handoff),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone(
+                    "e1",
+                    "write_to_file",
+                    json.dumps({"path": str(target), "content": "print('ok')\n"}),
+                ),
+            ],
+            [EventText("已依完整步驟建立 script.py。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+
+    _, reply, _ = asyncio.run(agent.chat("幫我建立 script.py"))
+    assert "已依完整步驟建立 script.py" in reply
+    assert len(planner_eng.calls) == 2
+    assert len(executor_eng.calls) == 2
+    round2_msgs = " ".join(str(m.get("output", "")) for m in planner_eng.calls[1]["input_items"])
+    assert "steps 參數不可為空" in round2_msgs
+    assert target.read_text(encoding="utf-8") == "print('ok')\n"
