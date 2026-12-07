@@ -812,3 +812,38 @@ def test_collaborators_instructions_and_checkpoint_direct(tmp_path, monkeypatch)
     assert count == 1
     assert ckpt_path is not None and ckpt_path.is_file()
     assert "Timeout" in ckpt_path.read_text(encoding="utf-8")
+
+
+def test_build_tools_annotates_always_confirm_mcp_tools_with_runtime_gate():
+    create_pr_schema = {
+        "type": "function",
+        "name": "mcp__github__github_create_pr",
+        "description": "Create a Pull Request.",
+        "parameters": {"type": "object", "properties": {}},
+    }
+    list_prs_schema = {
+        "type": "function",
+        "name": "mcp__github__github_list_prs",
+        "description": "List Pull Requests.",
+        "parameters": {"type": "object", "properties": {}},
+        "_is_safe_read": True,
+    }
+    mock_mcp = MagicMock(spec=MCPManager)
+    mock_mcp.openai_tools.return_value = [create_pr_schema, list_prs_schema]
+    mock_mcp.list_lazy_activatable_servers.return_value = []
+
+    agent = Agent(client=MagicMock(), mcp=mock_mcp, model="gpt-6.2-sol", provider="openai")
+
+    built_first = {t["name"]: t for t in agent._build_tools() if "name" in t}
+    built_second = {t["name"]: t for t in agent._build_tools() if "name" in t}
+
+    create_desc = built_first["mcp__github__github_create_pr"]["description"]
+    list_desc = built_first["mcp__github__github_list_prs"]["description"]
+    assert "[Runtime Confirmation Gate:" in create_desc
+    assert "[Runtime Confirmation Gate:" not in list_desc
+    assert create_pr_schema["description"] == "Create a Pull Request."
+    assert built_second["mcp__github__github_create_pr"]["description"].count("[Runtime Confirmation Gate:") == 1
+
+    inst = agent._instructions(repo_map_str="", skills_prompt="")
+    assert "[確認閘門機制]" in inst
+    assert "[Runtime Confirmation Gate:" in inst
