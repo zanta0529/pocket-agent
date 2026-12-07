@@ -211,6 +211,7 @@ pocket setup
 - `/jobs [list | all | show [id] | collect [id|all] | cancel <id|all> | clear]`：管理背景子代理工作；預設僅顯示執行中與待取回項目，`all` 查看完整歷史，`show`／`collect` 省略 `id` 時開啟互動選單（`show` 僅預覽不耗用主對話 Token，`collect` 將完成報告注入主對話歷史，或用 `collect all` 一次全收），`clear` 清除已結束紀錄。
 - `/schedule [in <時間> [--bg <子代理>] <內容> | every "<cron>" [--bg <子代理>] [--max <次數>] [--exact] <內容> | list | all | pause [id] | resume [id] | cancel [id|all] | clear | <自然語言>]`：**會話內背景排程**——建立零 Token 單次計時器或 5 欄位 Cron 週期排程（支援純提醒或唯讀背景子代理），亦可直接輸入自然語言交由主代理自動建立；僅於本次 CLI 開啟期間有效，執行 `/new` 時可選擇保留或停止。
 - `/goal <長期目標描述>`：**長期目標提示詞引導**——為多步驟複雜任務注入結構化作業紀律（先拆解步驟、自主排錯、沙盒筆記防壓縮遺忘、嚴守安全規範與固定收尾回報），支援待送附件、`@路徑` 引用與 Auto-Route，同時維持會話標題與歷史回放精簡顯示。
+- `/pr [參數]`、`/ci [參數]`、`/issue [參數]`：**內建指令巨集（Command Macros）**——隨附於 `commands/*.md` 的 GitHub 協作流程範本（支援 Lazy `github` MCP 自動啟用、無長期記憶時自動推斷儲存庫，並相容 Auto-Route）；亦可於 `~/.pocket-agent/commands/*.md` 或 `.agents/commands/*.md` 新增或覆寫自訂巨集。
 - `/skills [name]`：列出當前所有可用的全域與專案專屬技能 (Skills)，或檢視特定技能 SOP。
 - `/learn`：由 AI 分析當前對話脈絡，互動式萃取並存為可重複呼叫的新技能。
 
@@ -245,8 +246,8 @@ flowchart LR
     Replan --> Planner
 ```
 
-- **同供應商與唯讀邊界**：強制鎖定同一 `provider` 共用認證與連線池；`Planner` 僅開放唯讀安全工具、`ask_question` 與排程控制工具，嚴禁寫檔或執行 Shell 指令。
-- **同輪互斥交棒守衛**：強制 `handoff_to_executor`（與 `report_to_planner`）必須於單獨一輪呼叫，禁止與 `read_file`／`search_files` 同輪併發，從機制上杜絕「尚未讀取檔案就盲目交棒」。
+- **同供應商與唯讀邊界**：強制鎖定同一 `provider` 共用認證與連線池；`Planner` 僅開放唯讀安全工具、`ask_question` 與排程／控制工具（明確排除 `write_scratch_note`、寫檔與 Shell 指令；Planner 階段啟用 Lazy MCP 時僅回報可呼叫唯讀工具）。
+- **同輪互斥交棒守衛**：強制 `handoff_to_executor`（與 `report_to_planner`）必須於單獨一輪呼叫並通過非空 `steps` 與 `target_files` 驗證，禁止與 `read_file`／`search_files` 同輪併發，從機制上杜絕「尚未讀取檔案就盲目交棒」；並輔以未授權工具引導、連續錯誤縮限及單次交棒稽核，防止 Planner 以缺少寫入工具為由提前中止。
 - **潔淨交棒與歷史潔淨**：交棒時僅傳遞結構化藍圖（`target_files`、`steps`、`plan`、`replan_criteria`）與本輪唯讀摘要，消除藍圖重複與探索雜訊；所有內部交接與重規劃紀錄僅存於單輪工作區，絕不寫入持久化 `sessions/*.json`。
 - **落地稽核與證據驅動重規劃**：`Executor` 結束前會核對計畫的 `target_files` 是否確實透過工具落地（防口頭交差或漏改）；遇阻塞、連續錯誤或多次可復原編輯軟失敗（如 `TARGET_NOT_FOUND`）時，會自動彙整真實失敗證據與單輪操作帳本內部交回 `Planner` 修正（上限由 `max_replans` 控制）。
 

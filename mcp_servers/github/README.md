@@ -128,6 +128,8 @@ servers:
 
 ## 實務開發與協作場景與建議提問範例
 
+> 💡 **快捷指令巨集**：PocketAgent 已於 `commands/` 內建 `/pr`、`/ci`、`/issue` 三組英文斜線指令巨集，可一鍵啟動下述標準流程（支援 Lazy `github` MCP 自動啟用、無長期記憶時自動推斷 `owner/repo`，並全程保留 CLI 預覽確認閘門）。
+
 | 協作情境 | 對應工具 | 建議對 PocketAgent 提問方式 |
 | :--- | :--- | :--- |
 | **範本感知建立 PR** | `github_prepare_pr_context` ＋ `github_create_pr` | 「幫我準備 `org/repo` 從 `feat/auth` 到 `main` 的 PR 範本與變更摘要，草擬標題與內文後建立 Draft PR。」 |

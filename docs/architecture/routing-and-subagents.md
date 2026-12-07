@@ -26,7 +26,7 @@ flowchart TD
     Registry[掃描 .md 定義檔<br>內建 Bundle + ~/.pocket-agent + 專案 .agents/] --> Prompt[輕量化目錄注入主 Agent System Prompt]
     Prompt --> Input([使用者輸入指令])
 
-    Input -- "/plan 等巨集" --> T1[第一層：Command Macros<br>Eager 字串展開，共用主對話歷史]
+    Input -- "/pr、/ci、/issue 等巨集" --> T1[第一層：Command Macros<br>Eager 字串展開，共用主對話歷史]
     Input -- "/factory 或模型自主判斷" --> T2[第二層：On-Demand Skills<br>Lazy 呼叫 use_skill 載入 SOP，共用歷史]
     Input -- "/<name> 或 /parallel" --> T3[第三層：Zero-Token Subagents<br>跳過主代理推論，啟動獨立隔離 Session]
 
@@ -37,7 +37,7 @@ flowchart TD
 
 | 比較維度 | 第一層：指令巨集（Command） | 第二層：動態技能（Skill） | 第三層：子代理（Subagent） |
 | :--- | :--- | :--- | :--- |
-| **代表範例** | `/plan 實作登入功能` | `/factory 分析專案` 或 `use_skill` | `/researcher 查漏洞`、`/finder 找設定檔`、`/parallel a:任務1 \| b:任務2` |
+| **代表範例** | `/pr`、`/ci`、`/issue`（內建於 `commands/`，支援 `~/.pocket-agent/commands/` 與專案 `.agents/commands/` 自訂／覆寫） | `/factory 分析專案` 或 `use_skill` | `/researcher 查漏洞`、`/finder 找設定檔`、`/parallel a:任務1 \| b:任務2` |
 | **上下文狀態** | 與主代理共用歷史紀錄 | 與主代理共用歷史紀錄 | **絕對隔離**，僅接收任務描述（Fresh Context） |
 | **載入與消耗** | **預先載入 (Eager)**：送出前展開模板，消耗固定 Token | **惰性載入 (Lazy)**：僅在呼叫 `use_skill` 時讀入全文 | **Zero-Token 派發**：CLI 底層攔截直通，免主代理推論 |
 | **AI 自主性** | 僅限人類手動輸入觸發 | 可透過 SQLite FTS5 / BM25 目錄自主發現與調閱 | CLI 捷徑由人類直通；主代理亦可自主呼叫 `run_subagent` |
@@ -134,6 +134,6 @@ PocketAgent 現已原生支援**非阻塞背景子代理作業**，能在單一 
 除了既有的三層子代理派發外，主對話迴圈亦可透過 `/model`（選完供應商後選擇第一項 `Auto-Route`）啟用 **Planner／Executor 雙模型自動路由**（實作位於 `src/pocket_agent/core/routing.py`）：
 
 - **同供應商雙角色隔離**：強制鎖定同一 `provider` 內預先設定的 `Planner` 與 `Executor` 模型（允許選用同一模型搭配不同 `reasoning_effort` 推理強度），共用單一認證與連線池。
-- **唯讀規劃與全自動交棒**：使用者提問先由 **Planner**（唯讀工具集 ＋ `ask_question`）釐清需求並設計藍圖；純問答由 Planner 直接回覆結束，需實作時須於**單獨一輪**呼叫內部工具 `handoff_to_executor`（同輪互斥交棒守衛禁止與讀取／搜尋併發）並附帶結構化 `target_files` 與 `steps`，以**潔淨交棒上下文**（不重複注入藍圖與探索雜訊）全自動交棒給 **Executor**（完整工具權限）。
+- **唯讀規劃與全自動交棒**：使用者提問先由 **Planner**（唯讀安全工具集 ＋ `ask_question` ＋ 排程／控制工具，明確排除 `write_scratch_note`）釐清需求並設計藍圖；在 Planner 階段呼叫 `activate_mcp_server` 時僅回報實際可呼叫之唯讀工具，並引導寫入操作改以 `handoff_to_executor` 交棒。純問答由 Planner 直接回覆結束，需實作時須於**單獨一輪**呼叫內部工具 `handoff_to_executor`（同輪互斥交棒守衛禁止與讀取／搜尋併發）並附帶非空 `steps` 與 `target_files` 結構化驗證，以**潔淨交棒上下文**（不重複注入藍圖與探索雜訊）全自動交棒給 **Executor**（完整工具權限）；迴圈層亦具備未授權工具引導、連續錯誤縮限至 `[handoff_to_executor]` 與純文字結束前單次 `[系統交棒稽核]` 防護。
 - **落地稽核、無介入內部 Re-plan 與歷史潔淨**：Executor 結束前須通過目標檔案與副作用落地稽核，遇計畫不符、連續錯誤或多次可復原編輯軟失敗（如 `TARGET_NOT_FOUND`）時可透過 `report_to_planner`（或失敗門檻）帶真實失敗證據與**單輪隔離操作帳本**內部交回 Planner 修正（上限由 `auto_route.max_replans` 控制）；所有內部交接訊息僅存在於單輪工作區，不會寫入持久化 `sessions/*.json`。
 - **即時階段可視化與雙角色 `/reasoning`**：CLI 透過 `phase_change` 事件於對話區與底部狀態列即時顯示 `Planner`／`Executor`／`Re-plan` 階段，並支援 `/reasoning planner|executor <effort>` 分別調整強度。
