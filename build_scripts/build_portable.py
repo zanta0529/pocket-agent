@@ -132,6 +132,7 @@ UNWANTED_EXTENSIONS = {
 APP_ITEMS = [
     "src",
     "mcp_servers",
+    "commands",
     "subagents",
     "mcp_config.example.yaml",
     ".env.example",

@@ -37,6 +37,7 @@ _SKIP_NAMES = {"__pycache__", ".git", "venv", ".venv"}
 APP_SYNC_ITEMS = (
     "src",
     "mcp_servers",
+    "commands",
     "subagents",
     "mcp_config.example.yaml",
     ".env.example",

@@ -630,3 +630,25 @@ def test_parallel_command_validates_url_colon_and_unknown_subagent():
     ):
         with pytest.raises(ValueError, match="找不到子代理「ghost」"):
             asyncio.run(handler.dispatch("/parallel ghost:檢查網站"))
+
+
+def test_builtin_pr_command_macro_and_packaging_sync():
+    from build_scripts import build_portable
+    from pocket_agent.system import updater
+    from pocket_agent.system.commands import expand_command, get_command
+
+    cmd = get_command("pr")
+    assert cmd is not None
+    assert "GitHub Pull Request" in cmd["description"]
+    assert cmd["argument_hint"]
+
+    expanded = expand_command("/pr passed ruff and pytest")
+    assert expanded is not None
+    assert "github_create_pr" in expanded
+    assert "github_list_branches" in expanded
+    assert "ask_question" in expanded
+    assert "pyproject.toml" in expanded
+    assert "passed ruff and pytest" in expanded
+
+    assert "commands" in updater.APP_SYNC_ITEMS
+    assert "commands" in build_portable.APP_ITEMS
