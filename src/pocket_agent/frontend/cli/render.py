@@ -19,7 +19,11 @@ from pocket_agent.frontend.cli.markdown_stream import (
     create_stream_text_strategy,
 )
 from pocket_agent.frontend.cli.state import CliState
-from pocket_agent.system.constants import DEFAULT_CONTEXT_WINDOW
+from pocket_agent.system.constants import (
+    AUTO_ROUTE_MAX_DISPLAY_STEPS,
+    AUTO_ROUTE_STEPS_TOOL,
+    DEFAULT_CONTEXT_WINDOW,
+)
 from pocket_agent.system.paths import format_display_path
 
 
@@ -90,6 +94,91 @@ class MultiStatus:
                 self._states[name] = real_status[:80]
         if self.is_running:
             self._live.update(self._build_table())
+
+
+_PLAN_STEP_STYLES: dict[str, tuple[str, str, str]] = {
+    "done": ("✓", "bold green", "dim"),
+    "in_progress": ("●", "bold yellow", "bold yellow"),
+    "failed": ("✗", "bold red", "bold red"),
+    "skipped": ("–", "dim", "dim"),
+    "pending": ("○", "dim", "dim"),
+}
+
+
+class PlanStepStatus:
+    """Auto-Route Executor 執行期間的即時步驟進度樹 Live Spinner（協作者模式）。"""
+
+    def __init__(
+        self,
+        status_text: str,
+        steps: list[dict[str, Any]],
+        console: Console,
+        *,
+        completed: int = 0,
+        total: int | None = None,
+    ) -> None:
+        from rich.live import Live
+
+        self.console = console
+        self.status_text = status_text
+        self._steps: list[dict[str, Any]] = [dict(s) for s in steps]
+        self.completed = completed
+        self.total = total if total is not None else len(self._steps)
+        self._live = Live(
+            self._build_renderable(),
+            console=console,
+            refresh_per_second=10,
+            transient=True,
+        )
+        self.is_running = False
+
+    def _build_renderable(self) -> Any:
+        from rich.console import Group
+        from rich.spinner import Spinner
+
+        from pocket_agent.system.i18n import t
+
+        term_w = getattr(self.console, "width", 80) or 80
+        title_budget = max(24, term_w - 8)
+        header_msg = t(
+            "cli.plan_steps_progress",
+            completed=self.completed,
+            total=self.total,
+            status=plain(self.status_text),
+        )
+        items: list[Any] = [Spinner("dots", text=Text(clip(header_msg, max(20, term_w - 4))))]
+        visible = self._steps[:AUTO_ROUTE_MAX_DISPLAY_STEPS]
+        for idx, step in enumerate(visible):
+            status = str(step.get("status") or "pending").strip().lower()
+            icon, icon_style, title_style = _PLAN_STEP_STYLES.get(status, _PLAN_STEP_STYLES["pending"])
+            prefix = "  └ " if idx == 0 else "    "
+            title = middle_truncate(plain(step.get("title") or ""), title_budget)
+            items.append(Text.assemble((prefix, "dim"), (f"{icon} ", icon_style), (title, title_style)))
+        remaining = len(self._steps) - len(visible)
+        if remaining > 0:
+            items.append(Text("    " + t("cli.plan_steps_more", remaining=remaining), style="dim"))
+        return Group(*items)
+
+    def start(self) -> None:
+        self._live.start()
+        self.is_running = True
+
+    def stop(self) -> None:
+        if self.is_running:
+            self._live.stop()
+            self.is_running = False
+
+    def update(self, status_text: str, **_kwargs: Any) -> None:
+        self.status_text = status_text
+        if self.is_running:
+            self._live.update(self._build_renderable())
+
+    def update_steps(self, steps: list[dict[str, Any]], completed: int, total: int) -> None:
+        self._steps = [dict(s) for s in steps]
+        self.completed = completed
+        self.total = total
+        if self.is_running:
+            self._live.update(self._build_renderable())
 
 
 def plain(value: object) -> str:
@@ -526,6 +615,9 @@ class CliRenderer:
         self._active_phase_label: str | None = None
         self._active_phase_model: str | None = None
         self._suppress_next_planner_banner: bool = False
+        self._plan_steps: list[dict[str, Any]] = []
+        self._plan_steps_completed: int = 0
+        self._plan_steps_total: int = 0
 
     def _stop_status(self) -> None:
         """停止思考中 spinner（若仍在執行），確保不與串流輸出衝突。"""
@@ -734,6 +826,9 @@ class CliRenderer:
         self._active_phase_label = None
         self._active_phase_model = None
         self._suppress_next_planner_banner = False
+        self._plan_steps = []
+        self._plan_steps_completed = 0
+        self._plan_steps_total = 0
         from pocket_agent.system.i18n import t
 
         footer = t("cli.reply_footer", seconds=seconds, tokens=tokens)
@@ -869,7 +964,14 @@ class CliRenderer:
         snippet = self._thinking_buffer.replace("\n", " ").strip()
         if len(snippet) > 60:
             snippet = "..." + snippet[-57:]
-        if type(self._active_status).__name__ in ("Status", "MultiStatus", "Mock", "MagicMock", "AsyncMock"):
+        if type(self._active_status).__name__ in (
+            "Status",
+            "MultiStatus",
+            "PlanStepStatus",
+            "Mock",
+            "MagicMock",
+            "AsyncMock",
+        ):
             from pocket_agent.system.i18n import t
 
             self._active_status.update(f"{t('cli.status_thinking')} {snippet}")
@@ -879,6 +981,8 @@ class CliRenderer:
         self.console.print(Text.assemble(("● ", "bold green"), ("Read", "bold yellow"), (f" ({plain(data)})", "")))
 
     def _on_tool_stream_start(self, data: object) -> None:
+        if str(data or "").strip() == AUTO_ROUTE_STEPS_TOOL:
+            return
         self._ensure_newline()
         from pocket_agent.system.i18n import t
 
@@ -893,6 +997,10 @@ class CliRenderer:
         status.start()
 
     def _on_tool_start(self, data: object) -> None:
+        raw_input_name = data.get("name", str(data)) if isinstance(data, dict) else str(data)
+        if raw_input_name.split("::")[-1] == AUTO_ROUTE_STEPS_TOOL:
+            return
+
         is_multi = self._is_multi_status()
         if not is_multi:
             self._stop_status()
@@ -938,6 +1046,20 @@ class CliRenderer:
                 self._active_status.update(f"[{sa_name}] {action} ({real_name}){target_suffix}")
             return
         if self.console.is_terminal:
+            if self._plan_steps:
+                self._stop_status()
+                target_suffix = f" {plain(target)}" if target else ""
+                tool_msg = f"{action} ({real_name}){target_suffix}"
+                status_obj = PlanStepStatus(
+                    tool_msg,
+                    self._plan_steps,
+                    self.console,
+                    completed=self._plan_steps_completed,
+                    total=self._plan_steps_total,
+                )
+                self._active_status = status_obj
+                status_obj.start()
+                return
             self._stop_status()
             from rich.console import Group
             from rich.live import Live
@@ -1008,6 +1130,11 @@ class CliRenderer:
         threading.Thread(target=_ask_worker, daemon=True).start()
 
     def _on_tool_done(self, data: object) -> None:
+        if isinstance(data, dict):
+            done_name = str(data.get("name") or "").split("::")[-1]
+            if done_name == AUTO_ROUTE_STEPS_TOOL and data.get("ok", True) and data.get("status") != "error":
+                return
+
         is_multi = self._is_multi_status()
         if not is_multi:
             self._stop_status()
@@ -1088,10 +1215,43 @@ class CliRenderer:
             is_cancelled = not data.get("ok", True) or "[操作已由使用者取消中斷" in res
 
         if self.console.is_terminal and not is_multi and not is_cancelled:
-            from rich.status import Status
+            self._start_phase_status(self._phase_spinner_message())
 
-            self._active_status = Status(self._phase_spinner_message(), spinner="dots", console=self.console)
-            self._active_status.start()
+    def _start_phase_status(self, message: str) -> None:
+        """依目前是否存在交棒步驟清單啟動對應之 Live Spinner（Status 或 PlanStepStatus）。"""
+        if not self.console.is_terminal:
+            return
+        if self._plan_steps:
+            status_obj = PlanStepStatus(
+                message,
+                self._plan_steps,
+                self.console,
+                completed=self._plan_steps_completed,
+                total=self._plan_steps_total,
+            )
+            self._active_status = status_obj
+            status_obj.start()
+            return
+        from rich.status import Status
+
+        self._active_status = Status(message, spinner="dots", console=self.console)
+        self._active_status.start()
+
+    def _on_plan_steps_update(self, data: object) -> None:
+        if not isinstance(data, dict):
+            return
+        raw_steps = data.get("steps")
+        if not isinstance(raw_steps, list):
+            return
+        self._plan_steps = [dict(s) for s in raw_steps if isinstance(s, dict)]
+        self._plan_steps_completed = int(data.get("completed") or 0)
+        self._plan_steps_total = int(data.get("total") or len(self._plan_steps))
+        if type(self._active_status).__name__ == "PlanStepStatus":
+            self._active_status.update_steps(
+                self._plan_steps,
+                self._plan_steps_completed,
+                self._plan_steps_total,
+            )
 
     def _phase_spinner_message(self) -> str:
         from pocket_agent.system.i18n import t
@@ -1125,6 +1285,9 @@ class CliRenderer:
             self._state.active_phase = phase or None
 
         if phase == "planner":
+            self._plan_steps = []
+            self._plan_steps_completed = 0
+            self._plan_steps_total = 0
             self._active_phase_label = "Planner"
             self._active_phase_model = model
             replan_count = int(info.get("replan_count") or 0)
@@ -1145,8 +1308,27 @@ class CliRenderer:
             summary = str(info.get("summary") or "").strip()
             if summary:
                 self.message(f"  └─ {middle_truncate(summary, max(40, term_w - 6))}", "dim")
+            raw_steps = info.get("steps")
+            if isinstance(raw_steps, list):
+                self._plan_steps = [dict(s) for s in raw_steps if isinstance(s, dict)]
+            else:
+                self._plan_steps = []
+            self._plan_steps_completed = 0
+            self._plan_steps_total = len(self._plan_steps)
+            if self._plan_steps:
+                visible_steps = self._plan_steps[:AUTO_ROUTE_MAX_DISPLAY_STEPS]
+                for step in visible_steps:
+                    idx = step.get("index", "")
+                    title = middle_truncate(plain(step.get("title") or ""), max(24, term_w - 10))
+                    self.message(f"     {idx}. {title}", "dim")
+                remaining = len(self._plan_steps) - len(visible_steps)
+                if remaining > 0:
+                    self.message("     " + t("cli.plan_steps_more", remaining=remaining), "dim")
             spinner_msg = t("cli.status_executing")
         elif phase == "replan":
+            self._plan_steps = []
+            self._plan_steps_completed = 0
+            self._plan_steps_total = 0
             self._suppress_next_planner_banner = True
             self._active_phase_label = "Planner"
             self._active_phase_model = model
@@ -1164,11 +1346,7 @@ class CliRenderer:
         else:
             return
 
-        if self.console.is_terminal:
-            from rich.status import Status
-
-            self._active_status = Status(spinner_msg, spinner="dots", console=self.console)
-            self._active_status.start()
+        self._start_phase_status(spinner_msg)
 
     _EVENT_HANDLERS: dict[str, Callable[["CliRenderer", object], None]] = {
         "system": _on_system,
@@ -1177,6 +1355,7 @@ class CliRenderer:
         "file_saved": _on_file_saved,
         "round_start": _on_round_start,
         "phase_change": _on_phase_change,
+        "plan_steps_update": _on_plan_steps_update,
         "text": _on_text,
         "parallel_subagents_start": _on_parallel_subagents_start,
         "parallel_subagents_done": _on_parallel_subagents_done,

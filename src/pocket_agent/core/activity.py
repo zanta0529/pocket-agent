@@ -55,6 +55,7 @@ class SessionActivityTracker:
         self._file_status: dict[str, str] = {}  # key -> "added" | "modified" | "deleted"
         self._confirmed_on_disk: dict[str, bool] = {}
         self._urls: dict[str, UrlActivityItem] = {}
+        self._fetched_urls: dict[str, UrlActivityItem] = {}
         self._read_files: dict[str, str] = {}
         self._loaded_skills: list[str] = []
         self._failed_ops: list[str] = []
@@ -67,6 +68,7 @@ class SessionActivityTracker:
         self._file_status.clear()
         self._confirmed_on_disk.clear()
         self._urls.clear()
+        self._fetched_urls.clear()
         self._read_files.clear()
         self._loaded_skills.clear()
         self._failed_ops.clear()
@@ -122,7 +124,7 @@ class SessionActivityTracker:
 
         self._confirmed_on_disk[key] = resolved.exists()
 
-    def record_url(self, url: str, *, success: bool) -> None:
+    def record_url(self, url: str, *, success: bool, fetched: bool = False) -> None:
         """記錄上網查詢之完整網址與狀態（方案 A：以完整網址去重，更新最新狀態並累計次數）。"""
         clean_url = (url or "").strip()
         if not clean_url:
@@ -134,6 +136,14 @@ class SessionActivityTracker:
             item.count += 1
         else:
             self._urls[clean_url] = UrlActivityItem(url=clean_url, status=status, count=1)
+
+        if fetched:
+            if clean_url in self._fetched_urls:
+                f_item = self._fetched_urls[clean_url]
+                f_item.status = status
+                f_item.count += 1
+            else:
+                self._fetched_urls[clean_url] = UrlActivityItem(url=clean_url, status=status, count=1)
 
     def record_tool_result(
         self,
@@ -152,7 +162,7 @@ class SessionActivityTracker:
         if real_name == "read_url_content":
             url = str(args.get("url") or "").strip()
             if url:
-                self.record_url(url, success=is_tool_output_success(result))
+                self.record_url(url, success=is_tool_output_success(result), fetched=True)
             return
 
         if real_name == "search_web":
@@ -170,7 +180,7 @@ class SessionActivityTracker:
             if raw_url:
                 if not raw_url.startswith(("http://", "https://")):
                     raw_url = f"https://{raw_url}"
-                self.record_url(raw_url, success=is_tool_output_success(result))
+                self.record_url(raw_url, success=is_tool_output_success(result), fetched=True)
             return
 
         # 2. 唯讀檔案、技能載入與失敗／拒絕事件追蹤
@@ -301,6 +311,14 @@ class SessionActivityTracker:
             else:
                 self._urls[item.url] = UrlActivityItem(url=item.url, status=item.status, count=item.count)
 
+        for item in other._fetched_urls.values():
+            if item.url in self._fetched_urls:
+                target = self._fetched_urls[item.url]
+                target.status = item.status
+                target.count += item.count
+            else:
+                self._fetched_urls[item.url] = UrlActivityItem(url=item.url, status=item.status, count=item.count)
+
         for path_str, rng in other._read_files.items():
             self._read_files[path_str] = rng
         for sk in other._loaded_skills:
@@ -371,3 +389,21 @@ class SessionActivityTracker:
     def get_url_activities(self) -> list[UrlActivityItem]:
         """回傳依首次查詢順序排列之完整網址與狀態清單。"""
         return list(self._urls.values())
+
+    def get_fetched_urls(self, *, success_only: bool = True) -> list[str]:
+        """回傳依首次讀取順序排列之實際讀取網頁 URL 清單（排除搜尋查詢 URL）。"""
+        if success_only:
+            return [item.url for item in self._fetched_urls.values() if item.status == "success"]
+        return [item.url for item in self._fetched_urls.values()]
+
+    def get_fetched_url_counts(self) -> dict[str, int]:
+        """回傳目前實際讀取網頁 URL 的累計次數快照，供單輪增量比對。"""
+        return {url: item.count for url, item in self._fetched_urls.items()}
+
+    def get_fetched_urls_since(self, before_counts: dict[str, int]) -> list[str]:
+        """計算相較於快照之後新增或重讀且成功的實際讀取網頁 URL 清單。"""
+        return [
+            item.url
+            for item in self._fetched_urls.values()
+            if item.status == "success" and item.count > before_counts.get(item.url, 0)
+        ]

@@ -1905,3 +1905,496 @@ def test_auto_route_handoff_rejects_empty_steps_and_recovers(tmp_path):
     round2_msgs = " ".join(str(m.get("output", "")) for m in planner_eng.calls[1]["input_items"])
     assert "steps 參數不可為空" in round2_msgs
     assert target.read_text(encoding="utf-8") == "print('ok')\n"
+
+
+def test_auto_route_clean_handoff_carries_turn_fetched_urls_and_anti_duplication_prompts(tmp_path, monkeypatch):
+    """Planner 成功讀取網頁後，潔淨交棒僅攜帶本輪成功的實際網頁 URL（不含搜尋網址與上輪舊網址）。"""
+    target = tmp_path / "coffee.md"
+
+    def _fake_web(_name, args):
+        if "query" in args:
+            return "搜尋結果：https://ok.example.com/origins"
+        url = args.get("url", "")
+        if "fail" in url:
+            return "[ERROR] HTTP 404"
+        return f"網頁內容：{url}"
+
+    monkeypatch.setattr("pocket_agent.core.agent.call_web_tool", _fake_web)
+
+    handoff_args = json.dumps(
+        {
+            "plan": f"Create {target} with embedded verified coffee origin facts.",
+            "target_files": [str(target)],
+            "steps": [f"Write {target} using the embedded facts without re-fetching URLs"],
+        }
+    )
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("w_s", "search_web"),
+                EventToolCallDone("w_s", "search_web", '{"query": "coffee origin flavor"}'),
+                EventToolCallStart("w_ok", "read_url_content"),
+                EventToolCallDone("w_ok", "read_url_content", '{"url": "https://ok.example.com/origins"}'),
+                EventToolCallStart("w_bad", "read_url_content"),
+                EventToolCallDone("w_bad", "read_url_content", '{"url": "https://fail.example.com/404"}'),
+            ],
+            [
+                EventToolCallStart("h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone(
+                    "e1",
+                    "write_to_file",
+                    json.dumps({"path": str(target), "content": "# Coffee\n"}),
+                ),
+            ],
+            [EventText("已完成 coffee.md。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+    agent.activity.record_url("https://stale-prev-turn.example.com/old", success=True, fetched=True)
+
+    _, reply, _ = asyncio.run(agent.chat("查詢咖啡產區並輸出報告"))
+    assert "已完成 coffee.md" in reply
+    exec_handoff = json.dumps(executor_eng.calls[0]["input_items"], ensure_ascii=False)
+    assert "https://ok.example.com/origins" in exec_handoff
+    assert "duckduckgo.com" not in exec_handoff
+    assert "https://fail.example.com/404" not in exec_handoff
+    assert "stale-prev-turn.example.com" not in exec_handoff
+
+    e_inst = build_executor_instructions()
+    assert "Do NOT re-run `read_url_content` or `search_web`" in e_inst
+    p_inst = build_planner_instructions()
+    assert "re-fetch web pages" in p_inst
+    assert "write_to_file" not in p_inst
+    assert "write_scratch_note" not in p_inst
+
+
+def test_auto_route_planner_allows_readonly_subagents_and_blocks_writable_subagents(tmp_path, monkeypatch):
+    """Planner 僅暴露與執行唯讀子代理（強制唯讀、含研究網址增量入帳與 Planner 存檔提示），並拒絕可寫子代理。"""
+    target = tmp_path / "report.md"
+    ro_def = {
+        "name": "researcher",
+        "description": "ro web researcher",
+        "allowed_tools": ["search_web", "read_url_content", "read_file", "write_scratch_note"],
+        "post_actions": {"require_save_prompt": True},
+        "system_prompt": "RO_SUB_PROMPT",
+    }
+    rw_def = {
+        "name": "coder",
+        "description": "writable coder",
+        "allowed_tools": ["read_file", "write_to_file", "run_command"],
+        "system_prompt": "RW_SUB_PROMPT",
+    }
+    defs = {"researcher": ro_def, "coder": rw_def}
+    monkeypatch.setattr("pocket_agent.core.agent.get_subagent", lambda n: defs.get(n))
+    monkeypatch.setattr("pocket_agent.core.tool_registry.get_subagent", lambda n: defs.get(n))
+    monkeypatch.setattr("pocket_agent.core.subagents.list_subagents", lambda: [ro_def, rw_def])
+    monkeypatch.setattr(
+        "pocket_agent.core.agent.call_web_tool",
+        lambda _name, args: f"內容：{args.get('url', '')}",
+    )
+
+    observed_sub_instances: list[Agent] = []
+    orig_create = Agent.create_ephemeral_subagent
+
+    def _spy_create(self, *args, **kwargs):
+        sub = orig_create(self, *args, **kwargs)
+        sub.get_engine_for_model = lambda _m=None: planner_eng
+        observed_sub_instances.append(sub)
+        return sub
+
+    monkeypatch.setattr(Agent, "create_ephemeral_subagent", _spy_create)
+
+    class _MixedPhaseEngine:
+        supports_image_generation = False
+        supports_reasoning_effort = True
+
+        def __init__(self, model: str) -> None:
+            self.model = model
+            self.provider_name = PROVIDER_GEMINI
+            self.calls: list[dict] = []
+            self._planner_round = 0
+            self._exec_round = 0
+
+        def context_window(self) -> int:
+            return 128_000
+
+        async def fetch_context_window(self) -> int:
+            return 128_000
+
+        def format_reasoning_param(self, reasoning_effort: str | None) -> str | None:
+            return reasoning_effort
+
+        def is_non_retryable_error(self, _exc: Exception) -> bool:
+            return False
+
+        def is_context_overflow(self, _exc: Exception) -> bool:
+            return False
+
+        def is_invalid_tool_call_error(self, _exc: Exception) -> bool:
+            return False
+
+        def connection_error_hint(self, _exc: Exception) -> str | None:
+            return None
+
+        async def stream_chat(
+            self,
+            input_items: list,
+            instructions: str,
+            tools: list,
+            reasoning_param: object,
+            cancel_check=None,
+            build_tools_callback=None,
+        ):
+            if "RO_SUB_PROMPT" in instructions:
+                if not any(isinstance(m, dict) and m.get("type") == "function_call" for m in input_items):
+                    yield EventToolCallStart("sub_u1", "read_url_content")
+                    yield EventToolCallDone(
+                        "sub_u1",
+                        "read_url_content",
+                        '{"url": "https://subagent.example.com/guide"}',
+                    )
+                else:
+                    yield EventText("子代理已完成產區整理。")
+                return
+
+            self.calls.append(
+                {
+                    "tool_names": [tool.get("name") for tool in tools],
+                    "tools": tools,
+                    "input_items": list(input_items),
+                    "instructions": instructions,
+                }
+            )
+            if self.model == "gemini-4-neon":
+                self._planner_round += 1
+                if self._planner_round == 1:
+                    yield EventToolCallStart("p_sub", "run_subagents_parallel")
+                    yield EventToolCallDone(
+                        "p_sub",
+                        "run_subagents_parallel",
+                        json.dumps({"tasks": [{"name": "researcher", "task": "研究手沖"}]}),
+                    )
+                elif self._planner_round == 2:
+                    yield EventToolCallStart("p_rw", "run_subagent")
+                    yield EventToolCallDone(
+                        "p_rw",
+                        "run_subagent",
+                        json.dumps({"name": "coder", "task": "寫入檔案"}),
+                    )
+                else:
+                    handoff_args = json.dumps(
+                        {
+                            "plan": f"Write {target} using subagent research.",
+                            "target_files": [str(target)],
+                            "steps": [f"Create {target}"],
+                        }
+                    )
+                    yield EventToolCallStart("p_h", AUTO_ROUTE_HANDOFF_TOOL)
+                    yield EventToolCallDone("p_h", AUTO_ROUTE_HANDOFF_TOOL, handoff_args)
+            else:
+                self._exec_round += 1
+                if self._exec_round == 1:
+                    yield EventToolCallStart("e_w", "write_to_file")
+                    yield EventToolCallDone(
+                        "e_w",
+                        "write_to_file",
+                        json.dumps({"path": str(target), "content": "# Report\n"}),
+                    )
+                else:
+                    yield EventText("已完成報告落檔。")
+
+    planner_eng = _MixedPhaseEngine("gemini-4-neon")
+    executor_eng = _MixedPhaseEngine("gemini-4-hydrogen")
+    agent = _make_auto_route_agent(planner_eng, executor_eng)  # type: ignore[arg-type]
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+    agent.on_confirm = lambda *_a: True
+
+    _, reply, _ = asyncio.run(agent.chat("派子代理研究並產出 report.md"))
+    assert "已完成報告落檔" in reply
+    assert target.read_text(encoding="utf-8") == "# Report\n"
+
+    # Planner 工具清單含唯讀子代理工具但不含寫檔工具，且 Schema enum 僅列 researcher
+    p_tool_names = planner_eng.calls[0]["tool_names"]
+    assert "run_subagent" in p_tool_names
+    assert "run_subagents_parallel" in p_tool_names
+    assert "start_background_subagent" in p_tool_names
+    assert "write_to_file" not in p_tool_names
+    assert "write_scratch_note" not in p_tool_names
+
+    parallel_schema = next(t for t in planner_eng.calls[0]["tools"] if t.get("name") == "run_subagents_parallel")
+    enum_names = parallel_schema["parameters"]["properties"]["tasks"]["items"]["properties"]["name"]["enum"]
+    assert enum_names == ["researcher"]
+
+    # Planner 第 2 輪應收到 Planner 專屬存檔提示，且呼叫可寫子代理 coder 被拒絕
+    p_round2 = json.dumps(planner_eng.calls[1]["input_items"], ensure_ascii=False)
+    assert "目前處於唯讀 Planner 階段" in p_round2
+    assert "無須**再呼叫 `ask_question`" in p_round2
+
+    p_round3 = json.dumps(planner_eng.calls[2]["input_items"], ensure_ascii=False)
+    assert "包含非唯讀工具" in p_round3
+
+    # Executor 交棒訊息應包含唯讀子代理讀取的網址，且子代理強制唯讀無互動
+    exec_handoff = json.dumps(executor_eng.calls[0]["input_items"], ensure_ascii=False)
+    assert "https://subagent.example.com/guide" in exec_handoff
+    assert len(observed_sub_instances) == 1
+    sub_inst = observed_sub_instances[0]
+    assert sub_inst.on_confirm is None
+    assert sub_inst.accept_edits is False
+    assert sub_inst._non_interactive is True
+    assert "write_scratch_note" in (sub_inst.allowed_tools or [])
+    assert "write_to_file" not in (sub_inst.allowed_tools or [])
+
+
+def test_plan_step_tracker_unit_behavior():
+    """PlanStepTracker 應正確轉型 1-based 編號、依優先序套用狀態、忽略無效編號且不報錯。"""
+    from pocket_agent.core.routing import PlanStepTracker
+
+    tracker = PlanStepTracker(["  Step one  ", "", "Step two", "Step three"])
+    assert tracker.total == 3
+    assert tracker.completed == 0
+
+    changed, ignored = tracker.apply_updates(
+        done=[1, "3", True, 99, "bad"],
+        in_progress=[1, 2],
+    )
+    assert changed is True
+    assert ignored == ["True", "99", "bad"]
+    snap = tracker.snapshot()
+    assert snap["completed"] == 2
+    assert snap["total"] == 3
+    assert [s["status"] for s in snap["steps"]] == ["done", "in_progress", "done"]
+
+    changed_again, _ = tracker.apply_updates(done=[1], in_progress=[2])
+    assert changed_again is False
+    msg = tracker.format_status(changed=True, ignored=ignored)
+    assert msg.startswith("[PLAN_STEPS]")
+    assert "2/3 完成" in msg
+
+
+def test_auto_route_step_tracking_single_vs_multi_step_and_clean_history(tmp_path):
+    """單一步驟交棒不注入 update_plan_steps；多步驟交棒支援同輪更新進度、Re-plan 重置且不殘留歷史。"""
+    from pocket_agent.system.constants import AUTO_ROUTE_STEPS_TOOL
+
+    target = tmp_path / "app.py"
+    single_handoff = json.dumps(
+        {
+            "plan": f"Create {target}.",
+            "target_files": [str(target)],
+            "steps": ["Create app.py"],
+        }
+    )
+    planner_single = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h1", AUTO_ROUTE_HANDOFF_TOOL, single_handoff),
+            ]
+        ],
+    )
+    executor_single = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("w1", "write_to_file"),
+                EventToolCallDone("w1", "write_to_file", json.dumps({"path": str(target), "content": "x = 1\n"})),
+            ],
+            [EventText("單步完成。")],
+        ],
+    )
+    agent_single = _make_auto_route_agent(planner_single, executor_single)
+    agent_single.workspace_dirs = [str(tmp_path)]
+    agent_single.accept_edits = True
+    single_events: list[tuple[str, object]] = []
+    agent_single.on_stream = lambda kind, data: single_events.append((kind, data))
+
+    _, reply_single, _ = asyncio.run(agent_single.chat("建立單步 app.py"))
+    assert "單步完成" in reply_single
+    assert AUTO_ROUTE_STEPS_TOOL not in executor_single.calls[0]["tool_names"]
+    exec_phase_single = next(d for k, d in single_events if k == "phase_change" and d["phase"] == "executor")
+    assert len(exec_phase_single["steps"]) == 1
+
+    # 多步驟（含 Re-plan 重置與同輪平行呼叫 update_plan_steps + write_to_file）
+    target2 = tmp_path / "multi.py"
+    handoff_v1 = json.dumps(
+        {
+            "plan": f"Create {target2}.",
+            "target_files": [str(target2)],
+            "steps": ["Old step 1", "Old step 2"],
+            "summary": "Initial multi-step",
+        }
+    )
+    handoff_v2 = json.dumps(
+        {
+            "plan": f"Create {target2} cleanly.",
+            "target_files": [str(target2)],
+            "steps": ["Write multi.py", "Verify output"],
+            "summary": "Revised multi-step",
+        }
+    )
+    planner_multi = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_v1),
+            ],
+            [
+                EventToolCallStart("p2", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p2", AUTO_ROUTE_HANDOFF_TOOL, handoff_v2),
+            ],
+        ],
+    )
+    executor_multi = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("u0", AUTO_ROUTE_STEPS_TOOL),
+                EventToolCallDone("u0", AUTO_ROUTE_STEPS_TOOL, '{"in_progress": [1]}'),
+            ],
+            [
+                EventToolCallStart("rep", AUTO_ROUTE_REPORT_TOOL),
+                EventToolCallDone("rep", AUTO_ROUTE_REPORT_TOOL, '{"issue": "Need revised steps"}'),
+            ],
+            [
+                EventToolCallStart("u1", AUTO_ROUTE_STEPS_TOOL),
+                EventToolCallDone("u1", AUTO_ROUTE_STEPS_TOOL, '{"done": [1], "in_progress": [2]}'),
+                EventToolCallStart("w2", "write_to_file"),
+                EventToolCallDone("w2", "write_to_file", json.dumps({"path": str(target2), "content": "y = 2\n"})),
+            ],
+            [
+                EventToolCallStart("u2", AUTO_ROUTE_STEPS_TOOL),
+                EventToolCallDone("u2", AUTO_ROUTE_STEPS_TOOL, '{"done": [2]}'),
+            ],
+            [EventText("多步完成。")],
+        ],
+    )
+    agent_multi = _make_auto_route_agent(planner_multi, executor_multi)
+    agent_multi.workspace_dirs = [str(tmp_path)]
+    agent_multi.accept_edits = True
+    multi_events: list[tuple[str, object]] = []
+    agent_multi.on_stream = lambda kind, data: multi_events.append((kind, data))
+
+    _, reply_multi, _ = asyncio.run(agent_multi.chat("建立多步 multi.py"))
+    assert "多步完成" in reply_multi
+    assert len(planner_multi.calls) == 2
+    assert target2.read_text(encoding="utf-8") == "y = 2\n"
+    assert AUTO_ROUTE_STEPS_TOOL in executor_multi.calls[0]["tool_names"]
+    assert AUTO_ROUTE_STEPS_TOOL in executor_multi.calls[1]["instructions"]
+
+    step_updates = [d for k, d in multi_events if k == "plan_steps_update" and isinstance(d, dict)]
+    assert len(step_updates) >= 2
+    assert step_updates[-1]["completed"] == 2
+    assert step_updates[-1]["total"] == 2
+    assert [s["title"] for s in step_updates[-1]["steps"]] == ["Write multi.py", "Verify output"]
+
+    serialized = json.dumps(agent_multi.history, ensure_ascii=False)
+    assert AUTO_ROUTE_STEPS_TOOL not in serialized
+    assert agent_multi._plan_steps is None
+
+
+def test_renderer_plan_steps_expansion_live_tree_and_silence_in_both_locales():
+    """CliRenderer 應展開交棒步驟、支援雙語系 PlanStepStatus、相容 shape 重設且不洗版 update_plan_steps。"""
+    from pocket_agent.frontend.cli.render import PlanStepStatus, reset_live_render_shape
+    from pocket_agent.system.constants import AUTO_ROUTE_MAX_DISPLAY_STEPS, AUTO_ROUTE_STEPS_TOOL
+    from pocket_agent.system.i18n import get_locale, set_locale
+
+    prev_locale = get_locale()
+    try:
+        for locale, expected_header, expected_more in (
+            ("zh_TW", "2/4 步驟 · 執行中", "尚有 2 項步驟"),
+            ("en_US", "2/4 steps · Running", "2 more step(s)"),
+        ):
+            set_locale(locale)
+            stream = StringIO()
+            console = Console(file=stream, force_terminal=False, no_color=True, width=100)
+            renderer = CliRenderer(console)
+            renderer._state = CliState(PROVIDER_GEMINI, "gemini-4-neon", auto_route_enabled=True)
+
+            steps = [
+                {"index": 1, "title": "Inspect schema", "status": "pending"},
+                {"index": 2, "title": "Update handler", "status": "pending"},
+            ]
+            renderer.event(
+                "phase_change",
+                {
+                    "phase": "executor",
+                    "model": "gemini-4-hydrogen",
+                    "effort": "medium",
+                    "summary": "Apply step changes",
+                    "steps": steps,
+                },
+            )
+            renderer.event(
+                "plan_steps_update",
+                {
+                    "steps": [
+                        {"index": 1, "title": "Inspect schema", "status": "done"},
+                        {"index": 2, "title": "Update handler", "status": "in_progress"},
+                    ],
+                    "completed": 1,
+                    "total": 2,
+                },
+            )
+            # update_plan_steps 靜默執行，不應印出多餘 Action 行
+            renderer.event("tool_stream_start", AUTO_ROUTE_STEPS_TOOL)
+            renderer.event("tool_start", {"call_id": "s1", "name": AUTO_ROUTE_STEPS_TOOL, "arguments": "{}"})
+            renderer.event("tool_done", {"call_id": "s1", "name": AUTO_ROUTE_STEPS_TOOL, "ok": True, "status": "ok"})
+            renderer.reply("Done", 0.5, 10, streamed=False)
+
+            out = stream.getvalue()
+            assert "1. Inspect schema" in out
+            assert "2. Update handler" in out
+            assert AUTO_ROUTE_STEPS_TOOL not in out
+
+            status_view = PlanStepStatus(
+                "執行中" if locale == "zh_TW" else "Running",
+                [
+                    {"index": 1, "title": "Step A", "status": "done"},
+                    {"index": 2, "title": "Step B", "status": "skipped"},
+                    {"index": 3, "title": "Step C", "status": "in_progress"},
+                    {"index": 4, "title": "Step D", "status": "failed"},
+                ],
+                console,
+                completed=2,
+                total=4,
+            )
+            buf = StringIO()
+            render_console = Console(file=buf, force_terminal=False, no_color=True, width=100)
+            render_console.print(status_view._build_renderable())
+            rendered_tree = buf.getvalue()
+            assert expected_header in rendered_tree
+            assert "✓ Step A" in rendered_tree
+            assert "– Step B" in rendered_tree
+            assert "● Step C" in rendered_tree
+            assert "✗ Step D" in rendered_tree
+
+            # 超過顯示上限應顯示省略提示，且 reset_live_render_shape 可正常清除 _shape
+            many_steps = [
+                {"index": i + 1, "title": f"Item {i + 1}", "status": "pending"}
+                for i in range(AUTO_ROUTE_MAX_DISPLAY_STEPS + 2)
+            ]
+            overflow_status = PlanStepStatus("Running", many_steps, console, completed=0, total=len(many_steps))
+            buf_many = StringIO()
+            Console(file=buf_many, force_terminal=False, no_color=True, width=100).print(
+                overflow_status._build_renderable()
+            )
+            assert expected_more in buf_many.getvalue()
+            overflow_status._live._live_render._shape = (10, 5)
+            reset_live_render_shape(overflow_status)
+            assert overflow_status._live._live_render._shape is None
+    finally:
+        set_locale(prev_locale)

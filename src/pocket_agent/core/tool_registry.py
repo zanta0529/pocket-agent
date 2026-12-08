@@ -26,6 +26,7 @@ from pocket_agent.extensions.skills import call_skill_tool, is_skill_tool
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
     AUTO_ROUTE_REPORT_TOOL,
+    AUTO_ROUTE_STEPS_TOOL,
     DEFAULT_BG_JOB_TASK_PREVIEW_CHARS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
     MCP_ACTIVATE_TOOL,
@@ -183,6 +184,32 @@ class ReportToPlannerHandler(ToolHandler):
         return ToolExecutionResult(output="[AUTO_ROUTE] 已內部回報給 Planner 重新規劃。", stop_loop=True)
 
 
+class UpdatePlanStepsHandler(ToolHandler):
+    """Auto-Route Executor 即時更新交棒步驟進度之內部控制工具轉接器（Adapter Pattern）。"""
+
+    allows_dynamic_parallel_safe: bool = True
+
+    def matches(self, name: str) -> bool:
+        return name == AUTO_ROUTE_STEPS_TOOL
+
+    def is_parallel_safe(self, name: str, args: dict, agent: Any) -> bool:
+        return True
+
+    async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        tracker = getattr(agent, "_plan_steps", None)
+        if tracker is None:
+            return ToolExecutionResult(output="[PLAN_STEPS] 目前無作用中之步驟清單，已略過。")
+        changed, ignored = tracker.apply_updates(
+            done=args.get("done") or (),
+            in_progress=args.get("in_progress") or (),
+            skipped=args.get("skipped") or (),
+            failed=args.get("failed") or (),
+        )
+        if changed:
+            agent._emit("plan_steps_update", tracker.snapshot())
+        return ToolExecutionResult(output=tracker.format_status(changed=changed, ignored=ignored))
+
+
 class ActivateMcpServerHandler(ToolHandler):
     """按需熱掛載 Lazy MCP 伺服器之內建控制工具轉接器。"""
 
@@ -257,6 +284,15 @@ class SkillToolHandler(ToolHandler):
         return ToolExecutionResult(output=output)
 
 
+def _append_save_report_prompt(result: str, agent: Any, *, is_parallel: bool) -> str:
+    """依目前是否處於 Planner 階段附加對應的存檔提示，並相容測試 mock 簽章。"""
+    is_planner = getattr(agent, "_active_phase", None) == "planner"
+    fn = agent.build_save_report_prompt
+    if _callable_accepts_kwarg(fn, "is_planner"):
+        return result + fn(is_parallel=is_parallel, is_planner=is_planner)
+    return result + fn(is_parallel=is_parallel)
+
+
 class ParallelSubagentsToolHandler(ToolHandler):
     """平行派發多個子代理並彙整結果。"""
 
@@ -296,7 +332,7 @@ class ParallelSubagentsToolHandler(ToolHandler):
 
         result = wrap_external_content("\n\n".join(combined))
         if require_save_prompt:
-            result += agent.build_save_report_prompt(is_parallel=True)
+            result = _append_save_report_prompt(result, agent, is_parallel=True)
         return ToolExecutionResult(output=result)
 
 
@@ -341,14 +377,21 @@ class SubagentToolHandler(ToolHandler):
 
     def is_parallel_safe(self, name: str, args: dict, agent: Any) -> bool:
         sub_name = str(args.get("name") or "").strip()
-        return bool(sub_name and hasattr(agent, "is_readonly_subagent") and agent.is_readonly_subagent(sub_name))
+        if not sub_name:
+            return False
+        if getattr(agent, "_active_phase", None) == "planner" and hasattr(agent, "resolve_planner_subagent_tools"):
+            sa_def = get_subagent(sub_name)
+            if not sa_def:
+                return False
+            return bool(agent.resolve_planner_subagent_tools(sa_def.get("allowed_tools")))
+        return bool(hasattr(agent, "is_readonly_subagent") and agent.is_readonly_subagent(sub_name))
 
     @staticmethod
     def _finalize_subagent_output(raw_result: str, sub_name: str, agent: Any) -> ToolExecutionResult:
         result = wrap_external_content(raw_result)
         sa_def = get_subagent(sub_name)
         if sa_def and sa_def.get("post_actions", {}).get("require_save_prompt"):
-            result += agent.build_save_report_prompt(is_parallel=False)
+            result = _append_save_report_prompt(result, agent, is_parallel=False)
         return ToolExecutionResult(output=result)
 
     async def execute_parallel(
@@ -439,7 +482,7 @@ class BackgroundSubagentToolHandler(ToolHandler):
         if job.status == "completed":
             output = wrap_external_content(f"【子代理 {job.subagent_name} 背景結果 ({job.job_id})】\n{job.result}")
             if job.require_save_prompt:
-                output += agent.build_save_report_prompt(is_parallel=False)
+                output = _append_save_report_prompt(output, agent, is_parallel=False)
             return ToolExecutionResult(output=output)
         if job.status == "failed":
             return ToolExecutionResult(output=f"[ERROR] 背景工作 `{job.job_id}` 執行失敗：\n{job.error}")
@@ -778,6 +821,7 @@ default_tool_registry = ToolRegistry(
     handlers=[
         HandoffToExecutorHandler(),
         ReportToPlannerHandler(),
+        UpdatePlanStepsHandler(),
         ActivateMcpServerHandler(),
         SkillToolHandler(),
         ParallelSubagentsToolHandler(),

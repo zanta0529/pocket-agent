@@ -73,13 +73,13 @@ def get_subagent(name: str) -> dict | None:
 # ── run_subagent 工具 ─────────────────────────────
 
 
-def subagent_tools() -> list[dict]:
+def subagent_tools(agents: list[dict] | None = None) -> list[dict]:
     """有定義 subagent 才註冊工具。"""
-    agents = list_subagents()
-    if not agents:
+    resolved_agents = list_subagents() if agents is None else agents
+    if not resolved_agents:
         return []
 
-    listing = "、".join(f"{a['name']}（{a['description']}）" for a in agents)
+    listing = "、".join(f"{a['name']}（{a['description']}）" for a in resolved_agents)
     return [
         {
             "type": "function",
@@ -158,14 +158,14 @@ def build_subagent_labels(tasks: list[dict[str, Any]]) -> list[str]:
     return labels
 
 
-def background_subagent_tools() -> list[dict[str, Any]]:
+def background_subagent_tools(agents: list[dict] | None = None) -> list[dict[str, Any]]:
     """有定義 subagent 時，回傳背景非同步派發／查詢／取消工具 Schema。"""
-    agents = list_subagents()
-    if not agents:
+    resolved_agents = list_subagents() if agents is None else agents
+    if not resolved_agents:
         return []
 
-    names = [a["name"] for a in agents]
-    listing = "、".join(f"{a['name']}（{a['description']}）" for a in agents)
+    names = [a["name"] for a in resolved_agents]
+    listing = "、".join(f"{a['name']}（{a['description']}）" for a in resolved_agents)
     return [
         {
             "type": "function",

@@ -235,6 +235,9 @@ DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS = 25  # Auto-Route Planner 單階段唯讀
 DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS = 50  # Auto-Route Executor 單階段輪次上限（含讀檔與多檔編輯）
 AUTO_ROUTE_HANDOFF_TOOL = "handoff_to_executor"  # Planner 交棒給 Executor 之內部控制工具名稱
 AUTO_ROUTE_REPORT_TOOL = "report_to_planner"  # Executor 內部回報 Planner 重規劃之工具名稱
+AUTO_ROUTE_STEPS_TOOL = "update_plan_steps"  # Executor 即時更新交棒步驟進度之內部控制工具名稱
+AUTO_ROUTE_MIN_TRACKED_STEPS = 2  # 交棒步驟數達此門檻時啟用即時進度更新工具（單一步驟免額外工具開銷）
+AUTO_ROUTE_MAX_DISPLAY_STEPS = 12  # CLI 即時步驟樹最多展開列數（避免超出終端視窗高度）
 MCP_ACTIVATE_TOOL = "activate_mcp_server"  # 按需熱掛載 Lazy MCP 伺服器之內建工具名稱
 GOAL_PROMPT_PREFIX = "[System] 使用者啟動了 /goal 指令。"  # /goal 展開提示詞固定前綴（供標題與歷史回放識別）
 GOAL_TARGET_HEADER = "終極目標：\n"  # /goal 展開提示詞之目標本文分隔標記
@@ -333,6 +336,7 @@ DIVERGENCE_REDUNDANT_READ_WARN_COUNT = 3  # 未修改同一檔案重疊區段重
 DIVERGENCE_REDUNDANT_READ_STOP_COUNT = 5  # 未修改同一檔案重疊區段重複讀取達此次數時強制中止或重規劃
 AUTO_ROUTE_SOFT_FAIL_REPLAN_THRESHOLD = 3  # Executor 連續遭遇可復原編輯軟失敗達此次數時觸發重規劃
 COMPACTION_LEDGER_MAX_CHARS = 2400  # 壓縮時結構化操作紀錄之最大字元上限
+COMPACTION_LEDGER_MAX_URLS = 12  # 操作紀錄最多保留之實際讀取網頁 URL 筆數（避免擠壓失敗／拒絕紀錄）
 
 SENSITIVE_ENV_EXACT_KEYS: tuple[str, ...] = (
     "OPENAI_API_KEY",

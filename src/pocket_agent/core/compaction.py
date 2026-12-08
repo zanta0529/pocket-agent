@@ -5,13 +5,18 @@
 """
 
 import logging
+from collections.abc import Sequence
 from enum import Enum, auto
 from typing import Any
 
 from pocket_agent.core.activity import SessionActivityTracker
 from pocket_agent.core.context_budget import estimate_tokens
 from pocket_agent.engines.base import BaseEngine, EventIncomplete, EventText
-from pocket_agent.system.constants import COMPACTION_LEDGER_MAX_CHARS, DEFAULT_COMPACTION_KEEP_MESSAGES
+from pocket_agent.system.constants import (
+    COMPACTION_LEDGER_MAX_CHARS,
+    COMPACTION_LEDGER_MAX_URLS,
+    DEFAULT_COMPACTION_KEEP_MESSAGES,
+)
 
 log = logging.getLogger("pocket-agent")
 
@@ -38,6 +43,7 @@ def build_operation_ledger(
     to_summarize: list[dict],
     *,
     activity: SessionActivityTracker | None = None,
+    extra_fetched_urls: Sequence[str] | None = None,
     max_chars: int = COMPACTION_LEDGER_MAX_CHARS,
 ) -> str:
     """從待壓縮歷史萃取確定性操作紀錄，區分成功寫入、使用者拒絕與失敗嘗試。"""
@@ -63,6 +69,26 @@ def build_operation_ledger(
     if tracker._read_files:
         read_items = [f"{p} ({rng})" if rng else p for p, rng in tracker._read_files.items()]
         lines.append("- 已讀取檔案：" + ", ".join(read_items))
+
+    fetched_urls: list[str] = []
+    seen_urls: set[str] = set()
+    for url in tracker.get_fetched_urls(success_only=True):
+        if url not in seen_urls:
+            seen_urls.add(url)
+            fetched_urls.append(url)
+    if activity is not None:
+        for url in activity.get_fetched_urls(success_only=True):
+            if url not in seen_urls:
+                seen_urls.add(url)
+                fetched_urls.append(url)
+    if extra_fetched_urls:
+        for raw_url in extra_fetched_urls:
+            clean_url = str(raw_url or "").strip()
+            if clean_url and clean_url not in seen_urls:
+                seen_urls.add(clean_url)
+                fetched_urls.append(clean_url)
+    if fetched_urls:
+        lines.append("- 已讀取網頁：" + ", ".join(fetched_urls[-COMPACTION_LEDGER_MAX_URLS:]))
 
     skills = list(tracker._loaded_skills)
     if activity is not None:

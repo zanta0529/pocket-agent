@@ -526,3 +526,56 @@ def test_agent_budget_overflow_rolls_back_even_after_stage3_sliding_window(monke
         assert agent.history == hist_snapshot
 
     asyncio.run(_test())
+
+
+def test_build_operation_ledger_includes_only_successful_fetched_urls_and_respects_cap():
+    """操作帳本僅列入實際讀取成功的網頁 URL，排除 search_web 查詢網址與失敗 URL，並遵守筆數／字元上限。"""
+    from pocket_agent.core.compaction import build_operation_ledger
+    from pocket_agent.system.constants import COMPACTION_LEDGER_MAX_URLS
+
+    history = [
+        {
+            "type": "function_call",
+            "call_id": "s1",
+            "name": "search_web",
+            "arguments": '{"query": "pour over coffee recipe very long search query"}',
+        },
+        {"type": "function_call_output", "call_id": "s1", "output": "搜尋結果摘要"},
+        {
+            "type": "function_call",
+            "call_id": "u_ok",
+            "name": "read_url_content",
+            "arguments": '{"url": "https://example.com/guide"}',
+        },
+        {"type": "function_call_output", "call_id": "u_ok", "output": "指南全文"},
+        {
+            "type": "function_call",
+            "call_id": "u_fail",
+            "name": "read_url_content",
+            "arguments": '{"url": "https://example.com/missing"}',
+        },
+        {"type": "function_call_output", "call_id": "u_fail", "output": "[ERROR] HTTP 404"},
+        {
+            "type": "function_call",
+            "call_id": "b_ok",
+            "name": "mcp__browser__browser_navigate",
+            "arguments": '{"url": "ablebrewing.com/kone"}',
+        },
+        {"type": "function_call_output", "call_id": "b_ok", "output": "已開啟頁面"},
+    ]
+    ledger = build_operation_ledger(
+        history,
+        extra_fetched_urls=["https://example.com/guide", "https://extra.example.org/notes"],
+    )
+    assert "- 已讀取網頁：" in ledger
+    assert "https://example.com/guide" in ledger
+    assert "https://ablebrewing.com/kone" in ledger
+    assert "https://extra.example.org/notes" in ledger
+    assert "duckduckgo.com" not in ledger
+    assert "https://example.com/missing" not in ledger
+    assert ledger.count("https://example.com/guide") == 1
+
+    many_urls = [f"https://example.com/page-{i}" for i in range(COMPACTION_LEDGER_MAX_URLS + 5)]
+    capped_ledger = build_operation_ledger([], extra_fetched_urls=many_urls, max_chars=200)
+    assert "https://example.com/page-0" not in capped_ledger
+    assert len(capped_ledger) <= 200
