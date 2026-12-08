@@ -26,6 +26,7 @@ from pocket_agent.extensions.skills import call_skill_tool, is_skill_tool
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
     AUTO_ROUTE_REPORT_TOOL,
+    AUTO_ROUTE_STEPS_TOOL,
     DEFAULT_BG_JOB_TASK_PREVIEW_CHARS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
     MCP_ACTIVATE_TOOL,
@@ -181,6 +182,32 @@ class ReportToPlannerHandler(ToolHandler):
             evidence=str(args.get("evidence") or "").strip(),
         )
         return ToolExecutionResult(output="[AUTO_ROUTE] 已內部回報給 Planner 重新規劃。", stop_loop=True)
+
+
+class UpdatePlanStepsHandler(ToolHandler):
+    """Auto-Route Executor 即時更新交棒步驟進度之內部控制工具轉接器（Adapter Pattern）。"""
+
+    allows_dynamic_parallel_safe: bool = True
+
+    def matches(self, name: str) -> bool:
+        return name == AUTO_ROUTE_STEPS_TOOL
+
+    def is_parallel_safe(self, name: str, args: dict, agent: Any) -> bool:
+        return True
+
+    async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        tracker = getattr(agent, "_plan_steps", None)
+        if tracker is None:
+            return ToolExecutionResult(output="[PLAN_STEPS] 目前無作用中之步驟清單，已略過。")
+        changed, ignored = tracker.apply_updates(
+            done=args.get("done") or (),
+            in_progress=args.get("in_progress") or (),
+            skipped=args.get("skipped") or (),
+            failed=args.get("failed") or (),
+        )
+        if changed:
+            agent._emit("plan_steps_update", tracker.snapshot())
+        return ToolExecutionResult(output=tracker.format_status(changed=changed, ignored=ignored))
 
 
 class ActivateMcpServerHandler(ToolHandler):
@@ -794,6 +821,7 @@ default_tool_registry = ToolRegistry(
     handlers=[
         HandoffToExecutorHandler(),
         ReportToPlannerHandler(),
+        UpdatePlanStepsHandler(),
         ActivateMcpServerHandler(),
         SkillToolHandler(),
         ParallelSubagentsToolHandler(),

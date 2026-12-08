@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from openai import AsyncOpenAI
 
 if TYPE_CHECKING:
-    from pocket_agent.core.routing import AutoRouteConfig, LoopRunOptions, PhaseSignal
+    from pocket_agent.core.routing import AutoRouteConfig, LoopRunOptions, PhaseSignal, PlanStepTracker
 
 from pocket_agent.core.activity import SessionActivityTracker
 from pocket_agent.core.cancellation import run_sync
@@ -56,6 +56,7 @@ from pocket_agent.system.constants import (
     ALWAYS_CONFIRM_MCP_TOOLS,
     AUTO_ROUTE_HANDOFF_TOOL,
     AUTO_ROUTE_REPORT_TOOL,
+    AUTO_ROUTE_STEPS_TOOL,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_KEEP_RECENT_OUTPUTS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
@@ -222,6 +223,7 @@ class Agent:
         self.auto_route: AutoRouteConfig | None = None
         self._active_phase: str | None = None
         self._phase_signal: PhaseSignal | None = None
+        self._plan_steps: PlanStepTracker | None = None
         self._last_loop_hit_round_limit: bool = False
         self.last_turn_route_summary: str = ""
         self.mcp = mcp
@@ -332,6 +334,7 @@ class Agent:
             self.auto_route = None
             self._active_phase = None
             self._phase_signal = None
+            self._plan_steps = None
             raw_effort = active_config.get("system.reasoning_effort")
             cleaned = str(raw_effort).strip().lower() if raw_effort else DEFAULT_REASONING_EFFORT
             self.reasoning_effort = cleaned if cleaned in VALID_REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
@@ -411,6 +414,7 @@ class Agent:
             self.last_turn_route_summary = ""
             self._active_phase = None
             self._phase_signal = None
+            self._plan_steps = None
 
             from pocket_agent.core.routing import AutoRouteStrategy, SingleModelStrategy
 
@@ -1542,6 +1546,7 @@ class Agent:
             {
                 AUTO_ROUTE_HANDOFF_TOOL,
                 AUTO_ROUTE_REPORT_TOOL,
+                AUTO_ROUTE_STEPS_TOOL,
                 MCP_ACTIVATE_TOOL,
                 "ask_question",
                 "use_skill",

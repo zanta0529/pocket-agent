@@ -50,6 +50,8 @@
     "phase_planner_banner": "◆ [Planner · {model} ({effort})]",
     "phase_executor_banner": "↳ 交棒至 [Executor · {model} ({effort})]",
     "phase_replan_banner": "↻ [Re-plan {attempt}/{max_replans}] Executor 回報問題，交回 Planner ({model}) 修正…",
+    "plan_steps_progress": "{completed}/{total} 步驟 · {status}",
+    "plan_steps_more": "…尚有 {remaining} 項步驟",
     "toolbar_update_ready": " · ✨ 新版 ({version}) 就緒",
     "toolbar_schedules": " · ⏰ {count} 排程",
     "toolbar_schedules_next": " · ⏰ {count} 排程 ({next_time})",

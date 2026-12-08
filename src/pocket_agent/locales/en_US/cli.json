@@ -50,6 +50,8 @@
     "phase_planner_banner": "◆ [Planner · {model} ({effort})]",
     "phase_executor_banner": "↳ Handed off to [Executor · {model} ({effort})]",
     "phase_replan_banner": "↻ [Re-plan {attempt}/{max_replans}] Executor reported an issue, returning to Planner ({model})...",
+    "plan_steps_progress": "{completed}/{total} steps · {status}",
+    "plan_steps_more": "...and {remaining} more step(s)",
     "toolbar_update_ready": " · ✨ Update ({version}) ready",
     "toolbar_schedules": " · ⏰ {count} sched",
     "toolbar_schedules_next": " · ⏰ {count} sched ({next_time})",

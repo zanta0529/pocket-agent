@@ -16,8 +16,10 @@ from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES
 from pocket_agent.core.subagents import BACKGROUND_SUBAGENT_TOOL_NAMES
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
+    AUTO_ROUTE_MIN_TRACKED_STEPS,
     AUTO_ROUTE_REPORT_TOOL,
     AUTO_ROUTE_SOFT_FAIL_REPLAN_THRESHOLD,
+    AUTO_ROUTE_STEPS_TOOL,
     DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
     DEFAULT_AUTO_ROUTE_MAX_REPLANS,
     DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
@@ -53,6 +55,102 @@ class ReplanSignal:
 
 
 PhaseSignal = HandoffSignal | ReplanSignal
+
+VALID_PLAN_STEP_STATUSES: tuple[str, ...] = ("pending", "in_progress", "done", "skipped", "failed")
+
+
+@dataclass
+class PlanStepItem:
+    """單一交棒步驟的狀態項目（1-based 索引）。"""
+
+    index: int
+    title: str
+    status: str = "pending"
+
+
+class PlanStepTracker:
+    """Auto-Route Executor 單輪步驟進度狀態機（State Pattern，僅供即時視覺化）。"""
+
+    def __init__(self, steps: Sequence[str]) -> None:
+        self._items: list[PlanStepItem] = []
+        for raw_title in steps:
+            cleaned = " ".join(str(raw_title or "").split())
+            if cleaned:
+                self._items.append(PlanStepItem(index=len(self._items) + 1, title=cleaned))
+
+    @property
+    def total(self) -> int:
+        return len(self._items)
+
+    @property
+    def completed(self) -> int:
+        return sum(1 for item in self._items if item.status in ("done", "skipped"))
+
+    def _parse_indices(self, raw_values: Any) -> tuple[list[int], list[str]]:
+        if not isinstance(raw_values, (list, tuple)):
+            return [], []
+        valid: list[int] = []
+        ignored: list[str] = []
+        for raw in raw_values:
+            if isinstance(raw, bool):
+                ignored.append(str(raw))
+                continue
+            try:
+                idx = int(raw)
+            except TypeError, ValueError:
+                ignored.append(str(raw))
+                continue
+            if 1 <= idx <= len(self._items):
+                valid.append(idx)
+            else:
+                ignored.append(str(idx))
+        return valid, ignored
+
+    def apply_updates(
+        self,
+        *,
+        done: Any = (),
+        in_progress: Any = (),
+        skipped: Any = (),
+        failed: Any = (),
+    ) -> tuple[bool, list[str]]:
+        """依確定性優先序套用步驟狀態更新（done > failed > skipped > in_progress）。"""
+        changed = False
+        ignored: list[str] = []
+        status_batches: tuple[tuple[str, Any], ...] = (
+            ("in_progress", in_progress),
+            ("skipped", skipped),
+            ("failed", failed),
+            ("done", done),
+        )
+        for target_status, raw_seq in status_batches:
+            indices, bad = self._parse_indices(raw_seq)
+            ignored.extend(bad)
+            for idx in indices:
+                item = self._items[idx - 1]
+                if item.status != target_status:
+                    item.status = target_status
+                    changed = True
+        return changed, ignored
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "steps": [{"index": s.index, "title": s.title, "status": s.status} for s in self._items],
+            "completed": self.completed,
+            "total": self.total,
+        }
+
+    def format_status(self, *, changed: bool, ignored: Sequence[str] = ()) -> str:
+        active = [f"#{s.index}" for s in self._items if s.status == "in_progress"]
+        active_note = f"（進行中：{', '.join(active)}）" if active else ""
+        base = (
+            f"[PLAN_STEPS] 已更新進度：{self.completed}/{self.total} 完成{active_note}。"
+            if changed
+            else f"[PLAN_STEPS] 目前進度維持：{self.completed}/{self.total} 完成{active_note}。"
+        )
+        if ignored:
+            return f"{base} 已忽略無效編號：{', '.join(ignored)}。"
+        return base
 
 
 @dataclass
@@ -329,6 +427,43 @@ REPORT_TO_PLANNER_SCHEMA: dict[str, Any] = {
 }
 
 
+UPDATE_PLAN_STEPS_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "name": AUTO_ROUTE_STEPS_TOOL,
+    "description": (
+        "Update live progress of the numbered steps from `[Auto-Route Plan Handoff]` using 1-based step "
+        "indices. Call in the SAME round alongside your action/edit tool calls (e.g. mark step 1 done "
+        "and step 2 in_progress while calling the tool for step 2) so progress updates add zero extra rounds."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "done": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "1-based step numbers completed.",
+            },
+            "in_progress": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "1-based step numbers currently being executed.",
+            },
+            "skipped": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "1-based step numbers intentionally skipped.",
+            },
+            "failed": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "1-based step numbers that failed.",
+            },
+        },
+        "required": [],
+    },
+}
+
+
 def build_planner_instructions(
     replan_attempt: int = 0,
     *,
@@ -402,6 +537,7 @@ def build_executor_instructions(
     replan_criteria: str = "",
     *,
     can_replan: bool = True,
+    enable_step_tracking: bool = False,
 ) -> str:
     """建置 Executor 階段的系統指示（內部協議，不經 UI 多語系替換）。"""
     lines = [
@@ -426,6 +562,13 @@ def build_executor_instructions(
         "- Before finishing, verify every planned step and target file is addressed without unapproved "
         "deviations, and concisely list the actually modified files and changes in your final reply.",
     ]
+    if enable_step_tracking:
+        lines.append(
+            f"- Live Step Progress: Call `{AUTO_ROUTE_STEPS_TOOL}` with 1-based step numbers "
+            "(e.g., `done=[1], in_progress=[2]`) in the SAME round alongside your action/edit tool calls "
+            "as you advance through Execution Steps; do NOT spend a standalone round just to update progress "
+            "(except when marking the final step done if needed)."
+        )
     if plan:
         lines.append(f"- Active Plan:\n{plan}")
     if replan_criteria:
@@ -628,6 +771,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
             while True:
                 pre_planner_fetched = agent.activity.get_fetched_url_counts()
                 agent._phase_signal = None
+                agent._plan_steps = None
                 agent._active_phase = "planner"
                 agent._emit(
                     "phase_change",
@@ -709,6 +853,9 @@ class AutoRouteStrategy(TurnExecutionStrategy):
 
                 used_executor = True
                 can_replan = replan_count < cfg.max_replans
+                tracker = PlanStepTracker(signal.steps) if signal.steps else None
+                agent._plan_steps = tracker
+                enable_step_tool = tracker is not None and tracker.total >= AUTO_ROUTE_MIN_TRACKED_STEPS
 
                 agent._phase_signal = None
                 agent._active_phase = "executor"
@@ -719,6 +866,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                         "model": cfg.executor.model,
                         "effort": cfg.executor.reasoning_effort,
                         "summary": signal.summary,
+                        "steps": tracker.snapshot()["steps"] if tracker is not None else [],
                         "replan_count": replan_count,
                         "max_replans": cfg.max_replans,
                     },
@@ -748,12 +896,21 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     )
                     + "切勿再進行額外的唯讀探索。"
                 )
+                exec_extra_tools: list[dict[str, Any]] = []
+                if can_replan:
+                    exec_extra_tools.append(REPORT_TO_PLANNER_SCHEMA)
+                if enable_step_tool:
+                    exec_extra_tools.append(UPDATE_PLAN_STEPS_SCHEMA)
+
                 exec_opts = LoopRunOptions(
                     phase_name="executor",
                     model_override=cfg.executor.model,
                     reasoning_effort_override=cfg.executor.reasoning_effort,
-                    extra_tools=[REPORT_TO_PLANNER_SCHEMA] if can_replan else [],
-                    phase_instructions=build_executor_instructions(can_replan=can_replan),
+                    extra_tools=exec_extra_tools,
+                    phase_instructions=build_executor_instructions(
+                        can_replan=can_replan,
+                        enable_step_tracking=enable_step_tool,
+                    ),
                     working_items=exec_working_items,
                     commit_to_history=False,
                     max_rounds_override=resolve_auto_route_max_rounds("executor"),
@@ -813,3 +970,4 @@ class AutoRouteStrategy(TurnExecutionStrategy):
         finally:
             agent._active_phase = None
             agent._phase_signal = None
+            agent._plan_steps = None
