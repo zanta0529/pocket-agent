@@ -16,6 +16,7 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_processor import KeyPressEvent
 from prompt_toolkit.output import ColorDepth
 
+from pocket_agent.frontend.cli.path_completer import WorkspacePathCompleter
 from pocket_agent.frontend.cli.render import plain, toolbar
 from pocket_agent.frontend.cli.state import CliState
 from pocket_agent.system.constants import PROVIDER_OPENAI
@@ -109,32 +110,15 @@ class SlashCommandCompleter(Completer):
     def __init__(self, state: CliState, agent: "Agent | None" = None) -> None:
         self.state = state
         self.agent = agent
+        self._path_completer = WorkspacePathCompleter()
 
-    def paths(self, prefix: str, *, dirs_only: bool = False) -> Iterator[Completion]:
-        quoted = prefix.startswith(QUOTE)
-        value = prefix[1:] if quoted else prefix
-        if QUOTE in value:
-            return
-        dirname, basename = os.path.split(value)
-        try:
-            with os.scandir(os.path.expanduser(dirname or ".")) as entries:
-                for entry in entries:
-                    if not entry.name.lower().startswith(basename.lower()):
-                        continue
-                    directory = entry.is_dir()
-                    if dirs_only and not directory:
-                        continue
-                    candidate = os.path.join(dirname, entry.name) + (os.sep if directory else "")
-                    if quoted or any(c.isspace() for c in candidate):
-                        candidate = QUOTE + candidate + ("" if directory else QUOTE)
-                    yield Completion(
-                        candidate,
-                        start_position=-len(prefix),
-                        display=plain(entry.name),
-                        display_meta=t("cli.completion_dir") if directory else t("cli.completion_file"),
-                    )
-        except OSError:
-            return
+    def paths(self, prefix: str, *, dirs_only: bool = False, fuzzy: bool = True) -> Iterator[Completion]:
+        yield from self._path_completer.complete(
+            prefix,
+            dirs_only=dirs_only,
+            fuzzy=fuzzy,
+            agent=self.agent,
+        )
 
     def get_completions(self, document: Document, complete_event: CompleteEvent) -> Iterator[Completion]:
         text = document.text_before_cursor
@@ -426,6 +410,7 @@ class CliInput:
             multiline=True,
             completer=self.completer,
             complete_while_typing=True,
+            complete_in_thread=True,
             bottom_toolbar=lambda: toolbar(state, shutil.get_terminal_size().columns),
             refresh_interval=0.5,
             key_bindings=key_bindings(

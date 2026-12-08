@@ -940,7 +940,7 @@ def _subsequence_span(needle: str, haystack: str) -> int | None:
 
 def score_fuzzy_filename(display_path: str, filename: str, pattern: str) -> int | None:
     """對路徑與檔名進行不分大小寫模糊評分，未命中回傳 None。"""
-    q = pattern.strip().lower()
+    q = pattern.strip().replace("\\", "/").lower()
     if not q:
         return 0
     fname = filename.lower()
