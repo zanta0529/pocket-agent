@@ -4,7 +4,7 @@
 
 ## 執行生命週期視覺化
 
-Hooks 是在主對話迴圈（Main Loop）的特定節點觸發。所有 Hook 指令預設在背景透過 `subprocess` 獨立執行（Fire-and-forget 模式，帶有 30 秒逾時機制），**即使腳本發生錯誤，也不會打斷 AI 與使用者的對話。**
+Hooks 是在主對話迴圈（Main Loop）的特定節點觸發。所有 Hook 指令以獨立行程群組執行（預設逾時 30 秒，可自訂 `timeout`），逾時時會跨平台強制終止整個子行程樹（Windows `taskkill /F /T`、POSIX `os.killpg`）。預設採非阻斷觀察模式；當於 `before_send` 或 `before_tool` 明確設定 `"blocking": true` 時，非零結束碼可否決該次操作並將原因回報給模型。
 
 ```mermaid
 flowchart TD
@@ -31,25 +31,50 @@ flowchart TD
 ## 設定與環境變數注入
 
 Hooks 設定檔位於 `~/.pocket-agent/hooks.json`。
-Pocket Agent 會在觸發 Hook 時，將當下的上下文狀態（Context）透過**作業系統環境變數**注入到執行的 Process 中（以 `POCKETAGENT_` 為前綴），最大限制為 4000 字元。
+Pocket Agent 會在觸發 Hook 時，將當下的上下文狀態（Context）透過**作業系統環境變數**注入到執行的 Process 中（以 `POCKETAGENT_` 為前綴）：
+
+- **平台安全長度截斷**：為避免 `cmd.exe` 或 POSIX 環境超限，單一變數於 Windows 上限為 `8,191` 字元、POSIX 上限為 `16,384` 字元；`POCKETAGENT_TOOL_ARGS` 若超長會先截斷 JSON 葉節點字串以維持合法 JSON 語法（仍超限時略過該鍵），並設定 `POCKETAGENT_HOOK_CONTEXT_TRUNCATED="true"`。
+- **模型輸出回饋（`inject_output`）**：當 `after_tool` 設定 `"inject_output": true` 時，非空輸出會包裹於 `<hook-output event="after_tool">` 並以 `4,000` 字元上限（`HOOK_OUTPUT_MAX_CHARS`）回饋給模型。
 
 ### 支援的事件與對應變數
 
 | 事件名稱         | 觸發時機                            | 注入的環境變數                                                              |
 | :--------------- | :---------------------------------- | :-------------------------------------------------------------------------- |
-| `before_send`    | 送出使用者訊息給 LLM 之前           | `POCKETAGENT_USER_INPUT` (使用者的文字)                                     |
-| `after_response` | LLM 回覆完全結束（含所有工具鏈）後  | `POCKETAGENT_USER_INPUT`、`POCKETAGENT_REPLY` (完整回覆內容)                |
-| `before_tool`    | 即將呼叫任何內建或 MCP 工具前       | `POCKETAGENT_TOOL_NAME` (工具名稱)、`POCKETAGENT_TOOL_ARGS` (JSON 參數字串) |
-| `after_tool`     | 工具執行完成並準備回傳結果給 LLM 前 | `POCKETAGENT_TOOL_NAME`、`POCKETAGENT_TOOL_RESULT` (執行結果)               |
+| `before_send`    | 送出使用者訊息給 LLM 之前           | `POCKETAGENT_USER_INPUT`、`POCKETAGENT_HOOK_EVENT`、`POCKETAGENT_CWD`       |
+| `after_response` | LLM 回覆完全結束（含所有工具鏈）後  | `POCKETAGENT_USER_INPUT`、`POCKETAGENT_REPLY`、`POCKETAGENT_HOOK_EVENT`、`POCKETAGENT_CWD` |
+| `before_tool`    | 即將呼叫任何內建或 MCP 工具前       | `POCKETAGENT_TOOL_NAME`、`POCKETAGENT_TOOL_ARGS`、`POCKETAGENT_FILE`（若可推導） |
+| `after_tool`     | 工具執行完成並準備回傳結果給 LLM 前 | `POCKETAGENT_TOOL_NAME`、`POCKETAGENT_TOOL_RESULT`、`POCKETAGENT_FILE`（若可推導） |
+
+### 可選控制欄位
+
+| 欄位名稱 | 型別 | 適用事件 | 說明 |
+| :--- | :--- | :--- | :--- |
+| `match_tools` | `list[str] \| str` | `before_tool`、`after_tool` | 僅於符合指定工具名稱時觸發（同時比對完整名稱與剝除 `mcp__<server>__` 後之原名）。 |
+| `match_paths` | `list[str] \| str` | `before_tool`、`after_tool` | 僅於工具參數含檔案路徑且符合 glob 模式時觸發（無路徑工具如 `run_command` 不觸發）。 |
+| `blocking` | `boolean` | `before_tool`、`before_send` | 設為 `true` 時，非零結束碼或執行失敗將否決執行並回傳原因給模型／使用者。 |
+| `inject_output` | `boolean` | `after_tool` | 設為 `true` 時，將非空 `stdout`／`stderr` 注入 `<hook-output>` 回饋模型。 |
+| `timeout` | `number` | 全部事件 | 單一 Hook 逾時秒數（預設 `30` 秒）。 |
 
 ### 設定範例
 
 ```json
 [
   {
-    "name": "對話後自動 Commit",
-    "event": "after_response",
-    "command": "git add -A && git commit -m \"Auto commit after AI interaction\""
+    "name": "保護 .env 檔案",
+    "event": "before_tool",
+    "match_tools": ["write_to_file", "replace_file_content"],
+    "match_paths": ["**/.env*"],
+    "blocking": true,
+    "command": "python -c \"import sys; print('禁止修改 .env'); sys.exit(1)\""
+  },
+  {
+    "name": "改檔後執行檢查",
+    "event": "after_tool",
+    "match_tools": ["write_to_file", "replace_file_content"],
+    "match_paths": ["**/*.py"],
+    "inject_output": true,
+    "timeout": 15,
+    "command": "ruff check %POCKETAGENT_FILE%"
   }
 ]
 ```

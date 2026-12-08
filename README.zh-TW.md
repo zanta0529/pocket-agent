@@ -183,7 +183,11 @@ pocket setup
 
 - `/model [<provider>] [<model>|auto-route]`：啟動互動式選單即時切換並持久化服務供應商與模型（支援 `openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。選完供應商後，第二層選單第 1 項固定提供 **Auto-Route**，可為同一供應商設定 `Planner`（唯讀規劃）與 `Executor`（執行實作）雙模型及各自推理強度；切換結果會同步寫入 `config.json` 並跨工作階段保留。
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (或 `/effort`)：即時調整並持久化 LLM 推理強度（預設 `auto` 交由模型／供應商決定；Auto-Route 模式下可分別調整 `planner` 與 `executor`，不帶參數時開啟互動選單，目前狀態同步顯示於底部狀態列）。
+- `/tune [auto|full|minimal|nano]`：切換並持久化工具表面與上下文精簡配置檔，專為小視窗或本機模型最佳化（`auto` 依視窗自動選取：`<= 16K` 採 `nano`、`<= 32K` 採 `minimal`，其餘採 `full`）。
 - `/session`：啟動歷史對話光棒管理選單，支援分頁檢視、載入（並同步回放歷史對話）與刪除。
+- `/rewind`：將工作區檔案與／或對話歷史精準回溯至指定對話輪次開始前的狀態。
+- `/fork [新標題]`：將目前對話複製為獨立新分支繼續探索，完整保留原會話紀錄。
+- `/share [路徑] [--json] [--no-redact]`：匯出離線零 JS 靜態 HTML 頁面（嚴格 CSP `default-src 'none'`）或確定性 JSON 會話紀錄（預設自動去敏）。
 - `/prune [<天數> | --keep <筆數>]` (或 `/session prune`)：手動清理過期或過多的歷史對話（預設清理超過 30 天或僅保留最近 20 筆，永遠保護進行中的對話並須二次確認）。
 - `/new`：結束當前會話並開啟全新乾淨對話（自動原子性保存舊紀錄，完整重設上下文記憶、待送附件與用量）。
 - `/rename <新標題>`：重新命名當前對話主題，便於日後在 `/session` 中識別。
@@ -227,6 +231,18 @@ pocket setup
 - `/logout`：清除本機儲存的 OAuth 憑證。
 
 > 💡 更多關於路徑解析、圖生圖細節及系統邊界行為，請詳閱：[CLI 操作與限制說明](docs/guides/cli-usage-limitations.md)。
+
+#### 🖥️ 非互動無頭執行模式 (`pocket run`)
+
+適用於 CI/CD 管線與 Shell 自動化腳本的單輪非互動執行模式：
+
+```bash
+pocket run "摘要近期程式碼變更" --json
+git diff | pocket run "審查此 diff 風險" --json-schema schema.json
+```
+
+- 支援位置參數提示詞與管線 `stdin` 輸入（上限 `100,000` 字元，超限自動截斷並於 `stderr` 提示）、`--json` 結構化報告、`--json-schema`（純 Python 零依賴驗證與失敗自動重試）、`--accept-edits`、`--profile` 與 `--model`。
+- 明確結束碼：`0` 成功、`1` 執行或驗證失敗、`2` 非互動確認閘門攔截需人工核准。
 
 ---
 
@@ -373,12 +389,12 @@ flowchart TB
 [![支援 MCP](https://img.shields.io/badge/MCP-supported-blue)](docs/architecture/mcp-architecture.md)
 
 - **子代理與背景多工 (Subagents & Background Multitasking)**：支援在設定中定義多元人設（如研究員、架構師、稽核員），並提供**四種執行模式**——前景單一（`/<name>`、`run_subagent`）、前景平行（`/parallel`、`run_subagents_parallel`）、背景 LLM 自主派發（`start_background_subagent`／`check_background_subagent`）與背景 CLI 手動控制（`/bg`／`/jobs`）。背景模式採嚴格唯讀隔離且不阻塞前景對話，並具備「**先預覽再決定是否注入**」機制（`/jobs show` 僅供人眼預覽、不佔後續主對話每輪上下文 Token；需要主代理接手時再以 `/jobs collect` 匯入歷史），搭配終端機雙行即時狀態列、非侵入式完成通知與回覆頁尾徽章；完整模式比較請參閱 [三層式路由、分層配置與子代理機制](docs/architecture/routing-and-subagents.md)。
-- **事件鉤子 (Hooks)**：支援在 `before_send`, `after_response`, `before_tool`, `after_tool` 綁定本機 Python 腳本，實現自訂攔截邏輯。
+- **事件鉤子 (Hooks)**：支援在 `before_send`、`after_response`、`before_tool`、`after_tool` 綁定本機指令，提供 `match_tools`／`match_paths` 過濾、`blocking` 否決、`inject_output` 上下文回饋、跨平台環境變數截斷與逾時行程樹終止。
 - **MCP (Model Context Protocol)**：完整支援 Stdio、SSE 與 Streamable HTTP，可於 `mcp_config.yaml` 透過 `enabled: true/false` 彈性切換啟動時載入的伺服器（省略預設為啟用），輕鬆掛載本機檔案系統、資料庫或遠端工具。隨附提供：
   - `browser_mcp.py`：純 Python 網頁自動化操作，直接沿用系統 Edge/Chrome，支援 CDP 連接與 Cookie 狀態繼承。
   - `github_mcp.py`：GitHub Issue / PR / Diff / Review / CI 檢索、範本感知 PR 建立與留言互動。
   - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py`：本機與遠端資料庫結構探查與唯讀查詢。
-  - `memory_mcp.py`：基於本機 JSON 的長期跨對話記憶檢索。
+  - `memory_mcp.py`：基於本機 JSON 的長期跨對話記憶檢索，召回時自動檢查工作區提及檔案雜湊與 Git `HEAD` 並發出過期警示。
   - `rhel_mcp.py`：遠端 Linux (RHEL) 主機 SSH 結構化唯讀巡檢與系統日誌診斷。
   - `win_rdp_mcp.py`：遠端 Windows 主機 RDP (Port 3389) 視覺控制與唯讀巡檢。
   - `netdiag_mcp.py`：預設停用並強制逐次人工確認之網站與網路跨單位舉證診斷（`DNS → TCP → TLS → HTTP` 階段式探測與多解析器 DNS 比對）。
@@ -393,7 +409,8 @@ flowchart TB
 - **MCP Default-Deny 授權**：外部 MCP 工具預設強制要求使用者確認，僅有列於 `safe_read_tools` 清單的唯讀操作方可免確認放行。
 - **敏感資訊注入 (Inject) 與動態詢問**：連線密碼或 API Key 支援於執行期由終端機隱藏輸入（僅存於記憶體，不寫入 Context 與日誌），或透過 `inject` 自動抹除 LLM Schema 中的機密欄位。
 - **指令沙盒 (Shell Sandbox)**：支援透過設定 `USE_SANDBOX=docker`，將終端機指令隔離於容器內執行。
-- **Context Budget 上下文預算管線**：基於動態預算公式控管視窗水位，提供「工具巨量輸出落盤虛擬化 (Spillover)」、「歷史對話壓縮 (History Compactor)」與「工具輸出置換」多層防護，根除 Context Overflow。
+- **安全 `.env` 載入與不可信內容升級閘門**：自動攔截 `.env` 中的高風險環境變數覆寫（`PATH`、`PYTHONPATH`、`LD_PRELOAD`、Proxy 等）；一旦對話讀入不可信網頁或外部 MCP 回應，即使啟用 `Accept-edits`，所有檔案寫入與文件產出仍強制升級為人工確認。
+- **Context Budget 與復原管線**：動態控管視窗水位，整合巨量輸出落盤虛擬化（含 `Failure Capsule` 失敗摘要）、歷史壓縮（`HistoryCompactor`）、截斷自動續接、`read_file` 同區段去重、結構化 `[EDIT_RECOVERY]` 復原證據與多語言 PageRank Repo Map。
 - **工作區零污染 (Zero Project Pollution)**：所有執行期產生的工具溢出檔案、截圖與筆記暫存，一律自動隔離於全域 `~/.pocket-agent/scratch/<session_id>/` 沙盒中（系統日誌集中於 `~/.pocket-agent/logs/`），專案目錄絕不產生未受追蹤的暫存檔案，確保 Git 狀態絕對乾淨。
 
 ### 5. 深入架構與實作文件 (Deep Dive Documentation)

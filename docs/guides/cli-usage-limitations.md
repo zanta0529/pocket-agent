@@ -39,6 +39,17 @@
     - `/prune <天數>`：清理最後更新時間超過指定天數的歷史對話（例如 `/prune 60`）。
     - `/prune --keep <筆數>`：依時間由新到舊僅保留最近 N 筆歷史對話（例如 `/prune --keep 15`）。
   - **安全防護**：永遠排除目前進行中的對話；刪除前必先顯示預估釋放空間與前 5 筆摘要，須經明確選擇「確認刪除」後才執行刪除。
+- **回合回溯、分支與靜態分享 (`/rewind` / `/fork` / `/share`)**：
+  - `/rewind`：支援互動式挑選回溯輪次並選擇還原「程式碼異動」、「對話歷史」或「兩者皆還原」（透過會話內 `TurnSnapshot` 追蹤，還原後同步清除 `read_file` 去重快取）。
+  - `/fork [新標題]`：將目前對話深拷貝為獨立新分支（換發新 Session ID 並保存），原會話紀錄完整保留不受影響；敏感會話禁止分叉。
+  - `/share [輸出路徑] [--json] [--no-redact]`：匯出離線靜態 HTML 頁面（無任何 `<script>` 標籤且內建嚴格 `Content-Security-Policy: default-src 'none'`）或確定性 JSON；預設自動去敏（可用 `--no-redact` 關閉），敏感會話禁止匯出。
+
+## 非互動無頭執行 (`pocket run`)
+
+- **指令語法**：`pocket run [PROMPT] [--system TEXT] [--json] [--json-schema PATH_OR_JSON] [--accept-edits] [--profile auto|full|minimal|nano] [--model MODEL]`
+- **輸入來源**：支援位置參數 `PROMPT`、管線 `stdin` 或兩者組合（`<stdin>` 超過 `100,000` 字元時自動截斷並於 `stderr` 警告）；兩者皆空時以結束碼 `1` 失敗退出。
+- **結構化輸出驗證 (`--json-schema`)**：使用內建純 Python 零依賴驗證器檢查模型回覆，若格式不符將自動要求模型修正重試（預設最多重試 `2` 次）；通過後於 `stdout` 輸出純淨 JSON（搭配 `--json` 則包裝完整執行報告 `ok`、`exit_code`、`data`、`total_tokens`）。
+- **結束碼契約**：`0` 表示成功；`1` 表示執行例外、參數錯誤或 Schema 驗證失敗；`2`（`HEADLESS_EXIT_APPROVAL_REQUIRED`）表示觸發非互動確認閘門而被安全攔截。
 
 ## 子代理與平行路由 (Subagent Routing)
 
@@ -181,4 +192,5 @@
   - `/agents`：列出所有已註冊子代理的描述、指定模型、工具權限與最大輪次。
   - `/usage`（別名 `/quota`）：顯示累計 Token、上下文視窗水位、Auto-Route 狀態與供應商配額（若支援）。
   - `/reasoning`（別名 `/effort`）：調整推理強度（`auto`／`high`／`medium`／`low`／`none`），Auto-Route 模式下支援分別指定 `planner` 或 `executor`。
+  - `/tune [auto|full|minimal|nano]`：切換並持久化工具表面與上下文精簡配置檔（`nano` 僅保留 6 個核心工作區工具並停用 MCP、Repo Map、技能索引與 Git 快照，專為小視窗或本機模型最佳化）。
   - `/help`、`/logout`、`/quit`（別名 `/exit`）：顯示目前註冊之指令與快捷鍵說明、清除本機認證並退出，或正常存檔離開。

@@ -12,9 +12,9 @@
 | :--- | :--- |
 | `mcp_servers/memory_mcp.py` | Stdio MCP 薄入口，維護啟動契約與對外匯出清單 |
 | `mcp_servers/memory/__init__.py` | 領域子套件匯出介面與 `__all__` |
-| `mcp_servers/memory/server.py` | 透過 `create_mcp_server("memory", [register])` 組裝、註冊 4 項工具與集中稽核（`[AUDIT] [MCP:memory]`） |
+| `mcp_servers/memory/server.py` | 透過 `create_mcp_server("memory", [register])` 組裝、註冊 4 項工具、檢查過期警示與集中稽核（`[AUDIT] [MCP:memory]`） |
 | `mcp_servers/memory/policy.py` | 範圍／鍵值／查詢驗證、`MEMORY_ENABLED` 停用檢查、`MemoryRedactionPolicy` 寫入攔截與讀取遮罩截斷策略 |
-| `mcp_servers/memory/store.py` | `JsonMemoryStore` 儲存轉接器：`<slug>-<sha256_12>` 工作區隔離、UNC／符號連結防護與同目錄暫存檔原子寫入 |
+| `mcp_servers/memory/store.py` | `JsonMemoryStore` 儲存轉接器：`<slug>-<sha256_12>` 工作區隔離、提及檔案 SHA-256／純 Python Git `HEAD` 追蹤與原子寫入 |
 
 ---
 
@@ -86,3 +86,4 @@ servers:
 1. **優先 `memory_search`、維持按需查詢**：日常對話建議優先讓模型呼叫 `memory_search(scope="all")` 以關鍵字精準取回少量相關條目，僅在需要盤點時才使用 `memory_retrieve_context`；所有記憶皆採顯式工具呼叫，絕不自動注入系統提示詞。
 2. **工作區與全域雙層隔離**：`workspace` 記憶依路徑雜湊 `<slug>-<sha256_12>` 隔離存於 `~/.pocket-agent/workspaces/<slug>/memory.json`，`global` 記憶存於 `~/.pocket-agent/memory.json`；`scope="all"` 僅合併**當前工作區 ＋ 全域偏好**（同名鍵由當前工作區覆蓋），絕不跨工作區讀取其他專案記憶。
 3. **雙向機密防護、容量上限與原子寫入**：`MemoryRedactionPolicy` 於寫入前攔截敏感欄位鍵名（`SENSITIVE_COL_RE`）與 PEM／Token／內嵌帳密 URL／敏感鍵值對；讀取結果必經遮罩與 `12,000` 字元截斷（零命中搜尋亦不回顯查詢字串）。單一範圍限制 `200` 筆、鍵 `120` 字元、值 `1,000` 字元、單檔 `512 KB`，寫入採同目錄暫存檔 ＋ `os.replace` 原子替換並拒絕 UNC／符號連結路徑，所有操作均寫入 `agent.log` `[AUDIT] [MCP:memory]` 稽核紀錄。僅記錄操作、狀態與適用的範圍標籤、結果代碼或筆數，不記錄記憶鍵值、搜尋字串、未驗證參數或例外訊息。
+4. **工作區檔案雜湊與 Git `HEAD` 過期警示（Staleness Warning）**：寫入 `workspace` 範圍記憶時，系統會以純 Python 自動擷取內容提及的工作區檔案（上限 `8` 個檔案、單檔上限 `2 MB`，禁止符號連結與跨出工作區）計算 SHA-256 並記錄當前 Git `HEAD` 提交雜湊（完全向下相容無此欄位的舊版 `memory.json`）。透過 `memory_search` 或 `memory_retrieve_context` 召回時，若發現關聯檔案已被修改或刪除，將在該筆記憶尾端附上 `[STALE: modified/missing: ...]` 標記並於清單頂部插入過期警告橫幅。
