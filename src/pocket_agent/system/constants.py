@@ -195,6 +195,8 @@ MEMORY_DEFAULT_TOP_K = 5  # memory_search 預設回傳筆數
 MEMORY_MAX_TOP_K = 20  # memory_search 單次最大回傳筆數
 MEMORY_MAX_RETRIEVE_ITEMS = 50  # memory_retrieve_context 單次最大回傳筆數
 MEMORY_MAX_FILE_BYTES = 512 * 1024  # 512 KB: 單一記憶 JSON 檔案大小上限
+MEMORY_MAX_TRACKED_FILES = 8  # 單筆記憶最多自動追蹤雜湊的關聯檔案數
+MEMORY_TRACKED_FILE_MAX_BYTES = 2 * 1024 * 1024  # 2 MB: 記憶雜湊追蹤單檔大小上限
 
 
 # ==============================================================================
@@ -216,7 +218,10 @@ DEFAULT_SPILLOVER_TAIL_CHARS = 1500  # 輸出溢出落盤時保留的尾端測�
 DEFAULT_FAILURE_CAPSULE_MAX_CHARS = 2400  # Spillover 失敗日誌精煉摘要字元上限
 DEFAULT_COMPACTION_KEEP_MESSAGES = 6  # /compact 摘要時保留的最近對話訊息數
 DEFAULT_REPO_MAP_BUDGET_TOKENS = 1024  # AST 鳥瞰地圖佔用的 Token 預算
-REPO_MAP_MAX_SCAN_FILES = 2_000  # Repo Map 單次掃描之 Python 檔案數量防護上限
+REPO_MAP_MAX_SCAN_FILES = 2_000  # Repo Map 單次掃描之檔案數量防護上限
+REPO_MAP_PAGERANK_DAMPING = 0.85  # Repo Map 跨檔引用圖 PageRank 阻尼係數
+REPO_MAP_PAGERANK_ITERATIONS = 15  # Repo Map PageRank 固定疊代次數
+REPO_MAP_PAGERANK_MAX_FILES = 300  # 建置跨檔引用圖的檔案數量上限
 DEFAULT_RAG_TOP_K = 5  # 本機 FTS5 檢索預設回傳代碼片段數
 MAX_RAG_TOP_K = 10  # 本機 FTS5 檢索最大片段數
 DEFAULT_RAG_MAX_FILE_LINES = 2000  # 舊版 RAG 索引單檔行數常數（保留向下相容）
@@ -262,6 +267,15 @@ HOOK_ENV_LIMIT_WINDOWS = 8191  # Windows cmd.exe 繼承環境變數安全長度�
 HOOK_ENV_LIMIT_POSIX = 16384  # POSIX 環境變數安全長度上限
 HOOK_OUTPUT_MAX_CHARS = 4000  # Hook 回饋注入上下文之最大字元上限
 DEFAULT_OPERATION_DRAIN_TIMEOUT_SEC = 2.0  # CLI run_operation 取消與收尾時最大允許等待秒數
+VALID_TOOL_PROFILES = ("auto", "full", "minimal", "nano")  # /tune 工具表面與精簡配置檔選項
+DEFAULT_TOOL_PROFILE = "auto"  # 預設依模型視窗自動選取配置檔
+TOOL_PROFILE_SMALL_WINDOW_THRESHOLD = 32_768  # 啟用 minimal 工具配置檔之視窗上限門檻
+TOOL_PROFILE_NANO_WINDOW_THRESHOLD = 16_384  # 啟用 nano 極簡工具配置檔之視窗上限門檻
+HEADLESS_EXIT_OK = 0  # pocket run 成功結束碼
+HEADLESS_EXIT_ERROR = 1  # pocket run 執行／驗證錯誤結束碼
+HEADLESS_EXIT_APPROVAL_REQUIRED = 2  # pocket run 觸發非互動確認攔截結束碼
+HEADLESS_STDIN_MAX_CHARS = 100_000  # pocket run 管線 stdin 最大讀取字元上限
+HEADLESS_JSON_SCHEMA_MAX_RETRIES = 2  # pocket run --json-schema 格式驗證失敗重試上限
 DEFAULT_CLI_TIMEOUT_SEC = 60  # 本機 run_command 指令預設超時秒數
 MAX_CLI_TIMEOUT_SEC = 600  # 本機 run_command 最長允許超時秒數 (10 分鐘)
 WEB_RESEARCH_CHECKPOINT_INTERVAL = 3  # 網路檢索觸發 Scratchpad 階段性筆記提醒之間隔次數

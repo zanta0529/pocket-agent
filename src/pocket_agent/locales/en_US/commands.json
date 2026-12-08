@@ -34,6 +34,7 @@
     "share": "Export session to an offline static HTML page or deterministic JSON (redacted by default)",
     "skills": "List all available global and workspace skills",
     "subagent": "Delegate a task to a specific subagent",
+    "tune": "Switch tool surface & context profile for small models (auto / full / minimal / nano)",
     "undo": "Time machine: restore the last file modified by AI",
     "update": "Check and apply the latest release update (auto-saves and restarts)",
     "usage": "Show cumulative token usage for current session",
@@ -277,7 +278,14 @@
     "config_new_val_prompt": "Value [{key}]: ",
     "config_choose_key": "Select {key}",
     "config_edit_secret": "Edit {key} (leave blank to keep unchanged): ",
-    "config_edit_normal": "Edit {key}: "
+    "config_edit_normal": "Edit {key}: ",
+    "tune_usage": "Usage: /tune [{profiles}]",
+    "tune_choose": "Select tool profile (current: {current}, effective: {effective})",
+    "tune_opt_auto": "auto — Automatically choose profile from model context window (recommended)",
+    "tune_opt_full": "full — All built-in tools, MCP, and full workspace context",
+    "tune_opt_minimal": "minimal — Core file/shell/search tools with compact Repo Map (<= 32K window)",
+    "tune_opt_nano": "nano — Minimal 6 tools; disables MCP, Repo Map, and skills index (<= 16K window)",
+    "tune_set": "✓ Tool profile set to: {profile} (effective: {effective}, {tools} tool(s) active)"
   },
   "misc_cmd": {
     "no_args_generic": "This command takes no arguments",

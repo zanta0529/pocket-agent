@@ -40,7 +40,9 @@
     "retrieve_header": "記憶範圍「{scope}」清單（顯示 {shown} / 共 {total} 筆）：",
     "deleted": "已從記憶範圍「{scope}」刪除記憶：{key}",
     "delete_not_found": "在記憶範圍「{scope}」找不到記憶項目：{key}",
-    "store_error": "記憶儲存操作失敗：{reason}"
+    "store_error": "記憶儲存操作失敗：{reason}",
+    "stale_warning": "⚠️ [記憶過期提示] 以下共有 {count} 筆記憶關聯的工作區檔案自儲存後已變更或刪除，動手前請重新確認最新程式內容。",
+    "stale_tag": "[STALE: {details}]"
   },
   "rhel_mcp": {
     "prompt_host": "請輸入 RHEL 主機 IP 或位址 (RHEL_HOST): ",

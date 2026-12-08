@@ -1,4 +1,4 @@
-"""第一批強化機制單元測試：Env Guard、不可信內容確認升級、Edit Recovery 與重複讀檔摺疊。"""
+"""強化機制單元測試：Env Guard、不可信內容確認升級、Edit Recovery 與重複讀檔摺疊。"""
 
 import asyncio
 import json

@@ -1,4 +1,4 @@
-"""第二批工作流強化單元測試：Hooks、截斷續接、Failure Capsule、Git Snapshot、/rewind、/fork、/share。"""
+"""工作流強化單元測試：Hooks、截斷續接、Failure Capsule、Git Snapshot、/rewind、/fork、/share。"""
 
 import asyncio
 import json
@@ -66,19 +66,29 @@ def test_hooks_filtering_blocking_and_output_injection(tmp_path: Path, monkeypat
                     "match_tools": ["write_to_file"],
                     "match_paths": ["**/.env*"],
                     "blocking": True,
-                    "command": "python -c \"import sys; print('no .env edit'); sys.exit(1)\"",
+                    "command": "check-env",
                 },
                 {
                     "name": "lint-after",
                     "event": "after_tool",
                     "match_tools": ["write_to_file"],
                     "inject_output": True,
-                    "command": "python -c \"print('lint ok')\"",
+                    "command": "run-lint",
                 },
             ]
         ),
         encoding="utf-8",
     )
+
+    executed_cmds: list[str] = []
+
+    def _fake_subproc(command: str, _env: dict[str, str], _timeout: float) -> tuple[int, str, str]:
+        executed_cmds.append(command)
+        if command == "check-env":
+            return 1, "no .env edit\n", ""
+        return 0, "lint ok\n", ""
+
+    monkeypatch.setattr(hooks_mod, "_run_hook_subprocess", _fake_subproc)
 
     # 1. match_paths 不應命中 run_command（無檔案路徑）
     res_cmd = hooks_mod.run_hooks_with_result(
@@ -86,6 +96,7 @@ def test_hooks_filtering_blocking_and_output_injection(tmp_path: Path, monkeypat
         {"tool_name": "run_command", "tool_args": json.dumps({"command": "echo hi"})},
     )
     assert res_cmd.blocked is False
+    assert executed_cmds == []
 
     # 2. match_paths 命中 .env 並透過 blocking=True 否決
     res_env = hooks_mod.run_hooks_with_result(
@@ -95,6 +106,7 @@ def test_hooks_filtering_blocking_and_output_injection(tmp_path: Path, monkeypat
     assert res_env.blocked is True
     assert res_env.blocked_by == "block-env"
     assert "no .env edit" in res_env.block_reason
+    assert executed_cmds == ["check-env"]
 
     # 3. after_tool inject_output=True 收集輸出
     res_after = hooks_mod.run_hooks_with_result(
@@ -102,6 +114,7 @@ def test_hooks_filtering_blocking_and_output_injection(tmp_path: Path, monkeypat
         {"tool_name": "write_to_file", "tool_result": "[SUCCESS]"},
     )
     assert "lint ok" in res_after.format_injected_block("after_tool")
+    assert executed_cmds == ["check-env", "run-lint"]
 
 
 def test_hook_env_truncation_keeps_valid_json(monkeypatch):

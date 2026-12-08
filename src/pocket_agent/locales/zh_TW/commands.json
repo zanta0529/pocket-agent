@@ -34,6 +34,7 @@
     "share": "匯出離線靜態 HTML 或確定性 JSON 會話紀錄（預設去敏）",
     "skills": "列出目前所有可用的全域與專案技能",
     "subagent": "強制委派任務給指定的子代理",
+    "tune": "切換小模型工具表面與上下文精簡配置檔 (auto / full / minimal / nano)",
     "undo": "時光機：還原上一次被 AI 修改的檔案",
     "update": "檢查並套用最新發佈版更新（自動儲存並重啟）",
     "usage": "顯示當前對話累計 Token 用量",
@@ -277,7 +278,14 @@
     "config_new_val_prompt": "設定值 (Value) [{key}]: ",
     "config_choose_key": "選擇 {key}",
     "config_edit_secret": "編輯 {key} (機密欄位留空則不修改): ",
-    "config_edit_normal": "編輯 {key}: "
+    "config_edit_normal": "編輯 {key}: ",
+    "tune_usage": "用法：/tune [{profiles}]",
+    "tune_choose": "選擇工具配置檔（目前：{current}，實際生效：{effective}）",
+    "tune_opt_auto": "auto — 依模型上下文視窗自動挑選配置檔（推薦）",
+    "tune_opt_full": "full — 完整工具與完整工作區上下文",
+    "tune_opt_minimal": "minimal — 精簡核心工具與適度 Repo Map（適合 <= 32K 視窗）",
+    "tune_opt_nano": "nano — 極簡 6 工具且停用 MCP／Repo Map／技能索引（適合 <= 16K 視窗）",
+    "tune_set": "✓ 工具配置檔已切換為：{profile}（實際生效：{effective}，目前啟用 {tools} 個工具）"
   },
   "misc_cmd": {
     "no_args_generic": "此指令不接受參數",

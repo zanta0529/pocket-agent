@@ -40,7 +40,9 @@
     "retrieve_header": "Memory entries in scope '{scope}' (showing {shown} of {total}):",
     "deleted": "Deleted memory from scope '{scope}': {key}",
     "delete_not_found": "Memory entry '{key}' not found in scope '{scope}'.",
-    "store_error": "Memory storage operation failed: {reason}"
+    "store_error": "Memory storage operation failed: {reason}",
+    "stale_warning": "⚠️ [Stale Memory Warning] {count} recalled entry(ies) reference workspace files modified or deleted since saving; verify current code before acting.",
+    "stale_tag": "[STALE: {details}]"
   },
   "rhel_mcp": {
     "prompt_host": "Enter RHEL host IP or address (RHEL_HOST): ",

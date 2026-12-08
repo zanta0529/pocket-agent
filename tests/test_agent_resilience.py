@@ -714,6 +714,7 @@ def test_agent_stream_retry_receives_system_prompt(monkeypatch):
         max_tool_rounds=3,
         provider="openai",
     )
+    agent.stream_retry_base_sec = 0.0
     monkeypatch.setattr(Agent, "engine", property(lambda self: engine))
 
     _thinking, reply, _usage = asyncio.run(agent.chat("測試串流重試"))

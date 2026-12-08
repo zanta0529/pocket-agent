@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-_SESSION_USER_TMP: tempfile.TemporaryDirectory[str] | None = tempfile.TemporaryDirectory(prefix="pocket_agent_pytest_")
+_SESSION_USER_TMP: tempfile.TemporaryDirectory[str] | None = tempfile.TemporaryDirectory(
+    prefix="pocket_agent_pytest_",
+    ignore_cleanup_errors=True,
+)
 _COLLECT_USER_DIR = Path(_SESSION_USER_TMP.name) / ".pocket-agent"
 _COLLECT_USER_DIR.mkdir(parents=True, exist_ok=True)
 _SET_COLLECTION_USER_DIR_ENV = "POCKET_AGENT_USER_DIR" not in os.environ
@@ -50,6 +53,10 @@ def _isolate_pocket_user_dir(tmp_path_factory: pytest.TempPathFactory, monkeypat
 
     monkeypatch.setattr("pocket_agent.system.paths.user_dir", _fake_user_dir)
     monkeypatch.setattr("pocket_agent.system.housekeeping.user_dir", _fake_user_dir)
+    monkeypatch.setattr("pocket_agent.extensions.hooks.HOOKS_PATH", fake_user_dir / "hooks.json")
+    monkeypatch.setattr("pocket_agent.tools.repo_map.default_repo_map.build_repo_map", lambda *_a, **_kw: "")
+    monkeypatch.setattr("pocket_agent.core.agent.collect_git_snapshot", lambda *_a, **_kw: "")
+    monkeypatch.setattr("pocket_agent.core.agent.skills_index_prompt", lambda *_a, **_kw: "")
 
     fake_cfg_path = fake_user_dir / "config.json"
     fake_secrets_path = fake_user_dir / "secrets.json"

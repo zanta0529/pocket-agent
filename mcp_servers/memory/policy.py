@@ -11,6 +11,8 @@ DEFAULT_TOP_K = CONSTANTS.memory_default_top_k
 MAX_TOP_K = CONSTANTS.memory_max_top_k
 MAX_RETRIEVE_ITEMS = CONSTANTS.memory_max_retrieve_items
 MAX_FILE_BYTES = CONSTANTS.memory_max_file_bytes
+MAX_TRACKED_FILES = CONSTANTS.memory_max_tracked_files
+TRACKED_FILE_MAX_BYTES = CONSTANTS.memory_tracked_file_max_bytes
 MAX_OUTPUT_CHARS = CONSTANTS.max_output_chars
 
 WRITE_SCOPES = frozenset({"workspace", "global"})

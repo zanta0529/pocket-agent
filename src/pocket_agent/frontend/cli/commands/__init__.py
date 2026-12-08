@@ -46,6 +46,7 @@ from pocket_agent.frontend.cli.commands.system import (
     ModelCommand,
     ReasoningCommand,
     RmDirCommand,
+    TuneCommand,
     UndoCommand,
     WorkspaceCommand,
     switch_model,
@@ -111,6 +112,7 @@ def _build_registry() -> CliCommandRegistry:
     registry.register("model", ModelCommand())
     registry.register("learn", LearnCommand())
     registry.register("config", ConfigCommand())
+    registry.register("tune", TuneCommand())
     registry.register("undo", UndoCommand())
 
     registry.register("image", ImageCommand())

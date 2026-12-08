@@ -42,6 +42,7 @@ from pocket_agent.core.subagents import (
     is_subagent_tool,
     subagent_tools,
 )
+from pocket_agent.core.tool_profiles import ToolProfileSpec, normalize_tool_profile, resolve_tool_profile
 from pocket_agent.core.tool_registry import classify_tool_result, default_tool_registry
 from pocket_agent.engines.base import BaseEngine
 from pocket_agent.extensions.hooks import HookExecutionResult, run_hooks, run_hooks_with_result
@@ -68,6 +69,7 @@ from pocket_agent.system.constants import (
     DEFAULT_RESERVE_OUTPUT_TOKENS,
     DEFAULT_SAFETY_MARGIN_TOKENS,
     DEFAULT_STREAM_RETRY_BASE_SEC,
+    DEFAULT_TOOL_PROFILE,
     DEFAULT_UNTRUSTED_CONTENT_ESCALATE,
     LOG_BACKUP_COUNT,
     LOG_FILE_MAX_BYTES,
@@ -288,6 +290,7 @@ class Agent:
         # None 時不確認直接執行；GUI 會掛上跳確認視窗的實作。
         self.on_confirm = None
         self.accept_edits: bool = False  # Accept-edits mode：當次會話自動核准工作區內檔案新增與編輯
+        self.tool_profile: str = normalize_tool_profile(config.get("system.tool_profile", DEFAULT_TOOL_PROFILE))
         self.user_instructions: list[str] = []
         self.activity = SessionActivityTracker()
         self._read_dedup = ReadFileDeduplicator()
@@ -1224,6 +1227,19 @@ class Agent:
         effective_allowed = allowed_tools_override if allowed_tools_override is not None else self.allowed_tools
         if effective_allowed is not None:
             tools = [t for t in tools if t.get("name") in effective_allowed]
+        elif not self._is_subagent:
+            profile = self.effective_tool_profile(engine_override=target_engine)
+            if profile.allowed_tools is not None:
+                extra_names = {t.get("name") for t in (extra_tools or []) if t.get("name")}
+                tools = [
+                    t
+                    for t in tools
+                    if (
+                        t.get("name") in profile.allowed_tools
+                        or t.get("name") in extra_names
+                        or (profile.allow_connected_mcp and str(t.get("name") or "").startswith("mcp__"))
+                    )
+                ]
 
         self._safe_read_tools = set()
         cleaned_tools = []
@@ -1241,6 +1257,21 @@ class Agent:
 
         return cleaned_tools
 
+    def effective_tool_profile(self, *, engine_override: BaseEngine | None = None) -> ToolProfileSpec:
+        """解析目前生效的工具配置檔規格（相容未經 __init__ 的精簡測試實例）。"""
+        profile_name = getattr(self, "tool_profile", DEFAULT_TOOL_PROFILE)
+        window: int | None = None
+        resolve_fn = getattr(self, "_resolve_budget", None)
+        if callable(resolve_fn):
+            try:
+                budget = resolve_fn(engine_override=engine_override)
+                raw_win = getattr(budget, "context_window", None)
+                if isinstance(raw_win, int) and raw_win > 0:
+                    window = raw_win
+            except Exception:
+                window = None
+        return resolve_tool_profile(profile_name, context_window=window)
+
     def _instructions(
         self,
         query: str = "",
@@ -1252,16 +1283,28 @@ class Agent:
         git_snapshot: str | None = None,
     ) -> str:
         """靜態前綴置頂（Prefix Cache 友善）＋動態狀態與檢索尾綴（委派至 instructions.py）。"""
-        if repo_map_str is None:
+        profile = self.effective_tool_profile()
+        if profile.repo_map_budget_cap == 0:
+            repo_map_str = ""
+        elif repo_map_str is None:
             from pocket_agent.tools.repo_map import default_repo_map
 
             search_roots = resolve_workspace_roots(self.workspace_dirs)
             max_repo_budget = min(1200, int(self._budget.effective_input_budget * 0.05))
+            if profile.repo_map_budget_cap is not None:
+                max_repo_budget = min(max_repo_budget, profile.repo_map_budget_cap)
             repo_map_str = default_repo_map.build_repo_map(search_roots, budget_tokens=max_repo_budget)
 
-        if skills_prompt is None:
+        if not profile.include_skills:
+            skills_prompt = ""
+        elif skills_prompt is None:
             skills_prompt = skills_index_prompt(self.workspace_dirs, query)
 
+        effective_git = (
+            ""
+            if not profile.include_git_snapshot
+            else (git_snapshot if git_snapshot is not None else (getattr(self, "_session_git_snapshot", None) or ""))
+        )
         effective_allowed = allowed_tools_override if allowed_tools_override is not None else self.allowed_tools
 
         return build_agent_instructions(
@@ -1276,7 +1319,7 @@ class Agent:
             skills_prompt=skills_prompt,
             lazy_mcp_servers=self._lazy_mcp_servers(),
             phase_instructions=phase_instructions,
-            git_snapshot=git_snapshot if git_snapshot is not None else (self._session_git_snapshot or ""),
+            git_snapshot=effective_git,
         )
 
     async def _run_subagent(
@@ -1814,12 +1857,18 @@ class Agent:
                     break
 
         def _compute_static_context() -> tuple[str, str, str]:
-            from pocket_agent.tools.repo_map import default_repo_map
+            profile = self.effective_tool_profile(engine_override=engine)
+            if profile.repo_map_budget_cap == 0:
+                rm_str = ""
+            else:
+                from pocket_agent.tools.repo_map import default_repo_map
 
-            search_roots = resolve_workspace_roots(self.workspace_dirs)
-            max_repo_budget = min(1200, int(self._budget.effective_input_budget * 0.05))
-            rm_str = default_repo_map.build_repo_map(search_roots, budget_tokens=max_repo_budget)
-            sk_str = skills_index_prompt(self.workspace_dirs, initial_query)
+                search_roots = resolve_workspace_roots(self.workspace_dirs)
+                max_repo_budget = min(1200, int(self._budget.effective_input_budget * 0.05))
+                if profile.repo_map_budget_cap is not None:
+                    max_repo_budget = min(max_repo_budget, profile.repo_map_budget_cap)
+                rm_str = default_repo_map.build_repo_map(search_roots, budget_tokens=max_repo_budget)
+            sk_str = skills_index_prompt(self.workspace_dirs, initial_query) if profile.include_skills else ""
             if getattr(self, "_session_git_snapshot", None) is None:
                 raw_gs = config.get("system.git_snapshot_enabled", DEFAULT_GIT_SNAPSHOT_ENABLED)
                 gs_enabled = (
@@ -1828,7 +1877,8 @@ class Agent:
                     else bool(raw_gs)
                 )
                 self._session_git_snapshot = collect_git_snapshot() if (not self._is_subagent and gs_enabled) else ""
-            return rm_str, sk_str, self._session_git_snapshot
+            gs_str = (self._session_git_snapshot or "") if profile.include_git_snapshot else ""
+            return rm_str, sk_str, gs_str
 
         cached_repo_map, cached_skills_prompt, cached_git_snapshot = await run_sync(_compute_static_context)
 
