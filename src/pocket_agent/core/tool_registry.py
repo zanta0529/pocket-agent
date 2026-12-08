@@ -38,6 +38,7 @@ from pocket_agent.system.constants import (
 from pocket_agent.tools.doc import call_doc_tool, is_doc_tool
 from pocket_agent.tools.document import call_document_tool, is_document_tool
 from pocket_agent.tools.fs import (
+    _validate_safe_path,
     call_fs_tool,
     call_scratch_tool,
     is_fs_tool,
@@ -636,6 +637,9 @@ class ShellToolHandler(ToolHandler):
         result = await run_sync(fn, name, args, agent.on_confirm)
         if not isinstance(result, str) or not result.startswith(("[使用者拒絕", "[操作已由使用者取消", "[ERROR]")):
             await run_sync(agent.activity.apply_workspace_diff, before_snap, agent.workspace_dirs)
+            dedup = getattr(agent, "_read_dedup", None)
+            if dedup is not None and hasattr(dedup, "invalidate_all"):
+                dedup.invalidate_all()
         return ToolExecutionResult(output=result)
 
 
@@ -671,6 +675,12 @@ def _callable_accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
     )
 
 
+def _is_confirmation_escalated(agent: Any) -> bool:
+    """安全查詢 Agent 是否因不可信外部內容而須升級為人工確認（相容 MagicMock）。"""
+    fn = getattr(agent, "should_escalate_confirmation", None)
+    return bool(callable(fn) and fn() is True)
+
+
 class FsToolHandler(ToolHandler):
     def matches(self, name: str) -> bool:
         return is_fs_tool(name)
@@ -685,17 +695,54 @@ class FsToolHandler(ToolHandler):
             target_p = args.get("path") or args.get("target_file") or args.get("file") or ""
             existed_before = agent.activity.inspect_file_before_tool(target_p)
         accept_edits = bool(getattr(agent, "accept_edits", False))
+        effective_accept_edits = accept_edits and not _is_confirmation_escalated(agent)
         is_sensitive = bool(getattr(agent, "is_sensitive_session", False))
-        fs_confirm = (lambda _desc: True) if accept_edits else agent.on_confirm
+        fs_confirm = (lambda _desc: True) if effective_accept_edits else agent.on_confirm
         fn = _resolve_callable("call_fs_tool", call_fs_tool)
+        dedup = getattr(agent, "_read_dedup", None)
+        resolved_read_target: Path | None = None
+        if name == "read_file" and dedup is not None and fn is call_fs_tool:
+            raw_path = str(args.get("path") or args.get("target_file") or args.get("file") or args.get("target") or "")
+            if raw_path.strip():
+                try:
+                    candidate = _validate_safe_path(raw_path, agent.workspace_dirs)
+                    if candidate.exists() and candidate.is_file():
+                        resolved_read_target = candidate
+                        cwd = Path.cwd().resolve()
+                        disp = str(candidate.relative_to(cwd)) if candidate.is_relative_to(cwd) else raw_path
+                        stub = dedup.check_unchanged(candidate, disp, args)
+                        if stub is not None:
+                            return ToolExecutionResult(output=stub)
+                except ValueError:
+                    pass
+
         extra_kwargs: dict[str, Any] = {}
-        if name == "write_to_file" and accept_edits and _callable_accepts_kwarg(fn, "require_overwrite_flag"):
+        if name == "write_to_file" and effective_accept_edits and _callable_accepts_kwarg(fn, "require_overwrite_flag"):
             extra_kwargs["require_overwrite_flag"] = True
         if is_write_op and not is_sensitive and _callable_accepts_kwarg(fn, "auto_allow_scratch"):
             extra_kwargs["auto_allow_scratch"] = True
         if name == "search_files" and is_sensitive and _callable_accepts_kwarg(fn, "allow_disk_index"):
             extra_kwargs["allow_disk_index"] = False
         result = await run_sync(fn, name, args, fs_confirm, agent.workspace_dirs, **extra_kwargs)
+
+        if dedup is not None:
+            if (
+                resolved_read_target is not None
+                and isinstance(result, str)
+                and not result.startswith(("[ERROR]", TOOL_NOT_FOUND_PREFIX))
+            ):
+                dedup.record_read(resolved_read_target, args)
+            elif is_write_op:
+                raw_target = str(args.get("path") or args.get("target_file") or args.get("file") or "").strip()
+                if raw_target:
+                    try:
+                        resolved_write = _validate_safe_path(raw_target, agent.workspace_dirs, is_write=True)
+                        dedup.invalidate_path(resolved_write)
+                    except ValueError:
+                        dedup.invalidate_path(raw_target)
+                else:
+                    dedup.invalidate_all()
+
         return ToolExecutionResult(output=result, existed_before=existed_before)
 
 
@@ -722,6 +769,9 @@ class WebToolHandler(ToolHandler):
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
         fn = _resolve_callable("call_web_tool", call_web_tool)
         result = await run_sync(fn, name, args)
+        marker = getattr(agent, "mark_untrusted_content", None)
+        if callable(marker):
+            marker(name)
         return ToolExecutionResult(output=result)
 
 
@@ -730,7 +780,8 @@ class DocGenToolHandler(ToolHandler):
         return is_doc_tool(name)
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
-        doc_confirm = (lambda _desc: True) if agent.accept_edits else agent.on_confirm
+        effective_accept_edits = bool(getattr(agent, "accept_edits", False)) and not _is_confirmation_escalated(agent)
+        doc_confirm = (lambda _desc: True) if effective_accept_edits else agent.on_confirm
         fn = _resolve_callable("call_doc_tool", call_doc_tool)
         result, fpath = await run_sync(
             fn,
@@ -800,6 +851,10 @@ class McpToolHandler(ToolHandler):
                 agent.is_sensitive_session = True
 
         result = await agent.mcp.call(name, args)
+        marker = getattr(agent, "mark_untrusted_content", None)
+        if callable(marker):
+            server_name, raw_name = parse_mcp_tool_name(name)
+            marker(f"mcp:{server_name or raw_name}")
         return ToolExecutionResult(output=result)
 
 

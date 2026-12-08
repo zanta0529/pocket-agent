@@ -27,7 +27,7 @@ from pocket_agent.core.context_budget import (
     resolve_context_window,
 )
 from pocket_agent.core.files import FileUploader
-from pocket_agent.core.guards import DivergenceGuard
+from pocket_agent.core.guards import DivergenceGuard, ReadFileDeduplicator
 from pocket_agent.core.instructions import build_agent_instructions
 from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES, ScheduledJob, ScheduleManager, schedule_tools
 from pocket_agent.core.subagents import (
@@ -66,10 +66,12 @@ from pocket_agent.system.constants import (
     DEFAULT_RESERVE_OUTPUT_TOKENS,
     DEFAULT_SAFETY_MARGIN_TOKENS,
     DEFAULT_STREAM_RETRY_BASE_SEC,
+    DEFAULT_UNTRUSTED_CONTENT_ESCALATE,
     LOG_BACKUP_COUNT,
     LOG_FILE_MAX_BYTES,
     MCP_ACTIVATE_TOOL,
     PROVIDER_OPENAI,
+    UNTRUSTED_CONTENT_MAX_SOURCES,
     VALID_REASONING_EFFORTS,
     WEB_RESEARCH_HARD_LIMIT,
     WEB_RESEARCH_SOFT_LIMIT,
@@ -253,6 +255,8 @@ class Agent:
         self.last_files: list[Path] = []  # 本輪 chat 產生的文件路徑（GUI 顯示用）
         self.workspace_dirs: list[str] = []  # CLI 與 GUI 共用的工作區路徑清單（使用者透過 /add-dir 明確授權）
         self.is_sensitive_session: bool = False  # 敏感工具呼叫後設為 True，防止對話內容與衍生內容落盤
+        self.has_untrusted_content: bool = False  # 是否已讀入不可信外部內容（網頁／外部 MCP）
+        self.untrusted_content_sources: list[str] = []
         self.scratch_note_filename: str | None = None
         self.scratch_note_paths: list[str] = []
 
@@ -282,6 +286,7 @@ class Agent:
         self.accept_edits: bool = False  # Accept-edits mode：當次會話自動核准工作區內檔案新增與編輯
         self.user_instructions: list[str] = []
         self.activity = SessionActivityTracker()
+        self._read_dedup = ReadFileDeduplicator()
 
         # 背景非同步預載模型視窗快取（若為主代理且使用者未手動指定設定值）
         if not self._is_subagent and not config.get("system.context_window"):
@@ -620,6 +625,9 @@ class Agent:
         self.history.clear()
         self.user_instructions.clear()
         self.activity.clear()
+        self.has_untrusted_content = False
+        self.untrusted_content_sources.clear()
+        self._read_dedup.invalidate_all()
 
     def load_session_history(self, history: list[dict], *, session_id: str | None = None) -> None:
         """載入既有會話歷史並重設相關執行狀態。"""
@@ -627,12 +635,15 @@ class Agent:
             self.session_id = session_id
         self.history = list(history)
         self.is_sensitive_session = False
+        self.has_untrusted_content = False
+        self.untrusted_content_sources.clear()
         self.context_usage = None
         self.user_instructions.clear()
         self.last_images.clear()
         self.last_files.clear()
         self.scratch_note_paths.clear()
         self.activity.rebuild_from_history(self.history)
+        self._read_dedup.invalidate_all()
 
     def set_accept_edits(self, enabled: bool) -> None:
         """統一設定主代理與所有執行中子代理的 Accept-edits 模式。"""
@@ -640,6 +651,31 @@ class Agent:
         self.accept_edits = flag
         for sub in list(self.active_subagents):
             sub.accept_edits = flag
+
+    def mark_untrusted_content(self, source: str) -> None:
+        """標記目前會話已讀入不可信外部內容，用於動態升級後續寫入／執行確認。"""
+        self.has_untrusted_content = True
+        clean = str(source or "").strip() or "external_content"
+        if clean in self.untrusted_content_sources:
+            self.untrusted_content_sources.remove(clean)
+        self.untrusted_content_sources.append(clean)
+        if len(self.untrusted_content_sources) > UNTRUSTED_CONTENT_MAX_SOURCES:
+            del self.untrusted_content_sources[:-UNTRUSTED_CONTENT_MAX_SOURCES]
+
+    def should_escalate_confirmation(self) -> bool:
+        """是否因已接觸不可信外部內容而須強制升級為人工確認。"""
+        if not self.has_untrusted_content:
+            return False
+        raw = config.get("system.untrusted_content_escalate", DEFAULT_UNTRUSTED_CONTENT_ESCALATE)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            return raw.strip().lower() not in ("0", "false", "no", "off")
+        return bool(raw)
+
+    def untrusted_source_summary(self) -> str:
+        """回傳最近接觸之不可信外部來源簡短摘要，供確認面板提示。"""
+        return ", ".join(self.untrusted_content_sources[-3:]) or "external_content"
 
     def reset_session(self, *, session_id: str | None = None) -> None:
         """徹底清空當前會話歷史與相關狀態旗標，並清除已結束的背景工作紀錄。"""
@@ -672,6 +708,7 @@ class Agent:
         summary_item = new_items[0]
         self.history = list(new_items)
         self.context_usage = None
+        self._read_dedup.invalidate_all()
         return status, summary_item["original_tokens"], summary_item["compacted_tokens"]
 
     def check_new_workspace_dir(self, path_str: str) -> tuple[str, str, Path | None]:
@@ -742,6 +779,8 @@ class Agent:
         sub.on_confirm = self.on_confirm
         sub.accept_edits = self.accept_edits
         sub.user_instructions = list(self.user_instructions)
+        sub.has_untrusted_content = self.has_untrusted_content
+        sub.untrusted_content_sources = list(self.untrusted_content_sources)
         return sub
 
     def _readonly_safe_tool_set(self) -> set[str]:
@@ -1303,6 +1342,13 @@ class Agent:
             self.activity.merge_from(sub.activity)
             if getattr(sub, "is_sensitive_session", False):
                 self.is_sensitive_session = True
+            if getattr(sub, "has_untrusted_content", False):
+                sources = list(getattr(sub, "untrusted_content_sources", []) or [])
+                if not sources:
+                    self.mark_untrusted_content(f"subagent:{name}")
+                else:
+                    for src in sources:
+                        self.mark_untrusted_content(src)
             if sub in self.active_subagents:
                 self.active_subagents.remove(sub)
 
@@ -1809,6 +1855,8 @@ class Agent:
                 input_items = working_items
             else:
                 input_items = prep.input_items
+            if prep.history_mutated:
+                self._read_dedup.invalidate_all()
             estimated_tokens = prep.estimated_tokens
             if prep.overflow_error is not None:
                 self._turn_aborted_by_budget = True

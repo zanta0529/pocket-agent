@@ -248,6 +248,8 @@ class BackgroundJob:
     result: str = ""
     error: str = ""
     is_sensitive: bool = False
+    has_untrusted_content: bool = False
+    untrusted_content_sources: list[str] = field(default_factory=list)
     collected: bool = False
     require_save_prompt: bool = False
     sub_agent: Any = None
@@ -405,6 +407,8 @@ class BackgroundSubagentManager:
                             job.error = f"{job.error}\n\n{handoff}"
                 finally:
                     job.is_sensitive = bool(getattr(sub, "is_sensitive_session", False))
+                    job.has_untrusted_content = bool(getattr(sub, "has_untrusted_content", False))
+                    job.untrusted_content_sources = list(getattr(sub, "untrusted_content_sources", []) or [])
                     if job.finished_at is None:
                         job.finished_at = time.time()
                     await job_scope.drain()
@@ -492,6 +496,13 @@ class BackgroundSubagentManager:
             job._activity_merged = True
         if job.is_sensitive:
             self._parent.is_sensitive_session = True
+        if job.has_untrusted_content and hasattr(self._parent, "mark_untrusted_content"):
+            sources = list(job.untrusted_content_sources or [])
+            if not sources:
+                self._parent.mark_untrusted_content(f"bg:{job.subagent_name}")
+            else:
+                for src in sources:
+                    self._parent.mark_untrusted_content(src)
         job.collected = True
 
         if inject_history and hasattr(self._parent, "history"):

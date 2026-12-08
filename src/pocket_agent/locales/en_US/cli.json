@@ -193,7 +193,8 @@
     "netdiag_nameservers": "Nameservers: {nameservers}",
     "netdiag_nameservers_system": "(system default DNS only)",
     "netdiag_ip_family": "IP family: {ip_family}",
-    "netdiag_allowlist_blocked": "⚠ Network diagnostic tools are protected by security policy; approved once only and not added to session or permanent allowlists."
+    "netdiag_allowlist_blocked": "⚠ Network diagnostic tools are protected by security policy; approved once only and not added to session or permanent allowlists.",
+    "untrusted_escalation_notice": "⚠ Untrusted external content ({sources}) is in context; auto-approval is paused to guard against indirect prompt injection."
   },
   "arg_comp": {
     "jobs_sub_show": "Inspect a background job report (optional ID)",

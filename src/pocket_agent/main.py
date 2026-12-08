@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 
 import click
-from dotenv import load_dotenv
 
 from pocket_agent.system.compat import setup_asyncio_policy
+from pocket_agent.system.env_guard import load_safe_dotenv
 from pocket_agent.system.paths import env_path
 
 if __name__ == "__main__":
@@ -25,7 +25,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
 setup_asyncio_policy()
-load_dotenv(env_path())
+load_safe_dotenv(env_path())
 
 
 # ── Entry point ───────────────────────────────────

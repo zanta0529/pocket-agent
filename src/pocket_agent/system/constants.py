@@ -72,6 +72,14 @@ SEARCH_FTS_SYNC_BUDGET_SEC = 5.0  # 單次同步建立 FTS5 索引的時間預�
 SEARCH_MAX_SCAN_FILES = 20_000  # 單次 os.walk 掃描檔案數防護上限（防範超大工作區 DoS）
 SEARCH_MAX_REGEX_LENGTH = 500  # search_files 正規表示式最大長度上限（防範異常模式與 ReDoS）
 SEARCH_MAX_REGEX_LINE_CHARS = 10_000  # search_files 正規表示式單行比對最大字元切片上限
+EDIT_RECOVERY_MAX_CANDIDATES = 2  # replace_file_content 失敗時最多回傳之結構化候選區間數
+EDIT_RECOVERY_MAX_PAYLOAD_CHARS = 3_600  # Edit Recovery JSON 荷載最大字元上限
+EDIT_RECOVERY_MAX_FILE_CHARS = 1_000_000  # Edit Recovery 分析單檔最大字元上限
+EDIT_RECOVERY_MAX_SEARCH_CHARS = 8_000  # Edit Recovery 分析搜尋字串最大字元上限
+EDIT_RECOVERY_MAX_SEARCH_LINES = 40  # Edit Recovery 分析搜尋字串與候選正文最大行數上限
+EDIT_RECOVERY_MAX_COMPARISONS = 100_000  # Edit Recovery 非空行比對次數預算上限
+EDIT_RECOVERY_MAX_FUZZY_COMPARISONS = 2_000  # Edit Recovery 詞彙相似度比對次數預算上限
+EDIT_RECOVERY_MIN_SIGNAL_CHARS = 8  # Edit Recovery 搜尋字串所需最少有效辨識字元數
 
 
 # ==============================================================================
@@ -363,6 +371,63 @@ SENSITIVE_ENV_EXACT_KEYS: tuple[str, ...] = (
 SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
     "POCKET_AGENT_OAUTH_",
     "POCKET_AGENT_TOKEN_",
+)
+
+DEFAULT_UNTRUSTED_CONTENT_ESCALATE = True  # 讀入不可信外部內容後強制升級為人工確認
+UNTRUSTED_CONTENT_MAX_SOURCES = 5  # 單一會話保留之不可信外部內容來源標籤上限
+
+# 專案層 .env 禁止設定的危險環境變數（防止劫持直譯器、Shell、代理或 TLS 驗證）
+BLOCKED_DOTENV_EXACT_KEYS: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "SHELL",
+        "EDITOR",
+        "VISUAL",
+        "PAGER",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PYTHONEXECUTABLE",
+        "PYTHONINSPECT",
+        "PYTHONUSERBASE",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "BASH_ENV",
+        "ENV",
+        "ZDOTDIR",
+        "PROMPT_COMMAND",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "IFS",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_EXTRA_CA_CERTS",
+        "POCKET_AGENT_USER_DIR",
+        "POCKET_AGENT_MASTER_PASSWORD",
+    }
+)
+BLOCKED_DOTENV_PREFIXES: tuple[str, ...] = (
+    "LD_",
+    "DYLD_",
+    "GIT_",
+    "PIP_",
+    "UV_",
+    "NPM_CONFIG_",
+    "PNPM_CONFIG_",
+    "XDG_",
 )
 
 SECRET_PLACEHOLDER_KEYRING = "USE_KEYRING"  # 憑證存於作業系統原生 Keyring 之佔位符號

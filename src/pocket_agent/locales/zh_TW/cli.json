@@ -193,7 +193,8 @@
     "netdiag_nameservers": "比對解析器：{nameservers}",
     "netdiag_nameservers_system": "（僅使用系統預設 DNS）",
     "netdiag_ip_family": "指定位址族：{ip_family}",
-    "netdiag_allowlist_blocked": "⚠ 網路診斷工具受安全政策保護，僅本次單次放行，不寫入會話或永久白名單。"
+    "netdiag_allowlist_blocked": "⚠ 網路診斷工具受安全政策保護，僅本次單次放行，不寫入會話或永久白名單。",
+    "untrusted_escalation_notice": "⚠ 本會話已讀入不可信外部內容（{sources}），為防範間接提示注入，已暫停自動放行並升級為人工確認。"
   },
   "arg_comp": {
     "jobs_sub_show": "檢視特定背景工作完整報告（可選 ID）",

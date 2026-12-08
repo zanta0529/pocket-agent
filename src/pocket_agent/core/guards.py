@@ -1,6 +1,8 @@
 """Agent 工具迴圈發散防護模組。"""
 
 import json
+import threading
+from pathlib import Path
 
 from pocket_agent.core.context_budget import parse_read_file_range
 from pocket_agent.system.constants import (
@@ -127,3 +129,99 @@ class DivergenceGuard:
         self.last_trigger_kind = "exact"
         self.last_redundant_paths = []
         return "ok"
+
+
+class ReadFileDeduplicator:
+    """追蹤會話內未修改檔案的重複 read_file 呼叫，命中時回傳精簡一行提示以節省上下文。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, int, int | None, int], tuple[int, int]] = {}
+
+    @staticmethod
+    def _parse_range_args(args: dict) -> tuple[int, int | None, int]:
+        raw_start = args.get("start_line")
+        raw_end = args.get("end_line")
+        raw_offset = args.get("char_offset")
+        try:
+            start = max(1, int(raw_start)) if raw_start is not None else 1
+        except TypeError, ValueError:
+            start = 1
+        try:
+            end = int(raw_end) if raw_end is not None else None
+        except TypeError, ValueError:
+            end = None
+        try:
+            offset = max(0, int(raw_offset)) if raw_offset is not None else 0
+        except TypeError, ValueError:
+            offset = 0
+        return start, end, offset
+
+    @staticmethod
+    def _format_range_label(start: int, end: int | None, offset: int) -> str:
+        base = f"lines {start}-{end}" if end is not None else f"from line {start}"
+        if offset > 0:
+            return f"{base}, char_offset={offset}"
+        return base
+
+    def _drop_path_locked(self, resolved_str: str) -> None:
+        stale_keys = [k for k in self._entries if k[0] == resolved_str]
+        for k in stale_keys:
+            self._entries.pop(k, None)
+
+    def check_unchanged(self, resolved_path: Path, display_path: str, args: dict) -> str | None:
+        """若同一檔案區段仍在上下文中且 mtime/size 未變，回傳一行佔位提示；否則回傳 None。"""
+        try:
+            st = resolved_path.stat()
+        except OSError:
+            self.invalidate_path(resolved_path)
+            return None
+
+        resolved_str = str(resolved_path.resolve(strict=False))
+        start, end, offset = self._parse_range_args(args)
+        key = (resolved_str, start, end, offset)
+        sig = (st.st_mtime_ns, st.st_size)
+
+        with self._lock:
+            cached = self._entries.get(key)
+            if cached is None:
+                return None
+            if cached != sig:
+                self._drop_path_locked(resolved_str)
+                return None
+
+        range_label = self._format_range_label(start, end, offset)
+        return (
+            f"[read_file: {display_path} ({range_label}) already in context, "
+            f"unchanged since last read ({st.st_size:,} bytes). "
+            "Edit the file or read a different line range if needed.]"
+        )
+
+    def record_read(self, resolved_path: Path, args: dict) -> None:
+        """記錄成功讀取的檔案區段及其當下 mtime/size 簽章。"""
+        try:
+            st = resolved_path.stat()
+        except OSError:
+            return
+        resolved_str = str(resolved_path.resolve(strict=False))
+        start, end, offset = self._parse_range_args(args)
+        key = (resolved_str, start, end, offset)
+        with self._lock:
+            self._entries[key] = (st.st_mtime_ns, st.st_size)
+
+    def invalidate_path(self, path_or_str: Path | str) -> None:
+        """清除指定檔案路徑的已讀快取（於檔案寫入或修改後呼叫）。"""
+        raw = str(path_or_str or "").strip()
+        if not raw:
+            return
+        try:
+            resolved_str = str(Path(raw).expanduser().resolve(strict=False))
+        except Exception:
+            resolved_str = raw
+        with self._lock:
+            self._drop_path_locked(resolved_str)
+
+    def invalidate_all(self) -> None:
+        """清空全部已讀快取（於歷史壓縮、清除或執行 Shell 指令後呼叫）。"""
+        with self._lock:
+            self._entries.clear()

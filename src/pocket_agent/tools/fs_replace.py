@@ -8,6 +8,7 @@ from pocket_agent.system.constants import (
     TOOL_TARGET_NOT_FOUND_PREFIX,
 )
 from pocket_agent.system.i18n import t
+from pocket_agent.tools.edit_recovery import format_edit_recovery_block
 
 
 @dataclass(frozen=True)
@@ -202,6 +203,7 @@ def resolve_replace_content(
                 total_lines=total_lines,
                 locations=_format_match_locations(locations),
             )
+            recovery = ""
         else:
             msg = t(
                 "fs_tool.replace_target_not_found_in_range",
@@ -209,7 +211,8 @@ def resolve_replace_content(
                 end=end_idx,
                 total_lines=total_lines,
             )
-        return ReplacePlan(matched=False, diagnostic=f"{TOOL_TARGET_NOT_FOUND_PREFIX} {msg}")
+            recovery = format_edit_recovery_block(content, target_str)
+        return ReplacePlan(matched=False, diagnostic=f"{TOOL_TARGET_NOT_FOUND_PREFIX} {msg}{recovery}")
 
     new_content, err = _apply_replace_in_slice(
         lines,
@@ -226,4 +229,5 @@ def resolve_replace_content(
         return ReplacePlan(matched=True, new_content=new_content)
 
     msg = t("fs_tool.replace_target_not_found", total_lines=total_lines)
-    return ReplacePlan(matched=False, diagnostic=f"{TOOL_TARGET_NOT_FOUND_PREFIX} {msg}")
+    recovery = format_edit_recovery_block(content, target_str)
+    return ReplacePlan(matched=False, diagnostic=f"{TOOL_TARGET_NOT_FOUND_PREFIX} {msg}{recovery}")
