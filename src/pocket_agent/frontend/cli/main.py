@@ -452,6 +452,8 @@ async def send_turn(
 
         _sync_bg_state(agent, state)
         state.last_turn_route_summary = getattr(agent, "last_turn_route_summary", "")
+        if hasattr(state, "record_turn_role_usage"):
+            state.record_turn_role_usage(getattr(agent, "last_turn_role_usage", None))
         renderer.reply(reply, monotonic() - started, turn_tokens, streamed=True)
 
         # 背景非同步更新額度資訊，避免網路請求阻塞本輪結算與耗時計算

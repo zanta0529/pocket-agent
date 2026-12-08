@@ -44,6 +44,44 @@ class CliState:
     executor_effort: str = "auto"
     active_phase: str | None = None
     last_turn_route_summary: str = ""
+    session_planner_tokens: int = 0
+    session_executor_tokens: int = 0
+    session_planner_calls: int = 0
+    session_executor_calls: int = 0
+    last_turn_planner_tokens: int = 0
+    last_turn_executor_tokens: int = 0
+
+    def reset_role_usage(self) -> None:
+        """清空本會話與上一輪的分角色 Token 與呼叫次數統計。"""
+        self.session_planner_tokens = 0
+        self.session_executor_tokens = 0
+        self.session_planner_calls = 0
+        self.session_executor_calls = 0
+        self.last_turn_planner_tokens = 0
+        self.last_turn_executor_tokens = 0
+
+    def record_turn_role_usage(self, role_usage: object) -> None:
+        """從 Agent.last_turn_role_usage 安全同步單輪與會話累計分角色統計。"""
+        if role_usage is None:
+            self.last_turn_planner_tokens = 0
+            self.last_turn_executor_tokens = 0
+            return
+        planner = getattr(role_usage, "planner", None)
+        executor = getattr(role_usage, "executor", None)
+        p_tok = getattr(planner, "total_tokens", 0)
+        e_tok = getattr(executor, "total_tokens", 0)
+        p_calls = getattr(planner, "calls", 0)
+        e_calls = getattr(executor, "calls", 0)
+        p_tok_ok = p_tok if isinstance(p_tok, int) and not isinstance(p_tok, bool) and p_tok > 0 else 0
+        e_tok_ok = e_tok if isinstance(e_tok, int) and not isinstance(e_tok, bool) and e_tok > 0 else 0
+        p_calls_ok = p_calls if isinstance(p_calls, int) and not isinstance(p_calls, bool) and p_calls > 0 else 0
+        e_calls_ok = e_calls if isinstance(e_calls, int) and not isinstance(e_calls, bool) and e_calls > 0 else 0
+        self.last_turn_planner_tokens = p_tok_ok
+        self.last_turn_executor_tokens = e_tok_ok
+        self.session_planner_tokens += p_tok_ok
+        self.session_executor_tokens += e_tok_ok
+        self.session_planner_calls += p_calls_ok
+        self.session_executor_calls += e_calls_ok
 
     def add_files(self, paths: list[str]) -> list[str]:
         # Validate the whole batch before committing, including readability.

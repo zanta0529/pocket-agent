@@ -9,8 +9,11 @@ from typing import Any, Dict, List, Optional
 from pocket_agent.system import paths
 from pocket_agent.system.constants import (
     DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
+    DEFAULT_AUTO_ROUTE_FINAL_REVIEW,
     DEFAULT_AUTO_ROUTE_MAX_REPLANS,
+    DEFAULT_AUTO_ROUTE_MAX_REVIEWS,
     DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
+    DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL,
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_GIT_SNAPSHOT_ENABLED,
@@ -83,6 +86,9 @@ DEFAULT_CONFIG = {
         "max_replans": DEFAULT_AUTO_ROUTE_MAX_REPLANS,
         "planner_max_rounds": DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
         "executor_max_rounds": DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
+        "max_reviews": DEFAULT_AUTO_ROUTE_MAX_REVIEWS,
+        "review_interval": DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL,
+        "final_review": DEFAULT_AUTO_ROUTE_FINAL_REVIEW,
         "profiles": {},
     },
     "system": {
@@ -197,6 +203,9 @@ class EnvConfigProvider(ConfigProvider):
         "auto_route.max_replans": "POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS",
         "auto_route.planner_max_rounds": "POCKET_AGENT_PLANNER_MAX_ROUNDS",
         "auto_route.executor_max_rounds": "POCKET_AGENT_EXECUTOR_MAX_ROUNDS",
+        "auto_route.max_reviews": "POCKET_AGENT_AUTO_ROUTE_MAX_REVIEWS",
+        "auto_route.review_interval": "POCKET_AGENT_AUTO_ROUTE_REVIEW_INTERVAL",
+        "auto_route.final_review": "POCKET_AGENT_AUTO_ROUTE_FINAL_REVIEW",
         "system.use_sandbox": "USE_SANDBOX",
         "system.sandbox_container": "SANDBOX_CONTAINER",
         "system.auto_learn": "POCKET_AGENT_AUTO_LEARN",

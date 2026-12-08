@@ -849,7 +849,22 @@ class CliRenderer:
         if self._state is not None and getattr(self._state, "auto_route_enabled", False):
             route_summary = getattr(self._state, "last_turn_route_summary", "")
             if route_summary:
-                footer += t("cli.reply_footer_route", summary=route_summary)
+                p_tok = getattr(self._state, "last_turn_planner_tokens", 0)
+                e_tok = getattr(self._state, "last_turn_executor_tokens", 0)
+                p_ok = p_tok if isinstance(p_tok, int) and not isinstance(p_tok, bool) and p_tok > 0 else 0
+                e_ok = e_tok if isinstance(e_tok, int) and not isinstance(e_tok, bool) and e_tok > 0 else 0
+                total_role = p_ok + e_ok
+                if total_role > 0:
+                    e_pct = int(round(e_ok * 100 / total_role))
+                    footer += t(
+                        "cli.reply_footer_route_usage",
+                        summary=route_summary,
+                        planner=_format_compact_tokens(p_ok),
+                        executor=_format_compact_tokens(e_ok),
+                        executor_pct=e_pct,
+                    )
+                else:
+                    footer += t("cli.reply_footer_route", summary=route_summary)
         bg_badge = _bg_status_badge(self._state)
         if bg_badge:
             footer += bg_badge
@@ -1263,6 +1278,8 @@ class CliRenderer:
             return t("cli.status_executing")
         if phase == "replan":
             return t("cli.status_replanning")
+        if phase == "review":
+            return t("cli.status_reviewing")
         return t("cli.status_thinking")
 
     def _on_phase_change(self, data: object) -> None:
@@ -1343,6 +1360,25 @@ class CliRenderer:
             if reason:
                 self.message(f"  └─ {middle_truncate(reason, max(40, term_w - 6))}", "dim")
             spinner_msg = t("cli.status_replanning")
+        elif phase == "review":
+            self._plan_steps = []
+            self._plan_steps_completed = 0
+            self._plan_steps_total = 0
+            self._suppress_next_planner_banner = False
+            self._active_phase_label = "Planner Review"
+            self._active_phase_model = model
+            trigger = str(info.get("trigger") or "final").strip().lower()
+            review_count = int(info.get("review_count") or 1)
+            max_reviews = int(info.get("max_reviews") or 2)
+            banner_key = (
+                "cli.phase_review_scheduled_banner" if trigger == "scheduled" else "cli.phase_review_final_banner"
+            )
+            self.console.print()
+            self.message(
+                t(banner_key, review_count=review_count, max_reviews=max_reviews, model=model),
+                "bold magenta",
+            )
+            spinner_msg = t("cli.status_reviewing")
         else:
             return
 

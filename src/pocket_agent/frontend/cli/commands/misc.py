@@ -61,6 +61,40 @@ class UsageCommand(CliCommand):
                 ),
                 "cyan",
             )
+            p_tok = getattr(ctx.state, "session_planner_tokens", 0)
+            e_tok = getattr(ctx.state, "session_executor_tokens", 0)
+            p_calls = getattr(ctx.state, "session_planner_calls", 0)
+            e_calls = getattr(ctx.state, "session_executor_calls", 0)
+            p_tok = p_tok if isinstance(p_tok, int) and not isinstance(p_tok, bool) and p_tok > 0 else 0
+            e_tok = e_tok if isinstance(e_tok, int) and not isinstance(e_tok, bool) and e_tok > 0 else 0
+            p_calls = p_calls if isinstance(p_calls, int) and not isinstance(p_calls, bool) and p_calls > 0 else 0
+            e_calls = e_calls if isinstance(e_calls, int) and not isinstance(e_calls, bool) and e_calls > 0 else 0
+            if (p_tok + e_tok) > 0 or (p_calls + e_calls) > 0:
+                total_role = p_tok + e_tok
+                e_pct = int(round(e_tok * 100 / total_role)) if total_role > 0 else 0
+                p_pct = (100 - e_pct) if total_role > 0 else 0
+                ctx.renderer.message(
+                    t(
+                        "misc_cmd.usage_role_breakdown_planner",
+                        model=ctx.state.planner_model,
+                        tokens=p_tok,
+                        pct=p_pct,
+                        calls=p_calls,
+                    ),
+                    "cyan",
+                )
+                ctx.renderer.message(
+                    t(
+                        "misc_cmd.usage_role_breakdown_executor",
+                        model=ctx.state.executor_model,
+                        tokens=e_tok,
+                        pct=e_pct,
+                        calls=e_calls,
+                    ),
+                    "cyan",
+                )
+                if total_role > 0:
+                    ctx.renderer.message(t("misc_cmd.usage_executor_offload", pct=e_pct), "green")
 
         usage = getattr(ctx.agent, "context_usage", None)
         if usage is None:

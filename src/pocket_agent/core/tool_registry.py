@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from pocket_agent.core.cancellation import run_sync
+from pocket_agent.core.routing import is_planner_readonly_phase
 from pocket_agent.core.scheduler import is_schedule_tool
 from pocket_agent.core.subagents import (
     build_subagent_labels,
@@ -232,7 +233,7 @@ class ActivateMcpServerHandler(ToolHandler):
         tool_names = [
             str(item.get("name") or "") for item in tool_entries if isinstance(item, dict) and item.get("name")
         ]
-        is_planner = getattr(agent, "_active_phase", None) == "planner"
+        is_planner = is_planner_readonly_phase(getattr(agent, "_active_phase", None))
         if is_planner:
             from pocket_agent.core.routing import build_planner_allowed_tools
 
@@ -380,7 +381,9 @@ class SubagentToolHandler(ToolHandler):
         sub_name = str(args.get("name") or "").strip()
         if not sub_name:
             return False
-        if getattr(agent, "_active_phase", None) == "planner" and hasattr(agent, "resolve_planner_subagent_tools"):
+        if is_planner_readonly_phase(getattr(agent, "_active_phase", None)) and hasattr(
+            agent, "resolve_planner_subagent_tools"
+        ):
             sa_def = get_subagent(sub_name)
             if not sa_def:
                 return False
