@@ -27,6 +27,11 @@ from pocket_agent.frontend.cli.commands.session import (
     RenameCommand,
     SessionCommand,
 )
+from pocket_agent.frontend.cli.commands.session_tools import (
+    ForkCommand,
+    RewindCommand,
+    ShareCommand,
+)
 from pocket_agent.frontend.cli.commands.subagents import (
     AgentsCommand,
     BgCommand,
@@ -41,6 +46,7 @@ from pocket_agent.frontend.cli.commands.system import (
     ModelCommand,
     ReasoningCommand,
     RmDirCommand,
+    TuneCommand,
     UndoCommand,
     WorkspaceCommand,
     switch_model,
@@ -78,6 +84,9 @@ def _build_registry() -> CliCommandRegistry:
     registry.register("new", NewCommand())
     registry.register("prune", PruneCommand())
     registry.register("rename", RenameCommand())
+    registry.register("rewind", RewindCommand())
+    registry.register("fork", ForkCommand())
+    registry.register("share", ShareCommand())
     registry.register("compact", CompactCommand())
     registry.register("agents", AgentsCommand())
     registry.register("bg", BgCommand())
@@ -103,6 +112,7 @@ def _build_registry() -> CliCommandRegistry:
     registry.register("model", ModelCommand())
     registry.register("learn", LearnCommand())
     registry.register("config", ConfigCommand())
+    registry.register("tune", TuneCommand())
     registry.register("undo", UndoCommand())
 
     registry.register("image", ImageCommand())

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from pocket_agent.core.failure_capsule import extract_failure_capsule
 from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
     DEFAULT_SPILLOVER_HEAD_CHARS,
@@ -129,12 +130,18 @@ class SpilloverManager:
         except ValueError:
             display_path = file_path
 
+        capsule = extract_failure_capsule(text)
+        capsule_section = ""
+        if capsule:
+            capsule_section = f"=== 關鍵失敗精煉摘要 (Failure Capsule) ===\n{capsule}\n\n"
+
         summary_msg = (
             f"[系統日誌虛擬化] 工具執行輸出過長（共 {total_len:,} 字元 / {total_lines:,} 行），"
             f"已自動安全落盤至本機暫存檔。\n"
             f"📁 完整日誌路徑：{display_path}\n\n"
             f"=== 頂部預覽 (前 {head_limit:,} 字元) ===\n"
             f"{head_part}\n\n"
+            f"{capsule_section}"
             f"... [中間省略 {omitted_chars:,} 字元，完整內容請參照上述檔案] ...\n\n"
             f"=== 尾部結論 (後 {tail_limit:,} 字元) ===\n"
             f"{tail_part}\n\n"

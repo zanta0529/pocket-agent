@@ -4,7 +4,7 @@ from typing import Any
 
 from mcp_servers._shared import AuditLogger, create_mcp_server, t, validate_positive_int
 from mcp_servers.memory import policy
-from mcp_servers.memory.store import JsonMemoryStore
+from mcp_servers.memory.store import JsonMemoryStore, MemoryEntry, check_entry_staleness
 
 AUDIT = AuditLogger("memory", redaction_policy=policy.MEMORY_REDACTION)
 STORE = JsonMemoryStore()
@@ -18,6 +18,26 @@ def _format_tool_error(tool_name: str, cmd_desc: str, exc: Exception) -> str:
     if isinstance(exc, PermissionError):
         return f"[ERROR] {safe_err}"
     return f"[ERROR] {t('memory_mcp.store_error', reason=safe_err)}"
+
+
+def _format_entries_with_staleness(entries: list[MemoryEntry]) -> tuple[list[str], int]:
+    """格式化記憶項目並檢查工作區引用檔案是否過期。"""
+    ws_dir = STORE.resolve_workspace_dir()
+    lines: list[str] = []
+    stale_count = 0
+    for entry in entries:
+        line = f"- [{entry.scope}] {entry.key}: {entry.value}"
+        changed, missing = check_entry_staleness(entry, ws_dir)
+        if changed or missing:
+            stale_count += 1
+            parts: list[str] = []
+            if changed:
+                parts.append(f"modified: {', '.join(changed)}")
+            if missing:
+                parts.append(f"missing: {', '.join(missing)}")
+            line += " " + t("memory_mcp.stale_tag", details="; ".join(parts))
+        lines.append(line)
+    return lines, stale_count
 
 
 def _audit_scope(scope: str) -> str:
@@ -91,7 +111,10 @@ def memory_search(
             return t("memory_mcp.not_found", scope=clean_scope)
 
         lines = [t("memory_mcp.found_header", scope=clean_scope, count=len(hits))]
-        lines.extend(f"- [{entry.scope}] {entry.key}: {entry.value}" for entry in hits)
+        item_lines, stale_count = _format_entries_with_staleness(hits)
+        if stale_count > 0:
+            lines.insert(0, t("memory_mcp.stale_warning", count=stale_count))
+        lines.extend(item_lines)
         output, was_truncated = policy.MEMORY_REDACTION.sanitize_output(
             "\n".join(lines),
             hint="請縮小 top_k 或使用更精準的關鍵字。",
@@ -129,7 +152,10 @@ def memory_retrieve_context(
 
         shown = entries[:clean_max]
         lines = [t("memory_mcp.retrieve_header", scope=clean_scope, shown=len(shown), total=len(entries))]
-        lines.extend(f"- [{entry.scope}] {entry.key}: {entry.value}" for entry in shown)
+        item_lines, stale_count = _format_entries_with_staleness(shown)
+        if stale_count > 0:
+            lines.insert(0, t("memory_mcp.stale_warning", count=stale_count))
+        lines.extend(item_lines)
         output, was_truncated = policy.MEMORY_REDACTION.sanitize_output(
             "\n".join(lines),
             hint="請改用 memory_search 並縮小範圍。",

@@ -2,6 +2,7 @@ from pocket_agent.engines.azure_engine import AzureEngine
 from pocket_agent.engines.base import (
     BaseEngine,
     EventImageGenerationDone,
+    EventIncomplete,
     EventText,
     EventThinking,
     EventToolCallDelta,
@@ -27,6 +28,7 @@ __all__ = [
     "EventToolCallDelta",
     "EventToolCallDone",
     "EventImageGenerationDone",
+    "EventIncomplete",
     "EventUsage",
     "GroqEngine",
     "MistralEngine",

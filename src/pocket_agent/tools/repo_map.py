@@ -7,6 +7,7 @@
 
 import ast
 import logging
+import re
 import sqlite3
 import threading
 import warnings
@@ -20,6 +21,9 @@ from pocket_agent.system.constants import (
     DEFAULT_REPO_MAP_BUDGET_TOKENS,
     MAX_FILE_SEARCH_SIZE_BYTES,
     REPO_MAP_MAX_SCAN_FILES,
+    REPO_MAP_PAGERANK_DAMPING,
+    REPO_MAP_PAGERANK_ITERATIONS,
+    REPO_MAP_PAGERANK_MAX_FILES,
 )
 from pocket_agent.system.paths import user_dir
 from pocket_agent.tools.fs import iter_workspace_files
@@ -30,6 +34,102 @@ log = logging.getLogger("pocket-agent")
 DEFAULT_REPO_MAP_BUDGET = DEFAULT_REPO_MAP_BUDGET_TOKENS
 
 _PY_EXTENSIONS = frozenset({".py"})
+_JS_TS_EXTENSIONS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_GO_EXTENSIONS = frozenset({".go"})
+_RUST_EXTENSIONS = frozenset({".rs"})
+_JVM_CS_EXTENSIONS = frozenset({".java", ".kt", ".cs"})
+_C_CPP_EXTENSIONS = frozenset({".c", ".h", ".cpp", ".cc", ".hpp"})
+_RUBY_EXTENSIONS = frozenset({".rb"})
+_PHP_EXTENSIONS = frozenset({".php"})
+
+_REPO_MAP_EXTENSIONS = (
+    _PY_EXTENSIONS
+    | _JS_TS_EXTENSIONS
+    | _GO_EXTENSIONS
+    | _RUST_EXTENSIONS
+    | _JVM_CS_EXTENSIONS
+    | _C_CPP_EXTENSIONS
+    | _RUBY_EXTENSIONS
+    | _PHP_EXTENSIONS
+)
+_MAX_SKELETON_LINES_PER_FILE = 80
+
+_LANG_SKELETON_PATTERNS: tuple[tuple[frozenset[str], tuple[re.Pattern[str], ...]], ...] = (
+    (
+        _JS_TS_EXTENSIONS,
+        (
+            re.compile(
+                r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?"
+                r"(?:abstract\s+)?(?:class|interface|type|enum)\s+[A-Za-z_$][\w$]*(?:<[^>{}]+>)?(?:\s+extends\s+[\w$.<>]+)?"
+            ),
+            re.compile(
+                r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*[A-Za-z_$][\w$]*\s*"
+                r"(?:<[^>{}]+>)?\([^)]*\)(?:\s*:\s*[^={;\n]+)?"
+            ),
+            re.compile(
+                r"^\s*(?:export\s+(?:const|let)\s+)[A-Za-z_$][\w$]*\s*=\s*(?:async\s+)?\([^)]*\)\s*(?::\s*[^=;\n]+)?=>"
+            ),
+        ),
+    ),
+    (
+        _GO_EXTENSIONS,
+        (
+            re.compile(r"^\s*type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b"),
+            re.compile(r"^\s*func\s+(?:\([^)]+\)\s*)?[A-Za-z_]\w*\s*(?:\[[^\]]+\])?\([^)]*\)(?:\s*[^{\n]+)?"),
+        ),
+    ),
+    (
+        _RUST_EXTENSIONS,
+        (
+            re.compile(r"^\s*(?:pub(?:\([^)]+\))?\s+)?(?:struct|enum|trait|type)\s+[A-Za-z_]\w*(?:<[^>{}]+>)?"),
+            re.compile(r"^\s*impl(?:<[^>{}]+>)?\s+[A-Za-z_][\w:<>]*(?:\s+for\s+[A-Za-z_][\w:<>]*)?"),
+            re.compile(
+                r"^\s*(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?fn\s+[A-Za-z_]\w*(?:<[^>{}]+>)?\([^)]*\)(?:\s*->\s*[^{\n]+)?"
+            ),
+        ),
+    ),
+    (
+        _JVM_CS_EXTENSIONS,
+        (
+            re.compile(
+                r"^\s*(?:public|private|protected|internal|abstract|final|sealed|static|data|open|\s)*"
+                r"(?:class|interface|enum|record|struct)\s+[A-Za-z_]\w*(?:<[^>{}]+>)?"
+            ),
+            re.compile(
+                r"^\s*(?:public|protected|internal|private|static|async|override|virtual|suspend|fun|\s)+"
+                r"(?:[\w.<>\[\]?,\s]+\s+)?[A-Za-z_]\w*\s*\([^;{}]*\)"
+            ),
+        ),
+    ),
+    (
+        _C_CPP_EXTENSIONS,
+        (
+            re.compile(r"^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum|namespace)\s+[A-Za-z_]\w*"),
+            re.compile(r"^\s*(?:static\s+|inline\s+|virtual\s+|extern\s+)*[\w:*&<>]+\s+[A-Za-z_]\w*\s*\([^;{}]*\)"),
+        ),
+    ),
+    (
+        _RUBY_EXTENSIONS,
+        (
+            re.compile(r"^\s*(?:class|module)\s+[A-Z][\w:]*"),
+            re.compile(r"^\s*def\s+(?:self\.)?[A-Za-z_]\w*[!?=]?(?:\([^)]*\))?"),
+        ),
+    ),
+    (
+        _PHP_EXTENSIONS,
+        (
+            re.compile(r"^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+[A-Za-z_]\w*"),
+            re.compile(r"^\s*(?:public|protected|private|static|\s)*function\s+[A-Za-z_]\w*\s*\([^)]*\)"),
+        ),
+    ),
+)
+
+_PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.,\s]+))", re.MULTILINE)
+_JS_IMPORT_RE = re.compile(r"""(?:from|require\s*\(|import\s*\()\s*['"]([^'"]+)['"]""")
+_GENERIC_INCLUDE_RE = re.compile(
+    r"""^\s*(?:use\s+([\w:]+)|#include\s+["<]([^">]+)[">]|import\s+["']([^"']+)["'])""",
+    re.MULTILINE,
+)
 
 
 class _AstSignatureExtractor(ast.NodeVisitor):
@@ -66,23 +166,136 @@ class _AstSignatureExtractor(ast.NodeVisitor):
         self.lines.append(f"{self._pad()}{prefix}{node.name}({args_str}){returns_str}: ...")
 
 
-def extract_file_skeleton(py_path: Path) -> str:
-    """提取單一 Python 檔案的類別與函式結構簽名；解析失敗或檔案過大回傳空字串。"""
+def _extract_regex_skeleton(source: str, suffix: str) -> str:
+    """使用表驅動正規表示式萃取非 Python 語言之結構簽名（不含函式主體）。"""
+    patterns: tuple[re.Pattern[str], ...] = ()
+    for exts, compiled in _LANG_SKELETON_PATTERNS:
+        if suffix in exts:
+            patterns = compiled
+            break
+    if not patterns:
+        return ""
+
+    lines: list[str] = []
+    seen: set[str] = set()
+    for raw_line in source.splitlines():
+        if not raw_line.strip():
+            continue
+        for pat in patterns:
+            match = pat.match(raw_line)
+            if match:
+                sig = match.group(0).strip().rstrip("{").strip()
+                if sig and sig not in seen and len(sig) <= 160:
+                    seen.add(sig)
+                    lines.append(sig)
+                break
+        if len(lines) >= _MAX_SKELETON_LINES_PER_FILE:
+            break
+    return "\n".join(lines)
+
+
+def extract_file_skeleton(file_path: Path) -> str:
+    """提取單一程式碼檔案的類別／型別與函式結構簽名；解析失敗或檔案過大回傳空字串。"""
     try:
-        if py_path.stat().st_size > MAX_FILE_SEARCH_SIZE_BYTES:
+        if file_path.stat().st_size > MAX_FILE_SEARCH_SIZE_BYTES:
             return ""
-        source = py_path.read_text(encoding="utf-8", errors="replace")
+        source = file_path.read_text(encoding="utf-8", errors="replace")
+        suffix = file_path.suffix.lower()
+        if suffix not in _PY_EXTENSIONS:
+            return _extract_regex_skeleton(source, suffix)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
-            tree = ast.parse(source, filename=str(py_path))
+            tree = ast.parse(source, filename=str(file_path))
         extractor = _AstSignatureExtractor()
         for stmt in tree.body:
             if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                 extractor.visit(stmt)
         return "\n".join(extractor.lines)
     except Exception as e:
-        log.debug("無法解析 AST: %s: %s", py_path, e)
+        log.debug("無法解析結構骨架: %s: %s", file_path, e)
         return ""
+
+
+def _extract_import_refs(source: str, suffix: str) -> set[str]:
+    """從原始碼輕量萃取被引用模組名稱或路徑片段（供 PageRank 建立邊使用）。"""
+    refs: set[str] = set()
+    if suffix in _PY_EXTENSIONS:
+        for mod_from, mod_imp in _PY_IMPORT_RE.findall(source):
+            if mod_from:
+                for part in mod_from.split("."):
+                    if part:
+                        refs.add(part.lower())
+            if mod_imp:
+                for chunk in mod_imp.split(","):
+                    for part in chunk.strip().split("."):
+                        if part:
+                            refs.add(part.lower())
+    elif suffix in _JS_TS_EXTENSIONS:
+        for raw_ref in _JS_IMPORT_RE.findall(source):
+            stem = Path(raw_ref).stem.lower()
+            if stem and stem != "index":
+                refs.add(stem)
+    else:
+        for use_mod, inc_path, imp_path in _GENERIC_INCLUDE_RE.findall(source):
+            for candidate in (use_mod, inc_path, imp_path):
+                if not candidate:
+                    continue
+                tail = candidate.replace("::", "/").replace(".", "/").rstrip("/")
+                stem = Path(tail).stem.lower()
+                if stem:
+                    refs.add(stem)
+    return refs
+
+
+def _rank_files_with_pagerank(scanned_files: list[Any]) -> dict[Path, float]:
+    """依跨檔 import/include 引用圖執行輕量 PageRank，找出核心被引用檔案。"""
+    sample = scanned_files[:REPO_MAP_PAGERANK_MAX_FILES]
+    n = len(sample)
+    if n < 2:
+        return {}
+
+    stem_to_indices: dict[str, list[int]] = {}
+    for idx, sf in enumerate(sample):
+        stem = sf.path.stem.lower()
+        if stem and stem not in ("__init__", "index", "mod"):
+            stem_to_indices.setdefault(stem, []).append(idx)
+
+    edges: list[set[int]] = [set() for _ in range(n)]
+    has_edge = False
+    for idx, sf in enumerate(sample):
+        try:
+            if sf.size > MAX_FILE_SEARCH_SIZE_BYTES:
+                continue
+            head_text = sf.path.read_text(encoding="utf-8", errors="replace")[:16_384]
+        except OSError:
+            continue
+        refs = _extract_import_refs(head_text, sf.path.suffix.lower())
+        for ref in refs:
+            for target_idx in stem_to_indices.get(ref, ()):
+                if target_idx != idx:
+                    edges[idx].add(target_idx)
+                    has_edge = True
+
+    if not has_edge:
+        return {}
+
+    d = REPO_MAP_PAGERANK_DAMPING
+    scores = [1.0 / n] * n
+    base = (1.0 - d) / n
+    for _ in range(REPO_MAP_PAGERANK_ITERATIONS):
+        next_scores = [base] * n
+        dangling_sum = sum(scores[i] for i in range(n) if not edges[i])
+        dangling_share = d * dangling_sum / n
+        for i in range(n):
+            next_scores[i] += dangling_share
+        for src_idx, targets in enumerate(edges):
+            if targets:
+                share = d * scores[src_idx] / len(targets)
+                for tgt_idx in targets:
+                    next_scores[tgt_idx] += share
+        scores = next_scores
+
+    return {sample[idx].path: scores[idx] for idx in range(n)}
 
 
 def _is_broad_non_project_root(root: Path, home_dir: Path | None) -> bool:
@@ -297,23 +510,30 @@ class RepoMapGenerator:
             root_paths,
             [str(rp) for rp in root_paths],
             max_files=REPO_MAP_MAX_SCAN_FILES,
-            extensions=_PY_EXTENSIONS,
+            extensions=_REPO_MAP_EXTENSIONS,
         )
         filtered_files = [sf for sf in scanned_files if sf.size <= MAX_FILE_SEARCH_SIZE_BYTES]
         if not filtered_files:
             return ""
 
-        # 排序：__init__ 與核心目錄模組排在前面
-        def file_rank(sf) -> tuple[int, str]:
+        state_fingerprint = hash(tuple(sorted((str(sf.path), sf.mtime) for sf in filtered_files)))
+        cache_key = (state_fingerprint, budget_tokens)
+        with self._lock:
+            if cache_key in self._map_cache:
+                return self._map_cache[cache_key]
+
+        pr_scores = _rank_files_with_pagerank(filtered_files)
+
+        # 排序：跨檔 PageRank 核心檔案優先，同分時維持 __init__ 與核心目錄模組優先
+        def file_rank(sf) -> tuple[float, int, str]:
             stem = sf.path.stem.lower()
-            name_weight = 0 if stem in ("__init__", "base", "main", "core") else 1
-            return (name_weight, str(sf.path))
+            name_weight = 0 if stem in ("__init__", "base", "main", "core", "index") else 1
+            score = round(pr_scores.get(sf.path, 0.0), 6)
+            return (-score, name_weight, str(sf.path))
 
         filtered_files.sort(key=file_rank)
         file_mtimes: list[tuple[Path, float]] = [(sf.path, sf.mtime) for sf in filtered_files]
 
-        state_fingerprint = hash(tuple((str(f), mt) for f, mt in file_mtimes))
-        cache_key = (state_fingerprint, budget_tokens)
         with self._lock:
             if cache_key in self._map_cache:
                 return self._map_cache[cache_key]

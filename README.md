@@ -183,7 +183,11 @@ Type any of the following `/` commands at the prompt:
 
 - `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (or `/effort`): Adjust and persist LLM reasoning effort on the fly (defaults to `auto`; in Auto-Route mode, adjusts `planner` or `executor` independently; opens an interactive menu when called without arguments).
+- `/tune [auto|full|minimal|nano]`: Switch and persist the tool surface and context profile for small-window or local models (`auto` selects `nano` for `<= 16K`, `minimal` for `<= 32K`, and `full` otherwise).
 - `/session`: Open a paginated interactive session manager to browse, load (replaying conversation history), or delete saved conversations.
+- `/rewind`: Rewind workspace files and/or conversation history back to before a chosen turn.
+- `/fork [title]`: Duplicate the current conversation into a new independent session branch while preserving the original session.
+- `/share [path] [--json] [--no-redact]`: Export the current session as a zero-JS static HTML page (strict CSP) or deterministic JSON (secrets redacted by default).
 - `/prune [<days> | --keep <count>]` (or `/session prune`): Clean up expired or excess session history (defaults to older than 30 days or keeping latest 20; protects active session and requires confirmation).
 - `/new`: Start a clean new conversation (auto-saves the previous session and resets context, attachments, and counters).
 - `/rename <new_title>`: Rename the current session title for easier identification in `/session`.
@@ -227,6 +231,18 @@ Type any of the following `/` commands at the prompt:
 - `/logout`: Clear locally stored OAuth credentials.
 
 > 💡 For path resolution rules, image-generation details, and system boundaries, see: [CLI Usage & Limitations](docs/guides/cli-usage-limitations.md).
+
+#### 🖥️ Non-Interactive Headless Mode (`pocket run`)
+
+Run single-turn tasks in CI/CD pipelines or shell scripts without interactive prompts:
+
+```bash
+pocket run "Summarize recent changes" --json
+git diff | pocket run "Review this diff" --json-schema schema.json
+```
+
+- Supports positional prompt and/or piped `stdin` (bounded at `100,000` chars with truncation notice), `--json` structured report, `--json-schema` (zero-dependency schema validation with automatic retry), `--accept-edits`, `--profile`, and `--model`.
+- Explicit exit codes: `0` success, `1` execution/validation error, `2` interactive approval required by confirmation gate.
 
 ---
 
@@ -373,12 +389,12 @@ flowchart TB
 [![MCP Support](https://img.shields.io/badge/MCP-supported-blue)](docs/architecture/mcp-architecture.md)
 
 - **Subagents & Background Multitasking**: Define specialized personas (e.g., researcher, architect, auditor) and run them across **four execution modes** — foreground single (`/<name>`, `run_subagent`), foreground parallel (`/parallel`, `run_subagents_parallel`), LLM-controlled background (`start_background_subagent` / `check_background_subagent`), and CLI-controlled background (`/bg` / `/jobs`). Background jobs run with strict read-only isolation without blocking foreground chat and feature a **preview-before-inject** workflow (`/jobs show` lets you read reports with zero ongoing main-context token overhead, while `/jobs collect` injects them into conversation history when you want the main agent to take over), surfaced via a live two-line status bar, non-intrusive completion notices, and a reply footer badge; see [Routing, Layered Config & Subagents](docs/architecture/routing-and-subagents.md) for the full mode comparison.
-- **Hooks**: Attach local Python scripts to `before_send`, `after_response`, `before_tool`, and `after_tool` lifecycle events.
+- **Hooks**: Attach local commands to `before_send`, `after_response`, `before_tool`, and `after_tool` lifecycle events with `match_tools`/`match_paths` filtering, `blocking` veto, `inject_output` context feedback, OS-safe env truncation, and process-tree timeout cleanup.
 - **MCP (Model Context Protocol)**: Full support for Stdio, SSE, and Streamable HTTP. You can flexibly toggle which servers load at startup via `enabled: true/false` in `mcp_config.yaml` (defaults to `true` when omitted) without commenting out configurations. Bundled MCP servers include:
   - `browser_mcp.py`: Pure-Python browser automation driving system Edge/Chrome with CDP and session reuse.
   - `github_mcp.py`: GitHub Issue / PR / Diff / Review / CI inspection, template-aware PR creation, and commenting.
   - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py`: Read-only schema inspection and querying for local and remote databases.
-  - `memory_mcp.py`: Local JSON-based cross-session long-term memory search.
+  - `memory_mcp.py`: Local JSON-based cross-session long-term memory search with workspace file-hash & Git `HEAD` staleness warnings on recall.
   - `rhel_mcp.py`: Structured read-only SSH diagnostics and log inspection for remote RHEL hosts.
   - `win_rdp_mcp.py`: Remote Windows RDP (Port 3389) visual control and read-only inspection.
   - `netdiag_mcp.py`: Opt-in, confirmation-gated staged website and network escalation diagnostics (`DNS -> TCP -> TLS -> HTTP` and multi-resolver DNS comparison).
@@ -393,7 +409,8 @@ flowchart TB
 - **MCP Default-Deny Policy**: External MCP tools require explicit user confirmation unless listed in `safe_read_tools`.
 - **Secret Injection & Interactive Prompting**: Passwords and API keys can be entered securely at runtime (in-memory only, never logged or sent to LLM context) or masked from LLM schemas via `inject`.
 - **Shell Sandbox**: Optional Docker isolation via `USE_SANDBOX=docker`.
-- **Context Budget Pipeline**: Dynamically manages context window usage with tool-output spillover to disk, history compaction (`HistoryCompactor`), and old tool-output pruning.
+- **Safe `.env` & Untrusted Content Guard**: Blocks dangerous `.env` overrides (`PATH`, `PYTHONPATH`, `LD_PRELOAD`, proxies, etc.), and escalates file/document confirmation gates automatically whenever untrusted web or external MCP content enters the session (even with `Accept-edits` enabled).
+- **Context Budget & Recovery Pipeline**: Dynamically manages context window usage with tool-output spillover to disk (plus `Failure Capsule` error summaries), history compaction (`HistoryCompactor`), truncated-turn auto-continuation, `read_file` repeat-read deduplication, structured `[EDIT_RECOVERY]` mismatch hints, and a multi-language PageRank Repo Map.
 - **Zero Project Pollution**: All runtime spillover files, screenshots, and notes are isolated under `~/.pocket-agent/scratch/<session_id>/` (with logs centralized in `~/.pocket-agent/logs/`), keeping your repository's `git status` clean.
 
 ### 5. Deep Dive Documentation

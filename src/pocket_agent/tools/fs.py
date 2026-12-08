@@ -35,6 +35,9 @@ from pocket_agent.tools.fs_backup import (
 from pocket_agent.tools.fs_backup import (
     is_current_workspace_scratch_target as _is_current_workspace_scratch_target,
 )
+from pocket_agent.tools.fs_backup import (
+    record_active_turn_file as _record_active_turn_file,
+)
 from pocket_agent.tools.fs_replace import resolve_replace_content as _resolve_replace_content
 from pocket_agent.tools.search_index import ScannedFile, SearchCandidateIndex, default_search_index
 
@@ -1353,7 +1356,13 @@ def _tool_write_to_file(ctx: _FsToolContext) -> str:
             return refusal
 
     check_cancelled()
-    _backup_file(ctx.target)
+    bpath = _backup_file(ctx.target)
+    if not in_workspace_scratch:
+        _record_active_turn_file(
+            ctx.target,
+            existed_before=existed,
+            backup_path=bpath if isinstance(bpath, Path) else None,
+        )
     ctx.target.parent.mkdir(parents=True, exist_ok=True)
     ctx.target.write_text(content, encoding="utf-8")
     if existed:
@@ -1368,13 +1377,20 @@ def _tool_append_to_file(ctx: _FsToolContext) -> str:
     if not ctx.target.exists():
         return "[ERROR] 檔案不存在，無法附加。請使用 write_to_file 建立新檔。"
 
-    if not _should_skip_fs_confirm(ctx.target, ctx.auto_allow_scratch):
+    in_scratch = _should_skip_fs_confirm(ctx.target, ctx.auto_allow_scratch)
+    if not in_scratch:
         refusal = _evaluate_fs_confirmation(ctx.on_confirm, f"附加內容至檔案：{ctx.target.name}", "寫入")
         if refusal is not None:
             return refusal
 
     check_cancelled()
-    _backup_file(ctx.target)
+    bpath = _backup_file(ctx.target)
+    if not in_scratch:
+        _record_active_turn_file(
+            ctx.target,
+            existed_before=True,
+            backup_path=bpath if isinstance(bpath, Path) else None,
+        )
     with ctx.target.open("a", encoding="utf-8") as f:
         f.write(content)
     return f"[SUCCESS] 成功附加內容至檔案 {ctx.target}"
@@ -1410,13 +1426,20 @@ def _tool_replace_file_content(ctx: _FsToolContext) -> str:
     if not plan.matched:
         return plan.diagnostic
 
-    if not _should_skip_fs_confirm(ctx.target, ctx.auto_allow_scratch):
+    in_scratch = _should_skip_fs_confirm(ctx.target, ctx.auto_allow_scratch)
+    if not in_scratch:
         refusal = _evaluate_fs_confirmation(ctx.on_confirm, f"局部修改檔案：{ctx.target.name}", "替換")
         if refusal is not None:
             return refusal
 
     check_cancelled()
-    _backup_file(ctx.target)
+    bpath = _backup_file(ctx.target)
+    if not in_scratch:
+        _record_active_turn_file(
+            ctx.target,
+            existed_before=True,
+            backup_path=bpath if isinstance(bpath, Path) else None,
+        )
     ctx.target.write_text(plan.new_content, encoding="utf-8")
     return f"[SUCCESS] 成功替換檔案 {ctx.target} 的局部內容"
 

@@ -17,6 +17,10 @@ def test_default_config_maps_to_constants():
     assert sys_cfg["spillover_tail_chars"] == constants.DEFAULT_SPILLOVER_TAIL_CHARS
     assert sys_cfg["repo_map_budget"] == constants.DEFAULT_REPO_MAP_BUDGET_TOKENS
     assert sys_cfg["max_tool_rounds"] == constants.DEFAULT_MAX_TOOL_ROUNDS
+    assert sys_cfg["tool_profile"] == constants.DEFAULT_TOOL_PROFILE
+    assert sys_cfg["untrusted_content_escalate"] == constants.DEFAULT_UNTRUSTED_CONTENT_ESCALATE
+    assert sys_cfg["max_truncated_turns"] == constants.DEFAULT_MAX_TRUNCATED_TURNS
+    assert sys_cfg["git_snapshot_enabled"] == constants.DEFAULT_GIT_SNAPSHOT_ENABLED
     assert config.DEFAULT_CONFIG["auto_route"]["max_replans"] == constants.DEFAULT_AUTO_ROUTE_MAX_REPLANS
     assert config.DEFAULT_CONFIG["auto_route"]["planner_max_rounds"] == constants.DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS
     assert (
@@ -98,3 +102,5 @@ def test_mcp_servers_output_chars_aligned():
     assert CONSTANTS.db_fragmentation_warn_ratio == constants.DB_FRAGMENTATION_WARN_RATIO
     assert CONSTANTS.db_fragmentation_min_free_bytes == constants.DB_FRAGMENTATION_MIN_FREE_BYTES
     assert CONSTANTS.db_autoinc_warn_ratio == constants.DB_AUTOINC_WARN_RATIO
+    assert CONSTANTS.memory_max_tracked_files == constants.MEMORY_MAX_TRACKED_FILES
+    assert CONSTANTS.memory_tracked_file_max_bytes == constants.MEMORY_TRACKED_FILE_MAX_BYTES

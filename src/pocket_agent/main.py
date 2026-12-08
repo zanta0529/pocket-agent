@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 
 import click
-from dotenv import load_dotenv
 
 from pocket_agent.system.compat import setup_asyncio_policy
+from pocket_agent.system.env_guard import load_safe_dotenv
 from pocket_agent.system.paths import env_path
 
 if __name__ == "__main__":
@@ -25,7 +25,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
 setup_asyncio_policy()
-load_dotenv(env_path())
+load_safe_dotenv(env_path())
 
 
 # ── Entry point ───────────────────────────────────
@@ -51,6 +51,48 @@ def main(ctx, cli, system, resume, session_id):
 
         strategy = CliFrontend()
         strategy.run(system, resume=resume, session_id=session_id)
+
+
+@main.command("run")
+@click.argument("prompt", required=False, default="")
+@click.option("--system", default="You are a helpful assistant.", help="System prompt")
+@click.option("--json", "json_output", is_flag=True, help="輸出結構化 JSON 執行報告至 stdout")
+@click.option(
+    "--json-schema", "json_schema_raw", default=None, help="強制回覆符合指定 JSON Schema（檔案路徑或 JSON 字串）"
+)
+@click.option("--accept-edits", is_flag=True, help="非互動模式自動核准工作區內檔案寫入")
+@click.option("--profile", "tool_profile", default=None, help="覆寫工具配置檔 (auto / full / minimal / nano)")
+@click.option("--model", default=None, help="暫時覆寫本次執行使用的模型名稱")
+def run_headless(prompt, system, json_output, json_schema_raw, accept_edits, tool_profile, model):
+    """非互動單次執行模式（支援 stdin 管線與 JSON Schema 驗證）。"""
+    from pocket_agent.frontend.headless import HeadlessFrontend, HeadlessOptions, load_json_schema_arg
+    from pocket_agent.system.constants import HEADLESS_EXIT_ERROR
+
+    stdin_text = sys.stdin.read() if not sys.stdin.isatty() else None
+    if not (prompt or "").strip() and not (stdin_text or "").strip():
+        click.echo("[ERROR] Must provide a prompt argument or pipe input via stdin.", err=True)
+        raise SystemExit(HEADLESS_EXIT_ERROR)
+
+    parsed_schema = None
+    if json_schema_raw:
+        try:
+            parsed_schema = load_json_schema_arg(json_schema_raw)
+        except Exception as exc:
+            click.echo(f"[ERROR] Invalid --json-schema: {exc}", err=True)
+            raise SystemExit(HEADLESS_EXIT_ERROR) from exc
+
+    options = HeadlessOptions(
+        prompt=prompt or "",
+        stdin_text=stdin_text,
+        system_prompt=system,
+        json_output=json_output,
+        json_schema=parsed_schema,
+        accept_edits=accept_edits,
+        tool_profile=tool_profile,
+        model=model,
+    )
+    exit_code = HeadlessFrontend().run_once(options)
+    raise SystemExit(exit_code)
 
 
 @main.command()

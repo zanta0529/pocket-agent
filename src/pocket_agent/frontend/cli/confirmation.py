@@ -298,6 +298,23 @@ _MCP_CONFIRM_SPECS: dict[str, _McpConfirmSpec] = {
 }
 
 
+def _is_agent_untrusted_escalated(agent: Any) -> bool:
+    if agent is None:
+        return False
+    fn = getattr(agent, "should_escalate_confirmation", None)
+    return bool(callable(fn) and fn() is True)
+
+
+def _get_agent_untrusted_sources(agent: Any) -> str:
+    if agent is not None:
+        fn = getattr(agent, "untrusted_source_summary", None)
+        if callable(fn):
+            res = fn()
+            if isinstance(res, str) and res.strip():
+                return res.strip()
+    return "external_content"
+
+
 class ConfirmationBridge:
     def __init__(self, agent: Any, state: Any, renderer: Any) -> None:
         self.agent = agent
@@ -368,6 +385,8 @@ class ConfirmationBridge:
         return ConfirmationRequest(display_text=fallback_text, policy=_DEFAULT_POLICY)
 
     def _is_auto_allowed(self, request: ConfirmationRequest) -> bool:
+        if _is_agent_untrusted_escalated(getattr(self, "agent", None)):
+            return False
         policy = request.policy
         if not policy.allow_auto_approve:
             return False
@@ -404,6 +423,11 @@ class ConfirmationBridge:
             planned = t("confirmation.planned_command", command=command)
             border_style = "bold red"
             body_style = "yellow"
+        agent = getattr(self, "agent", None)
+        if _is_agent_untrusted_escalated(agent):
+            notice = t("confirmation.untrusted_escalation_notice", sources=_get_agent_untrusted_sources(agent))
+            planned = f"{notice}\n\n{planned}"
+            border_style = "bold red"
         self.renderer.console.print(
             Panel(
                 Text(planned, style=body_style),

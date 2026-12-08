@@ -13,19 +13,19 @@
 
 ## 2. 目錄與責任邊界
 
-| 路徑                           | 用途與修改原則                                                                                                                                                                          |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/pocket_agent/main.py`     | 啟動入口、`--internal-mcp-server` 轉發與 Click 命令；保留 Windows asyncio 相容處理。                                                                                                    |
-| `src/pocket_agent/core/`       | 核心業務邏輯：Agent 主迴圈、Auto-Route 雙模型路由（`routing`）、會話內背景排程（`scheduler`）、工具派發（`tool_registry`）、上下文／壓縮／落盤、會話、取消橋接與子代理（`subagents`）。 |
-| `src/pocket_agent/engines/`    | LLM 引擎轉接器與 `EngineFactory`；協定差異保留於對應子類別。                                                                                                                            |
-| `src/pocket_agent/frontend/`   | CLI 介面策略（`cli/` 渲染、輸入、確認、狀態與斜線指令）；僅負責互動與渲染，不放置業務規則。                                                                                             |
-| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、`housekeeping`、更新與系統指令。                                       |
-| `src/pocket_agent/extensions/` | 擴充功能：MCP 生命週期、Lazy 熱掛載與憑證安全落盤（`mcp`／`mcp_secrets`）、漸進式技能（`skills`）、鉤子（`hooks`）與外掛（`plugins`）。                                                 |
-| `src/pocket_agent/tools/`      | 內建工具：`shell`、`fs`、統一工作區 FTS5 索引引擎（`search_index`，供 `fs` 與 `rag` 共用）、`web`、`image`、`doc`、`document`、`rag`、`repo_map`。                                      |
-| `mcp_servers/`                 | 本地 Stdio MCP 薄入口（`<name>_mcp.py`）、領域子套件與共用基礎設施（`_shared/`）；獨立啟動時須確保 `_shared` 在 `sys.path`。                                                            |
-| `subagents/`                   | 隨附唯讀／專職子代理定義檔（`.md`，詳見 [routing-and-subagents.md](architecture/routing-and-subagents.md)）。                                                                           |
+| 路徑                           | 用途與修改原則                                                                                                                                                                              |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/pocket_agent/main.py`     | 啟動入口、`--internal-mcp-server` 轉發與 Click 命令；保留 Windows asyncio 相容處理。                                                                                                        |
+| `src/pocket_agent/core/`       | 核心業務邏輯：Agent 主迴圈、Auto-Route 雙模型路由（`routing`）、會話內背景排程（`scheduler`）、工具派發（`tool_registry`）、上下文／壓縮／落盤、會話、取消橋接與子代理（`subagents`）。     |
+| `src/pocket_agent/engines/`    | LLM 引擎轉接器與 `EngineFactory`；協定差異保留於對應子類別。                                                                                                                                |
+| `src/pocket_agent/frontend/`   | CLI 介面策略（`cli/` 渲染、輸入、確認、狀態與斜線指令）；僅負責互動與渲染，不放置業務規則。                                                                                                 |
+| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、`housekeeping`、更新與系統指令。                                           |
+| `src/pocket_agent/extensions/` | 擴充功能：MCP 生命週期、Lazy 熱掛載與憑證安全落盤（`mcp`／`mcp_secrets`）、漸進式技能（`skills`）、鉤子（`hooks`）與外掛（`plugins`）。                                                     |
+| `src/pocket_agent/tools/`      | 內建工具：`shell`、`fs`、統一工作區 FTS5 索引引擎（`search_index`，供 `fs` 與 `rag` 共用）、`web`、`image`、`doc`、`document`、`rag`、`repo_map`。                                          |
+| `mcp_servers/`                 | 本地 Stdio MCP 薄入口（`<name>_mcp.py`）、領域子套件與共用基礎設施（`_shared/`）；獨立啟動時須確保 `_shared` 在 `sys.path`。                                                                |
+| `subagents/`                   | 隨附唯讀／專職子代理定義檔（`.md`，詳見 [routing-and-subagents.md](architecture/routing-and-subagents.md)）。                                                                               |
 | `commands/`                    | 隨附內建斜線指令巨集（`.md`，如 `/pr`、`/ci`、`/issue`，須同步納入 `build_portable.py` 與 `updater.py` 打包清單；詳見 [routing-and-subagents.md](architecture/routing-and-subagents.md)）。 |
-| `build_scripts/`、`scripts/`   | 可攜版打包腳本（`build_portable.py`）與依賴檢查工具（`check_imports.py`）。                                                                                                             |
+| `build_scripts/`、`scripts/`   | 可攜版打包腳本（`build_portable.py`）與依賴檢查工具（`check_imports.py`）。                                                                                                                 |
 
 _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` 為規範與架構文件。_
 
@@ -78,10 +78,18 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 ## 7. 驗證方式與手動命令
 
-提交與發布前應通過 Ruff、依賴掃描（`scripts/check_imports.py`）與 pytest（含 `test_i18n.py`、`test_docs_links.py` 等全套回歸測試，隔離網路、OAuth 與使用者資料）：
+提交與發布前應通過 Ruff、依賴掃描（`scripts/check_imports.py`）與 pytest（含 `test_i18n.py`、`test_architecture_layering.py`、`test_docs_links.py` 等全套回歸測試，隔離網路、OAuth 與使用者資料）：
 
 - **測試配合主程式重構（不保留死碼）**：重構內部實作、私有符號（`_` 前綴）或模組依賴時，不得為迎合過時白箱測試而在主程式保留無用相容層或死碼，應同步更新受影響測試以對齊新架構。
 - **不可放寬的邊界**：不得藉由刪除或弱化行為／安全斷言來強迫測試通過，且第 4 節所列持久化資料與設定格式仍須維持向下相容。
+
+### 7.1 測試隔離、效能與常見踩坑防護
+
+- **靜態上下文與全域測試隔離**：`tests/conftest.py` 已集中隔離 `user_dir()`、`hooks.HOOKS_PATH`、`default_repo_map.build_repo_map`、`agent.collect_git_snapshot`、`agent.skills_index_prompt`（並以 `TemporaryDirectory(..., ignore_cleanup_errors=True)` 防範 Windows 下 SQLite `WinError 32` 收尾鎖檔）；單元測試操作檔案時須 `chdir(tmp_path)`、測重試時設 `agent.stream_retry_base_sec = 0.0`，非專項測試避免啟動真實 `git.exe`／`python -c` 子行程（改 stub `_run_git_readonly`／`_run_hook_subprocess`），專項測試直接實例化目標類別或顯式覆寫。
+- **架構分層守衛（`test_architecture_layering.py`）**：底層模組禁止反向匯入高層（非 `frontend/` 禁匯入 `frontend`、`system` 禁跨業務層、`tools` 禁跨 `engines`/`extensions`）；確有跨層需求須登記於 `ALLOWED_EXCEPTIONS` 並附理由，且不可遺留過期例外。
+- **精簡測試替身與 `MagicMock` 防護**：既有測試會以 `Agent.__new__(Agent)`、`object.__new__(ConfirmationBridge)` 或 `SimpleNamespace` 建構替身；主程式讀取新屬性須用 `getattr(..., default)` 或模組級輔助函式，安全／升級判定須採 `is True` 嚴格比對，避免 `MagicMock` 屬性誤判為真。
+- **Monkeypatch 目標與效能／契約相容**：`core/tool_registry.py` 優先透過 `pocket_agent.core.agent.*` 解析內建工具，覆寫 `call_fs_tool`／`call_web_tool`／`call_doc_tool`／`call_shell_tool` 應 patch `pocket_agent.core.agent.*`；升級底層模組須維持快取命中前置（如 `repo_map.py` 命中 `_map_cache` 前不重跑 PageRank）、Token 預算早停與既定 `subprocess.run` patch 相容。
+- **真實工具名稱與零新增依賴**：新增工具白名單或配置檔（如 `tool_profiles.py`）須以 `FS_TOOLS`／實際註冊名稱為準（例如原生搜尋為 `search_files` 而非 `grep_search`）；輕量結構驗證與多語法掃描優先採標準庫實作，確保通過 `scripts/check_imports.py`。
 
 以下命令僅供使用者於 `cmd.exe` 手動執行（前提為 `venv` 已安裝 `requirements-dev.txt`）：
 

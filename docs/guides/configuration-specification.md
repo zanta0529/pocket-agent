@@ -9,7 +9,7 @@
 Pocket Agent 採用階層式配置（Layered Configuration），載入優先順序如下（由高至低）：
 
 1. **CLI 執行期即時指令**（例如 `/model <provider> <model>`、`/reasoning`、`/config set <key> <value>`；其中 `/model` 與 `/reasoning` 除即時套用外，亦會同步持久化寫回 `config.json`）
-2. **環境變數 (Environment Variables)**（定義於系統環境或本機 `.env` 檔案中）
+2. **環境變數 (Environment Variables)**（定義於系統環境或本機 `.env` 檔案中；`.env` 載入受 `env_guard.py` 保護，自動阻擋 `PATH`、`PYTHONPATH`、`LD_PRELOAD`、`HTTP(S)_PROXY` 等危險覆寫鍵）
 3. **使用者全域設定檔 (`config.json`)**：
    - Windows：`%USERPROFILE%\.pocket-agent\config.json`（例如 `C:\Users\<username>\.pocket-agent\config.json`）
    - Linux / macOS：`~/.pocket-agent/config.json`
@@ -41,6 +41,10 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
     "use_sandbox": "none",
     "sandbox_container": "pocket_sandbox",
     "auto_learn": false,
+    "tool_profile": "auto",
+    "untrusted_content_escalate": true,
+    "max_truncated_turns": 2,
+    "git_snapshot_enabled": true,
     "context_window": null,
     "context_reserve_output": 4096,
     "context_safety_margin": 1024,
@@ -67,6 +71,10 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | `system.use_sandbox`       | `string`  | `"none"`           | `USE_SANDBOX`                   | 命令列執行沙盒模式（`none` 表示直接本機執行；`docker` 表示透過容器隔離）。                                |
 | `system.sandbox_container` | `string`  | `"pocket_sandbox"` | `SANDBOX_CONTAINER`             | 沙盒 Docker 容器名稱。                                                                                    |
 | `system.auto_learn`        | `boolean` | `false`            | `POCKET_AGENT_AUTO_LEARN`       | 是否在對話結束後自動分析萃取共用技能。                                                                    |
+| `system.tool_profile`      | `string`  | `"auto"`           | `POCKET_AGENT_TOOL_PROFILE`     | 工具表面與上下文精簡配置檔（`auto`、`full`、`minimal`、`nano`），亦可用 `/tune` 即時切換。               |
+| `system.untrusted_content_escalate` | `boolean` | `true`    | `POCKET_AGENT_UNTRUSTED_CONTENT_ESCALATE` | 讀入不可信網頁或外部 MCP 內容後，是否即使在 `Accept-edits` 模式下仍強制升級為人工確認。        |
+| `system.max_truncated_turns` | `integer` | `2`              | `POCKET_AGENT_MAX_TRUNCATED_TURNS` | 串流回覆因達輸出長度上限被截斷時（`EventIncomplete`），自動接續輸出的最大次數上限（設為 `0` 停用）。   |
+| `system.git_snapshot_enabled` | `boolean` | `true`          | `POCKET_AGENT_GIT_SNAPSHOT`     | 會話啟動時是否於 Prompt 靜態前綴注入一次性唯讀 Git 快照（非 Git 目錄自動略過，不啟動子行程）。           |
 
 #### 上下文預算控制 (Context Budget)
 
@@ -89,7 +97,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 
 | 鍵值 (Key)               | 型別      | 預設值 | 環境變數                       | 說明                                                    |
 | :----------------------- | :-------- | :----- | :----------------------------- | :------------------------------------------------------ |
-| `system.repo_map_budget` | `integer` | `1024` | `POCKET_AGENT_REPO_MAP_BUDGET` | 注入 Prompt 之 Python AST 簽名結構地圖最大 Token 上限。 |
+| `system.repo_map_budget` | `integer` | `1024` | `POCKET_AGENT_REPO_MAP_BUDGET` | 注入 Prompt 之多語言（Python AST ＋ 跨語言正規表示式）PageRank 簽名結構地圖最大 Token 上限。 |
 
 #### 自動維護管家 (Housekeeping)
 

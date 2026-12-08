@@ -818,3 +818,49 @@ class ConfigCommand(CliCommand):
                 res = sys_registry.execute(f"/config set {key} {new_val.strip()}", ctx.agent)
                 if res:
                     ctx.renderer.message(res.message, "cyan")
+
+
+class TuneCommand(CliCommand):
+    """切換工具表面與上下文精簡配置檔（/tune [auto|full|minimal|nano]）。"""
+
+    _CHOICE_KEYS = (
+        ("auto", "system_cmd.tune_opt_auto"),
+        ("full", "system_cmd.tune_opt_full"),
+        ("minimal", "system_cmd.tune_opt_minimal"),
+        ("nano", "system_cmd.tune_opt_nano"),
+    )
+
+    async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
+        from pocket_agent.core.tool_profiles import normalize_tool_profile
+        from pocket_agent.system.config import config
+        from pocket_agent.system.constants import DEFAULT_TOOL_PROFILE, VALID_TOOL_PROFILES
+
+        raw = args.strip().lower()
+        if not raw:
+            current = normalize_tool_profile(getattr(ctx.agent, "tool_profile", DEFAULT_TOOL_PROFILE))
+            eff = ctx.agent.effective_tool_profile()
+            choices_resolved = [(key, t(i18n_key)) for key, i18n_key in self._CHOICE_KEYS]
+            labels = [label for _, label in choices_resolved]
+            selected = await ctx.reader.choose(
+                t("system_cmd.tune_choose", current=current, effective=eff.name),
+                labels,
+            )
+            if not selected:
+                return CommandResult()
+            chosen = next((key for key, label in choices_resolved if label == selected), None)
+            if not chosen:
+                return CommandResult()
+        else:
+            if raw not in VALID_TOOL_PROFILES:
+                raise ValueError(t("system_cmd.tune_usage", profiles="|".join(VALID_TOOL_PROFILES)))
+            chosen = raw
+
+        ctx.agent.tool_profile = chosen
+        config.set("system.tool_profile", chosen)
+        effective_spec = ctx.agent.effective_tool_profile()
+        tool_count = len(ctx.agent._build_tools())
+        ctx.renderer.message(
+            t("system_cmd.tune_set", profile=chosen, effective=effective_spec.name, tools=tool_count),
+            "green",
+        )
+        return CommandResult()

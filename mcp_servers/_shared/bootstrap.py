@@ -120,6 +120,8 @@ class McpConstants:
     memory_max_top_k: int = 20
     memory_max_retrieve_items: int = 50
     memory_max_file_bytes: int = 512 * 1024
+    memory_max_tracked_files: int = 8
+    memory_tracked_file_max_bytes: int = 2 * 1024 * 1024
 
 
 def load_constants() -> McpConstants:
@@ -219,6 +221,8 @@ def load_constants() -> McpConstants:
             memory_max_top_k=sys_const.MEMORY_MAX_TOP_K,
             memory_max_retrieve_items=sys_const.MEMORY_MAX_RETRIEVE_ITEMS,
             memory_max_file_bytes=sys_const.MEMORY_MAX_FILE_BYTES,
+            memory_max_tracked_files=sys_const.MEMORY_MAX_TRACKED_FILES,
+            memory_tracked_file_max_bytes=sys_const.MEMORY_TRACKED_FILE_MAX_BYTES,
         )
     except ImportError:
         return McpConstants()

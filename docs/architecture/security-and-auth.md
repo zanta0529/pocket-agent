@@ -50,3 +50,12 @@ Pocket Agent 透過 `keyring` 套件將 API Key 與 OAuth Token 寫入作業系�
 1. **核心不阻塞**：程式啟動時不強制解鎖憑證，讓不需要 API Key 的本機指令（如管理歷史紀錄、執行免憑證的本機 Ollama 模型）維持暢通。
 2. **攔截與提示**：僅在特定 LLM Engine 初始化需要存取金鑰且無法讀取 Keyring 時，核心才會拋出 `AuthException`。
 3. **前端互動與有限重試**：CLI 攔截例外後會暫停背景動畫，提示隱藏字元的密碼輸入框，並提供至多 3 次（`CLI_MAX_AUTH_RETRIES = 3`）重試機會，失敗則優雅退出。
+
+---
+
+## 3. 執行期防禦與資料保護強化
+
+1. **安全 `.env` 載入防護 (`system/env_guard.py`)**：啟動時過濾 `.env` 檔案中可能劫持執行期或流量的高風險環境變數（包含 `PATH`、`PYTHONPATH`、`PYTHONHOME`、`LD_PRELOAD`、`DYLD_*`、`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 等），拒絕覆寫系統既有環境變數。
+2. **不可信外部內容自動升級確認 (`has_untrusted_content`)**：一旦對話讀入外部網頁或外部 MCP 工具內容（含前景／背景子代理雙向污染傳播），`Agent` 會立即標記為受外部內容污染；後續執行 `FsToolHandler`／`DocGenToolHandler` 寫檔操作時，即使已開啟 `Accept-edits`，系統仍強制升級為人工確認並顯示紅色警示橫幅。
+3. **離線去敏分享 (`/share`)**：`core/session_share.py` 匯出 HTML 時全面跳脫 HTML 實體、禁止任何 `<script>` 標籤並套用嚴格 CSP（`default-src 'none'`），同時預設對輸出執行常見憑證遮罩，且嚴禁匯出敏感會話。
+4. **靜態架構分層守衛 (`tests/test_architecture_layering.py`)**：透過 AST 掃描強制驗證 `system`、`tools`、`engines`、`extensions`、`core` 不得出現未登記之反向或跨層匯入（例如禁止底層反向依賴 `frontend`）。

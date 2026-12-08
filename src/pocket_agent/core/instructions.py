@@ -2,6 +2,8 @@
 
 import logging
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,9 @@ from pocket_agent.core.cancellation import run_sync
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
     DEFAULT_MAX_LINKED_DOCS_CHARS,
+    GIT_SNAPSHOT_MAX_COMMITS,
+    GIT_SNAPSHOT_MAX_STATUS_LINES,
+    GIT_SNAPSHOT_TIMEOUT_SEC,
     GOAL_PROMPT_PREFIX,
     GOAL_TARGET_HEADER,
 )
@@ -164,6 +169,90 @@ def extract_goal_display_text(text: str) -> str | None:
     return f"/goal {goal_body}"
 
 
+def _has_git_marker(start_dir: Path) -> bool:
+    """純 Python 向上檢查目錄鏈是否存在 .git 目錄或檔案（相容 worktree 與 submodule）。"""
+    for candidate in (start_dir, *start_dir.parents):
+        try:
+            if (candidate / ".git").exists():
+                return True
+        except OSError:
+            return False
+    return False
+
+
+def _run_git_readonly(args: list[str], cwd: Path, timeout: float) -> str | None:
+    """執行單一唯讀本機 git 指令（絕不執行 fetch），逾時或失敗時回傳 None。"""
+    kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        proc = subprocess.run(["git", *args], **kwargs)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip()
+
+
+def collect_git_snapshot(
+    cwd: Path | None = None,
+    *,
+    timeout: float = GIT_SNAPSHOT_TIMEOUT_SEC,
+) -> str:
+    """於會話啟動時擷取一次性唯讀 Git 狀態快照，供 Prompt 靜態前綴穩定使用。"""
+    try:
+        target_dir = (cwd or Path.cwd()).resolve()
+    except OSError:
+        return ""
+    if not _has_git_marker(target_dir):
+        return ""
+    inside = _run_git_readonly(["rev-parse", "--is-inside-work-tree"], target_dir, timeout)
+    if inside != "true":
+        return ""
+
+    branch = _run_git_readonly(["rev-parse", "--abbrev-ref", "HEAD"], target_dir, timeout) or "HEAD"
+    if branch == "HEAD":
+        sha = _run_git_readonly(["rev-parse", "--short", "HEAD"], target_dir, timeout) or "unknown"
+        branch_desc = f"detached HEAD ({sha})"
+    else:
+        branch_desc = branch
+
+    lines = [
+        "[Git 工作區快照（會話啟動時擷取，動手前請先重新確認最新狀態）]",
+        f"- 目前分支：{branch_desc}",
+    ]
+
+    status_raw = _run_git_readonly(["status", "--short"], target_dir, timeout)
+    if status_raw is None:
+        lines.append("- 工作區狀態：（無法取得）")
+    elif not status_raw:
+        lines.append("- 工作區狀態：clean")
+    else:
+        status_lines = status_raw.splitlines()
+        shown = status_lines[:GIT_SNAPSHOT_MAX_STATUS_LINES]
+        extra_cnt = len(status_lines) - len(shown)
+        lines.append("- 未提交變更：")
+        for st_line in shown:
+            lines.append(f"  {st_line}")
+        if extra_cnt > 0:
+            lines.append(f"  ... (+{extra_cnt} more)")
+
+    log_raw = _run_git_readonly(["log", "-n", str(GIT_SNAPSHOT_MAX_COMMITS), "--oneline"], target_dir, timeout)
+    if log_raw:
+        lines.append("- 近期提交：")
+        for log_line in log_raw.splitlines():
+            lines.append(f"  {log_line}")
+
+    return "\n".join(lines)
+
+
 def build_agent_instructions(
     *,
     system_prompt: str,
@@ -177,6 +266,7 @@ def build_agent_instructions(
     skills_prompt: str = "",
     lazy_mcp_servers: list[Any] | None = None,
     phase_instructions: str | None = None,
+    git_snapshot: str = "",
     cwd: Path | None = None,
 ) -> str:
     """組裝 Agent 系統指令：靜態前綴置頂（Prefix Cache 友善）＋動態狀態與檢索尾綴。"""
@@ -252,6 +342,9 @@ def build_agent_instructions(
 
     if system_prompt:
         static_parts.append(system_prompt)
+
+    if git_snapshot:
+        static_parts.append(git_snapshot)
 
     # ── 2. 動態尾綴（依權限狀態、工作區、Repo Map 與即時查詢技能變動） ──
     dynamic_parts: list[str] = []

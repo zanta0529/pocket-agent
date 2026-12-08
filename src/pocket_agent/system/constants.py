@@ -72,6 +72,14 @@ SEARCH_FTS_SYNC_BUDGET_SEC = 5.0  # 單次同步建立 FTS5 索引的時間預�
 SEARCH_MAX_SCAN_FILES = 20_000  # 單次 os.walk 掃描檔案數防護上限（防範超大工作區 DoS）
 SEARCH_MAX_REGEX_LENGTH = 500  # search_files 正規表示式最大長度上限（防範異常模式與 ReDoS）
 SEARCH_MAX_REGEX_LINE_CHARS = 10_000  # search_files 正規表示式單行比對最大字元切片上限
+EDIT_RECOVERY_MAX_CANDIDATES = 2  # replace_file_content 失敗時最多回傳之結構化候選區間數
+EDIT_RECOVERY_MAX_PAYLOAD_CHARS = 3_600  # Edit Recovery JSON 荷載最大字元上限
+EDIT_RECOVERY_MAX_FILE_CHARS = 1_000_000  # Edit Recovery 分析單檔最大字元上限
+EDIT_RECOVERY_MAX_SEARCH_CHARS = 8_000  # Edit Recovery 分析搜尋字串最大字元上限
+EDIT_RECOVERY_MAX_SEARCH_LINES = 40  # Edit Recovery 分析搜尋字串與候選正文最大行數上限
+EDIT_RECOVERY_MAX_COMPARISONS = 100_000  # Edit Recovery 非空行比對次數預算上限
+EDIT_RECOVERY_MAX_FUZZY_COMPARISONS = 2_000  # Edit Recovery 詞彙相似度比對次數預算上限
+EDIT_RECOVERY_MIN_SIGNAL_CHARS = 8  # Edit Recovery 搜尋字串所需最少有效辨識字元數
 
 
 # ==============================================================================
@@ -187,6 +195,8 @@ MEMORY_DEFAULT_TOP_K = 5  # memory_search 預設回傳筆數
 MEMORY_MAX_TOP_K = 20  # memory_search 單次最大回傳筆數
 MEMORY_MAX_RETRIEVE_ITEMS = 50  # memory_retrieve_context 單次最大回傳筆數
 MEMORY_MAX_FILE_BYTES = 512 * 1024  # 512 KB: 單一記憶 JSON 檔案大小上限
+MEMORY_MAX_TRACKED_FILES = 8  # 單筆記憶最多自動追蹤雜湊的關聯檔案數
+MEMORY_TRACKED_FILE_MAX_BYTES = 2 * 1024 * 1024  # 2 MB: 記憶雜湊追蹤單檔大小上限
 
 
 # ==============================================================================
@@ -205,9 +215,13 @@ CHARS_PER_TOKEN_ESTIMATE = 3  # 無 tokenizer 時的保守字元/Token 換算比
 DEFAULT_KEEP_RECENT_OUTPUTS = 2  # 清除歷史時強制保留的原樣工具輸出筆數
 DEFAULT_SPILLOVER_HEAD_CHARS = 1500  # 輸出溢出落盤時保留的前端啟動日誌字元數
 DEFAULT_SPILLOVER_TAIL_CHARS = 1500  # 輸出溢出落盤時保留的尾端測試結論字元數
+DEFAULT_FAILURE_CAPSULE_MAX_CHARS = 2400  # Spillover 失敗日誌精煉摘要字元上限
 DEFAULT_COMPACTION_KEEP_MESSAGES = 6  # /compact 摘要時保留的最近對話訊息數
 DEFAULT_REPO_MAP_BUDGET_TOKENS = 1024  # AST 鳥瞰地圖佔用的 Token 預算
-REPO_MAP_MAX_SCAN_FILES = 2_000  # Repo Map 單次掃描之 Python 檔案數量防護上限
+REPO_MAP_MAX_SCAN_FILES = 2_000  # Repo Map 單次掃描之檔案數量防護上限
+REPO_MAP_PAGERANK_DAMPING = 0.85  # Repo Map 跨檔引用圖 PageRank 阻尼係數
+REPO_MAP_PAGERANK_ITERATIONS = 15  # Repo Map PageRank 固定疊代次數
+REPO_MAP_PAGERANK_MAX_FILES = 300  # 建置跨檔引用圖的檔案數量上限
 DEFAULT_RAG_TOP_K = 5  # 本機 FTS5 檢索預設回傳代碼片段數
 MAX_RAG_TOP_K = 10  # 本機 FTS5 檢索最大片段數
 DEFAULT_RAG_MAX_FILE_LINES = 2000  # 舊版 RAG 索引單檔行數常數（保留向下相容）
@@ -243,7 +257,25 @@ GOAL_PROMPT_PREFIX = "[System] 使用者啟動了 /goal 指令。"  # /goal 展�
 GOAL_TARGET_HEADER = "終極目標：\n"  # /goal 展開提示詞之目標本文分隔標記
 DEFAULT_MAX_STREAM_RETRIES = 3  # 串流連線異常時允許之最大重試次數
 DEFAULT_STREAM_RETRY_BASE_SEC = 1.5  # 串流重試之指數退避基礎秒數
+DEFAULT_MAX_TRUNCATED_TURNS = 2  # 串流因輸出長度上限被截斷時自動續接之次數上限
+DEFAULT_GIT_SNAPSHOT_ENABLED = True  # 會話啟動時是否於靜態前綴注入一次性唯讀 Git 快照
+GIT_SNAPSHOT_TIMEOUT_SEC = 1.5  # Git 快照單一唯讀子指令逾時秒數
+GIT_SNAPSHOT_MAX_STATUS_LINES = 10  # Git 快照最多呈現的變更檔案行數
+GIT_SNAPSHOT_MAX_COMMITS = 5  # Git 快照最多呈現的近期提交筆數
+DEFAULT_HOOK_TIMEOUT_SEC = 30  # Lifecycle Hook 預設逾時秒數
+HOOK_ENV_LIMIT_WINDOWS = 8191  # Windows cmd.exe 繼承環境變數安全長度上限
+HOOK_ENV_LIMIT_POSIX = 16384  # POSIX 環境變數安全長度上限
+HOOK_OUTPUT_MAX_CHARS = 4000  # Hook 回饋注入上下文之最大字元上限
 DEFAULT_OPERATION_DRAIN_TIMEOUT_SEC = 2.0  # CLI run_operation 取消與收尾時最大允許等待秒數
+VALID_TOOL_PROFILES = ("auto", "full", "minimal", "nano")  # /tune 工具表面與精簡配置檔選項
+DEFAULT_TOOL_PROFILE = "auto"  # 預設依模型視窗自動選取配置檔
+TOOL_PROFILE_SMALL_WINDOW_THRESHOLD = 32_768  # 啟用 minimal 工具配置檔之視窗上限門檻
+TOOL_PROFILE_NANO_WINDOW_THRESHOLD = 16_384  # 啟用 nano 極簡工具配置檔之視窗上限門檻
+HEADLESS_EXIT_OK = 0  # pocket run 成功結束碼
+HEADLESS_EXIT_ERROR = 1  # pocket run 執行／驗證錯誤結束碼
+HEADLESS_EXIT_APPROVAL_REQUIRED = 2  # pocket run 觸發非互動確認攔截結束碼
+HEADLESS_STDIN_MAX_CHARS = 100_000  # pocket run 管線 stdin 最大讀取字元上限
+HEADLESS_JSON_SCHEMA_MAX_RETRIES = 2  # pocket run --json-schema 格式驗證失敗重試上限
 DEFAULT_CLI_TIMEOUT_SEC = 60  # 本機 run_command 指令預設超時秒數
 MAX_CLI_TIMEOUT_SEC = 600  # 本機 run_command 最長允許超時秒數 (10 分鐘)
 WEB_RESEARCH_CHECKPOINT_INTERVAL = 3  # 網路檢索觸發 Scratchpad 階段性筆記提醒之間隔次數
@@ -363,6 +395,63 @@ SENSITIVE_ENV_EXACT_KEYS: tuple[str, ...] = (
 SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
     "POCKET_AGENT_OAUTH_",
     "POCKET_AGENT_TOKEN_",
+)
+
+DEFAULT_UNTRUSTED_CONTENT_ESCALATE = True  # 讀入不可信外部內容後強制升級為人工確認
+UNTRUSTED_CONTENT_MAX_SOURCES = 5  # 單一會話保留之不可信外部內容來源標籤上限
+
+# 專案層 .env 禁止設定的危險環境變數（防止劫持直譯器、Shell、代理或 TLS 驗證）
+BLOCKED_DOTENV_EXACT_KEYS: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "SHELL",
+        "EDITOR",
+        "VISUAL",
+        "PAGER",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PYTHONEXECUTABLE",
+        "PYTHONINSPECT",
+        "PYTHONUSERBASE",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "BASH_ENV",
+        "ENV",
+        "ZDOTDIR",
+        "PROMPT_COMMAND",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "IFS",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_EXTRA_CA_CERTS",
+        "POCKET_AGENT_USER_DIR",
+        "POCKET_AGENT_MASTER_PASSWORD",
+    }
+)
+BLOCKED_DOTENV_PREFIXES: tuple[str, ...] = (
+    "LD_",
+    "DYLD_",
+    "GIT_",
+    "PIP_",
+    "UV_",
+    "NPM_CONFIG_",
+    "PNPM_CONFIG_",
+    "XDG_",
 )
 
 SECRET_PLACEHOLDER_KEYRING = "USE_KEYRING"  # 憑證存於作業系統原生 Keyring 之佔位符號

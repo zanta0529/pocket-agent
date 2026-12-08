@@ -21,6 +21,7 @@ class ContextPrepareResult:
     input_items: list
     estimated_tokens: int
     overflow_error: str | None = None
+    history_mutated: bool = False
 
 
 class ContextPipeline:
@@ -41,6 +42,8 @@ class ContextPipeline:
         activity: object | None = None,
         keep_recent_outputs: int | None = None,
     ) -> ContextPrepareResult:
+        mutated = False
+
         # 1. 優先清除較舊的工具輸出 (Tool Compact)，並直接複用該次估算結果
         cleared_outputs, estimated_tokens = self.budget.compact_and_estimate(
             input_items,
@@ -50,6 +53,7 @@ class ContextPipeline:
         )
         if cleared_outputs > 0:
             self._sync_cleared_outputs(input_items, history)
+            mutated = True
 
         # 2. 若清除工具輸出後仍超限，嘗試以專用 Compactor 進行 LLM 歷史摘要
         if estimated_tokens > self.budget.compact_threshold and len(input_items) > 8:
@@ -65,6 +69,7 @@ class ContextPipeline:
                 input_items = new_items
                 history[:] = list(new_items)
                 estimated_tokens = self.budget.estimate_items(input_items, instructions, tools)
+                mutated = True
 
         # 3. 若摘要後仍超限且歷史輪次過長，才安全滑動視窗裁減中間對話
         if estimated_tokens > self.budget.compact_threshold and len(input_items) > 14:
@@ -83,6 +88,7 @@ class ContextPipeline:
             input_items = head_msgs + [notice] + ensure_paired_tool_calls(tail_msgs)
             history[:] = list(input_items)
             estimated_tokens = self.budget.estimate_items(input_items, instructions, tools)
+            mutated = True
 
         # 3.5 若仍超出可用輸入預算（例如少訊息但含大型舊圖片或超長舊訊息），執行漸進救援縮減
         if estimated_tokens > self.budget.effective_input_budget:
@@ -97,6 +103,7 @@ class ContextPipeline:
                 estimated_tokens = rescued_tokens
                 if estimated_tokens <= self.budget.effective_input_budget:
                     history[:] = list(input_items)
+                    mutated = True
 
         # 4. 若經過上述所有縮減策略後，Payload 總量依然超過可用輸入預算，明確終止送出
         if estimated_tokens > self.budget.effective_input_budget:
@@ -113,9 +120,14 @@ class ContextPipeline:
                     estimated=estimated_tokens,
                     budget=self.budget.effective_input_budget,
                 ),
+                history_mutated=mutated,
             )
 
-        return ContextPrepareResult(input_items=input_items, estimated_tokens=estimated_tokens)
+        return ContextPrepareResult(
+            input_items=input_items,
+            estimated_tokens=estimated_tokens,
+            history_mutated=mutated,
+        )
 
     def _rescue_over_budget(
         self,

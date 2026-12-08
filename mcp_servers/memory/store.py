@@ -9,12 +9,14 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from mcp_servers.memory import policy
 
 _LOG = logging.getLogger("pocket-agent.memory_mcp")
 _STORE_VERSION = 1
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_FILE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])([A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,12})")
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,133 @@ class MemoryEntry:
     value: str
     scope: str
     updated_at: str
+    file_hashes: tuple[tuple[str, str], ...] = ()
+    git_commit: str = ""
+
+
+def _sha256_file(path: Path) -> str | None:
+    """計算一般檔案之 SHA-256（含大小與符號連結安全保護）。"""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        if path.stat().st_size > policy.TRACKED_FILE_MAX_BYTES:
+            return None
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65_536), b""):
+                h.update(chunk)
+        return h.hexdigest()[:16]
+    except OSError:
+        return None
+
+
+def _resolve_git_dir(start_dir: Path) -> Path | None:
+    """純 Python 向上定位 .git 目錄（相容 worktree 與 submodule）。"""
+    try:
+        resolved = start_dir.resolve()
+    except OSError:
+        return None
+    for candidate in (resolved, *resolved.parents):
+        marker = candidate / ".git"
+        try:
+            if marker.is_dir():
+                return marker
+            if marker.is_file():
+                text = marker.read_text(encoding="utf-8", errors="replace").strip()
+                if text.lower().startswith("gitdir:"):
+                    raw_gitdir = text.split(":", 1)[1].strip()
+                    gd = Path(raw_gitdir)
+                    return gd if gd.is_absolute() else (candidate / gd).resolve()
+        except OSError:
+            return None
+    return None
+
+
+def get_workspace_git_head(workspace_dir: Path) -> str:
+    """純 Python 讀取工作區目前 HEAD 提交雜湊（前 12 碼）；非 Git 目錄回傳空字串。"""
+    git_dir = _resolve_git_dir(workspace_dir)
+    if git_dir is None:
+        return ""
+    try:
+        head_text = (git_dir / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if not head_text:
+        return ""
+    if not head_text.startswith("ref:"):
+        return head_text[:12]
+
+    ref_name = head_text.split(":", 1)[1].strip()
+    ref_file = git_dir / ref_name
+    try:
+        if ref_file.is_file():
+            return ref_file.read_text(encoding="utf-8", errors="replace").strip()[:12]
+    except OSError:
+        pass
+    packed = git_dir / "packed-refs"
+    try:
+        if packed.is_file():
+            for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line or line.startswith(("#", "^")):
+                    continue
+                parts = line.split(" ", 1)
+                if len(parts) == 2 and parts[1].strip() == ref_name:
+                    return parts[0].strip()[:12]
+    except OSError:
+        pass
+    return ""
+
+
+def extract_mentioned_files(text: str, workspace_dir: Path) -> dict[str, str]:
+    """從記憶文字擷取工作區內真實存在之檔案並計算內容雜湊。"""
+    try:
+        ws_root = workspace_dir.resolve()
+    except OSError:
+        return {}
+    if not ws_root.is_dir():
+        return {}
+
+    hashes: dict[str, str] = {}
+    for match in _FILE_TOKEN_RE.finditer(text or ""):
+        token = match.group(1).strip(".,;:)'\"`")
+        if not token or token.startswith(("/", "\\")) or ".." in Path(token).parts:
+            continue
+        candidate = (ws_root / token).resolve(strict=False)
+        if not candidate.is_relative_to(ws_root):
+            continue
+        rel = candidate.relative_to(ws_root).as_posix()
+        if rel in hashes:
+            continue
+        digest = _sha256_file(candidate)
+        if digest is not None:
+            hashes[rel] = digest
+            if len(hashes) >= policy.MAX_TRACKED_FILES:
+                break
+    return hashes
+
+
+def check_entry_staleness(entry: MemoryEntry, workspace_dir: Path) -> tuple[list[str], list[str]]:
+    """比對記憶儲存時記錄的檔案雜湊，回傳 (已修改檔案清單, 已刪除檔案清單)。"""
+    if entry.scope != "workspace" or not entry.file_hashes:
+        return [], []
+    try:
+        ws_root = workspace_dir.resolve()
+    except OSError:
+        return [], []
+
+    changed: list[str] = []
+    missing: list[str] = []
+    for rel_path, old_hash in entry.file_hashes:
+        target = (ws_root / rel_path).resolve(strict=False)
+        if not target.is_relative_to(ws_root):
+            continue
+        if not target.exists():
+            missing.append(rel_path)
+            continue
+        curr_hash = _sha256_file(target)
+        if curr_hash is not None and curr_hash != old_hash:
+            changed.append(rel_path)
+    return changed, missing
 
 
 def _reject_unsafe_path_str(raw: str, label: str) -> None:
@@ -83,7 +212,7 @@ class JsonMemoryStore:
             raise PermissionError("拒絕存取：記憶檔案不可為符號連結。")
         return target
 
-    def load_scope(self, scope: str) -> dict[str, dict[str, str]]:
+    def load_scope(self, scope: str) -> dict[str, dict[str, Any]]:
         target = self.path_for_scope(scope)
         if not target.exists():
             return {}
@@ -103,7 +232,7 @@ class JsonMemoryStore:
         if not isinstance(raw_entries, dict):
             return {}
 
-        entries: dict[str, dict[str, str]] = {}
+        entries: dict[str, dict[str, Any]] = {}
         for k, meta in raw_entries.items():
             if not isinstance(k, str) or not isinstance(meta, dict):
                 continue
@@ -111,13 +240,25 @@ class JsonMemoryStore:
             if not isinstance(val, str):
                 continue
             updated_at = meta.get("updated_at")
-            entries[k] = {
+            cleaned_hashes: dict[str, str] = {}
+            raw_hashes = meta.get("file_hashes")
+            if isinstance(raw_hashes, dict):
+                for fp, fh in raw_hashes.items():
+                    if isinstance(fp, str) and isinstance(fh, str) and fp and fh:
+                        cleaned_hashes[fp] = fh
+            git_commit = meta.get("git_commit")
+            record: dict[str, Any] = {
                 "value": val,
                 "updated_at": updated_at if isinstance(updated_at, str) else "",
             }
+            if cleaned_hashes:
+                record["file_hashes"] = cleaned_hashes
+            if isinstance(git_commit, str) and git_commit:
+                record["git_commit"] = git_commit
+            entries[k] = record
         return entries
 
-    def save_scope(self, scope: str, entries: dict[str, dict[str, str]]) -> None:
+    def save_scope(self, scope: str, entries: dict[str, dict[str, Any]]) -> None:
         target = self.path_for_scope(scope)
         payload = {"version": _STORE_VERSION, "entries": entries}
         encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
@@ -155,10 +296,19 @@ class JsonMemoryStore:
             raise OverflowError(
                 f"記憶範圍「{scope}」已達 {policy.MAX_ENTRIES_PER_SCOPE} 筆上限。",
             )
-        entries[key] = {
+        record: dict[str, Any] = {
             "value": value,
             "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
+        if scope == "workspace":
+            ws_dir = self.resolve_workspace_dir()
+            file_hashes = extract_mentioned_files(f"{key} {value}", ws_dir)
+            if file_hashes:
+                record["file_hashes"] = file_hashes
+            commit_sha = get_workspace_git_head(ws_dir)
+            if commit_sha:
+                record["git_commit"] = commit_sha
+        entries[key] = record
         self.save_scope(scope, entries)
         return is_update
 
@@ -171,24 +321,32 @@ class JsonMemoryStore:
         self.save_scope(scope, entries)
         return True
 
+    @staticmethod
+    def _to_entry(key: str, meta: dict[str, Any], scope: str) -> MemoryEntry:
+        raw_hashes = meta.get("file_hashes")
+        hash_pairs = tuple((str(fp), str(fh)) for fp, fh in raw_hashes.items()) if isinstance(raw_hashes, dict) else ()
+        return MemoryEntry(
+            key=key,
+            value=meta["value"],
+            scope=scope,
+            updated_at=meta["updated_at"],
+            file_hashes=hash_pairs,
+            git_commit=str(meta.get("git_commit") or ""),
+        )
+
     def list_entries(self, scope: str) -> list[MemoryEntry]:
         """依範圍讀取記憶清單（all 僅合併當前工作區與全域，絕不跨工作區讀取）。"""
         if scope in ("workspace", "global"):
             raw = self.load_scope(scope)
-            items = [
-                MemoryEntry(key=k, value=v["value"], scope=scope, updated_at=v["updated_at"]) for k, v in raw.items()
-            ]
+            items = [self._to_entry(k, v, scope) for k, v in raw.items()]
             items.sort(key=lambda item: item.updated_at, reverse=True)
             return items
 
         global_raw = self.load_scope("global")
         ws_raw = self.load_scope("workspace")
-        merged: dict[str, MemoryEntry] = {
-            k: MemoryEntry(key=k, value=v["value"], scope="global", updated_at=v["updated_at"])
-            for k, v in global_raw.items()
-        }
+        merged: dict[str, MemoryEntry] = {k: self._to_entry(k, v, "global") for k, v in global_raw.items()}
         for k, v in ws_raw.items():
-            merged[k] = MemoryEntry(key=k, value=v["value"], scope="workspace", updated_at=v["updated_at"])
+            merged[k] = self._to_entry(k, v, "workspace")
         items = list(merged.values())
         items.sort(key=lambda item: (item.scope == "workspace", item.updated_at), reverse=True)
         return items
