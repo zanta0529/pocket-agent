@@ -115,16 +115,14 @@ class PendingFileArgCompleter(ArgCompleterStrategy):
 class PathArgCompleter(ArgCompleterStrategy):
     """檔案／目錄路徑補全委派策略（供 /add-dir 與 /mcp sqlite 共用）。"""
 
-    def __init__(self, *, dirs_only: bool = False) -> None:
+    def __init__(self, *, dirs_only: bool = False, fuzzy: bool = True) -> None:
         self._dirs_only = dirs_only
+        self._fuzzy = fuzzy
 
     def complete(self, rest: str, ctx: ArgCompletionContext) -> Iterator[Completion]:
-        if " " in rest:
+        if " " in rest and not rest.startswith('"'):
             return
-        if self._dirs_only:
-            yield from ctx.path_completer(rest, dirs_only=True)
-        else:
-            yield from ctx.path_completer(rest)
+        yield from ctx.path_completer(rest, dirs_only=self._dirs_only, fuzzy=self._fuzzy)
 
 
 class TwoStageArgCompleter(ArgCompleterStrategy):
@@ -415,7 +413,7 @@ def _build_default_registry() -> ArgCompleterRegistry:
     )
     registry.register("rm-file", PendingFileArgCompleter())
     registry.register("rm-dir", ChoiceArgCompleter(_workspace_dir_items))
-    registry.register("add-dir", PathArgCompleter(dirs_only=True))
+    registry.register("add-dir", PathArgCompleter(dirs_only=True, fuzzy=False))
     registry.register(
         "mcp",
         TwoStageArgCompleter(
@@ -425,7 +423,7 @@ def _build_default_registry() -> ArgCompleterRegistry:
                 "on": ChoiceArgCompleter(_mcp_inactive_server_items),
                 "disable": ChoiceArgCompleter(_mcp_server_items),
                 "off": ChoiceArgCompleter(_mcp_server_items),
-                "sqlite": PathArgCompleter(dirs_only=False),
+                "sqlite": PathArgCompleter(dirs_only=False, fuzzy=True),
             },
         ),
         aliases=("tools",),
