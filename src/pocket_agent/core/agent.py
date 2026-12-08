@@ -50,7 +50,7 @@ from pocket_agent.core.subagents import (
 )
 from pocket_agent.core.tool_profiles import ToolProfileSpec, normalize_tool_profile, resolve_tool_profile
 from pocket_agent.core.tool_registry import classify_tool_result, default_tool_registry
-from pocket_agent.engines.base import BaseEngine
+from pocket_agent.engines.base import BaseEngine, iter_stream_with_idle_timeout
 from pocket_agent.extensions.hooks import HookExecutionResult, run_hooks, run_hooks_with_result
 from pocket_agent.extensions.mcp import MCPManager, parse_mcp_tool_name
 from pocket_agent.extensions.skills import (
@@ -1388,9 +1388,10 @@ class Agent:
         if not sub_config:
             raise ValueError(f"Unknown subagent: {name}")
 
-        from pocket_agent.core.routing import is_planner_readonly_phase
+        from pocket_agent.core.routing import is_planner_readonly_phase, resolve_subagent_model_and_effort
 
-        enforce_readonly = bool(readonly_only or is_planner_readonly_phase(getattr(self, "_active_phase", None)))
+        active_phase = getattr(self, "_active_phase", None)
+        enforce_readonly = bool(readonly_only or is_planner_readonly_phase(active_phase))
         if enforce_readonly:
             effective_sub_tools = self.resolve_planner_subagent_tools(sub_config.get("allowed_tools"))
             if not effective_sub_tools:
@@ -1402,11 +1403,17 @@ class Agent:
         else:
             effective_sub_tools = sub_config.get("allowed_tools")
 
+        sub_model, sub_effort = resolve_subagent_model_and_effort(
+            sub_config=sub_config,
+            parent_reasoning_effort=self.reasoning_effort,
+            auto_route_cfg=getattr(self, "auto_route", None),
+            active_phase=active_phase,
+        )
         sub = self.create_ephemeral_subagent(
             system_prompt=sub_config.get("system_prompt") or sub_config.get("prompt", "You are a helpful assistant."),
-            model=sub_config.get("model"),
+            model=sub_model,
             allowed_tools=effective_sub_tools,
-            reasoning_effort=sub_config.get("reasoning_effort") or self.reasoning_effort,
+            reasoning_effort=sub_effort,
             max_tool_rounds=sub_config.get("max_tool_rounds"),
         )
         if enforce_readonly:
@@ -2086,6 +2093,10 @@ class Agent:
                             engine_override=engine,
                         ),
                     )
+
+                    idle_timeout = getattr(engine, "stream_idle_timeout_sec", None)
+                    if isinstance(idle_timeout, (int, float)) and idle_timeout > 0:
+                        stream = iter_stream_with_idle_timeout(stream, float(idle_timeout))
 
                     async with aclosing(stream):
                         async for event in stream:

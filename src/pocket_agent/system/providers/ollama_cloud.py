@@ -5,6 +5,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from pocket_agent.system.config import config
+from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
 from pocket_agent.system.providers.base import BaseProvider
 
 log = logging.getLogger("pocket-agent")
@@ -34,13 +35,14 @@ class OllamaCloudProvider(BaseProvider):
         if not api_key:
             raise ValueError("未設定 Ollama Cloud API Key。請先透過設定檔加入。")
 
-        http_client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(timeout=1800.0, connect=60.0))
+        timeout = httpx.Timeout(timeout=1800.0, connect=60.0, read=DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        http_client = httpx.AsyncClient(trust_env=False, timeout=timeout)
         return AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             default_headers={},
             http_client=http_client,
-            timeout=httpx.Timeout(timeout=1800.0, connect=60.0),
+            timeout=timeout,
         )
 
     def fetch_models(self) -> List[str]:

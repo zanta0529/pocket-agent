@@ -199,7 +199,11 @@ async def _configure_auto_route_role(
 
 
 async def _run_auto_route_wizard(ctx: CommandContext, provider: str, models: list[str]):
-    from pocket_agent.core.routing import AutoRouteConfig, resolve_auto_route_review_settings
+    from pocket_agent.core.routing import (
+        AutoRouteConfig,
+        resolve_auto_route_review_settings,
+        resolve_auto_route_subagent_role,
+    )
     from pocket_agent.system.constants import DEFAULT_AUTO_ROUTE_MAX_REPLANS, PROVIDER_OLLAMA
 
     supports_reasoning = _provider_supports_reasoning(provider)
@@ -234,6 +238,7 @@ async def _run_auto_route_wizard(ctx: CommandContext, provider: str, models: lis
         ctx.renderer.message(t("system_cmd.auto_route_ollama_vram_hint"), "yellow")
 
     max_reviews, review_interval, final_review = resolve_auto_route_review_settings()
+    subagent_role = resolve_auto_route_subagent_role()
     return AutoRouteConfig(
         provider=provider,
         planner=planner,
@@ -242,6 +247,7 @@ async def _run_auto_route_wizard(ctx: CommandContext, provider: str, models: lis
         max_reviews=max_reviews,
         review_interval=review_interval,
         final_review=final_review,
+        subagent_role=subagent_role,
     )
 
 
@@ -298,6 +304,7 @@ async def _run_auto_route_menu(ctx: CommandContext, provider: str, models: list[
             max_reviews=existing.max_reviews,
             review_interval=existing.review_interval,
             final_review=existing.final_review,
+            subagent_role=existing.subagent_role,
         )
     if action == edit_e_label:
         supports_reasoning = _provider_supports_reasoning(provider)
@@ -322,6 +329,7 @@ async def _run_auto_route_menu(ctx: CommandContext, provider: str, models: list[
             max_reviews=existing.max_reviews,
             review_interval=existing.review_interval,
             final_review=existing.final_review,
+            subagent_role=existing.subagent_role,
         )
     return None
 

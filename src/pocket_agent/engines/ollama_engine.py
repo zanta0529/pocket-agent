@@ -2,6 +2,7 @@ import logging
 from typing import Any
 
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
+from pocket_agent.system.constants import DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC
 
 log = logging.getLogger("pocket-agent")
 
@@ -9,6 +10,7 @@ log = logging.getLogger("pocket-agent")
 class OllamaChatEngine(StandardChatCompletionsEngine):
     provider_name = "ollama"
     supports_reasoning_effort = True
+    stream_idle_timeout_sec = DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC
 
     def format_reasoning_param(self, reasoning_effort: str | None) -> str | None:
         """將統一推理強度轉為 Ollama 相容等級；auto 不送出，避免非推理模型或舊版端點報錯。"""

@@ -41,6 +41,7 @@
   "document_tool": {
     "unknown_tool": "Unknown tool name: {name}",
     "missing_path": "Missing required parameter 'path'",
+    "url_not_supported": "`read_document` only supports local workspace files (remote URL `{path}` is not supported); use `read_url_content` for web pages or online PDFs.",
     "not_regular_file": "Not a regular file: {path}",
     "file_too_large": "File is too large ({size:,} Bytes, exceeds {limit_mb} MB safety limit).",
     "unsupported_format": "Unsupported file format. read_document only supports .pdf, .docx, .pptx (got {ext}). For plain text files, use read_file.",

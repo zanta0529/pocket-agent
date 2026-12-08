@@ -14,6 +14,7 @@ from pocket_agent.system.constants import (
     DEFAULT_AUTO_ROUTE_MAX_REVIEWS,
     DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
     DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL,
+    DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE,
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_GIT_SNAPSHOT_ENABLED,
@@ -89,6 +90,7 @@ DEFAULT_CONFIG = {
         "max_reviews": DEFAULT_AUTO_ROUTE_MAX_REVIEWS,
         "review_interval": DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL,
         "final_review": DEFAULT_AUTO_ROUTE_FINAL_REVIEW,
+        "subagent_role": DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE,
         "profiles": {},
     },
     "system": {
@@ -206,6 +208,7 @@ class EnvConfigProvider(ConfigProvider):
         "auto_route.max_reviews": "POCKET_AGENT_AUTO_ROUTE_MAX_REVIEWS",
         "auto_route.review_interval": "POCKET_AGENT_AUTO_ROUTE_REVIEW_INTERVAL",
         "auto_route.final_review": "POCKET_AGENT_AUTO_ROUTE_FINAL_REVIEW",
+        "auto_route.subagent_role": "POCKET_AGENT_AUTO_ROUTE_SUBAGENT_ROLE",
         "system.use_sandbox": "USE_SANDBOX",
         "system.sandbox_container": "SANDBOX_CONTAINER",
         "system.auto_learn": "POCKET_AGENT_AUTO_LEARN",

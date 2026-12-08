@@ -11,6 +11,7 @@ from openai import AsyncOpenAI
 from openai import Timeout as OpenAITimeout
 
 from pocket_agent.engines.azure_engine import AzureEngine
+from pocket_agent.engines.base import iter_stream_with_idle_timeout
 from pocket_agent.engines.cerebras_engine import CerebrasEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
 from pocket_agent.engines.factory import EngineFactory
@@ -18,6 +19,8 @@ from pocket_agent.engines.gemini_engine import GeminiEngine
 from pocket_agent.system.auth import CODEX_BASE_URL, fetch_available_models, get_provider_client
 from pocket_agent.system.config import DEFAULT_CONFIG, AuthException, EnvConfigProvider, MissingKeyException, config
 from pocket_agent.system.constants import (
+    DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC,
+    DEFAULT_STREAM_READ_TIMEOUT_SEC,
     PROVIDER_AZURE,
     PROVIDER_CEREBRAS,
     PROVIDER_GEMINI,
@@ -650,5 +653,66 @@ def test_openai_compatible_providers_instantiate_real_async_openai_client(provid
     try:
         assert isinstance(client, AsyncOpenAI)
         assert isinstance(client.timeout, OpenAITimeout)
+        assert client.timeout.read == DEFAULT_STREAM_READ_TIMEOUT_SEC
     finally:
         asyncio.run(client.close())
+
+
+def test_cloud_and_local_providers_configure_stream_read_timeout():
+    """雲端供應商（含 OpenRouter / Ollama Cloud）應設定 120s read timeout，本機 Ollama / loopback 應設 300s。"""
+    from pocket_agent.system.providers.ollama import OllamaLocalProvider
+    from pocket_agent.system.providers.ollama_cloud import OllamaCloudProvider
+    from pocket_agent.system.providers.openai_compatible_provider import OpenAICompatibleCustomProvider
+    from pocket_agent.system.providers.openrouter import OpenRouterProvider
+
+    def fake_get(key: str, default=None):
+        mapping = {
+            "providers.openrouter.base_url": "https://openrouter.ai/api/v1",
+            "providers.openrouter.api_key": "or-key",
+            "providers.ollama_cloud.base_url": "https://ollama.com/v1",
+            "providers.ollama_cloud.api_key": "oc-key",
+            "providers.ollama.base_url": "http://localhost:11434",
+            "providers.openai_compatible.base_url": "http://127.0.0.1:1234/v1",
+            "providers.openai_compatible.api_key": "",
+        }
+        return mapping.get(key, default)
+
+    with patch("pocket_agent.system.config.config.get", side_effect=fake_get):
+        or_client = OpenRouterProvider().get_client()
+        oc_client = OllamaCloudProvider().get_client()
+        ol_client = OllamaLocalProvider().get_client()
+        compat_client = OpenAICompatibleCustomProvider().get_client()
+
+    try:
+        assert or_client.timeout.read == DEFAULT_STREAM_READ_TIMEOUT_SEC
+        assert oc_client.timeout.read == DEFAULT_STREAM_READ_TIMEOUT_SEC
+        assert ol_client.timeout.read == DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC
+        assert compat_client.timeout.read == DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC
+    finally:
+        for c in (or_client, oc_client, ol_client, compat_client):
+            asyncio.run(c.close())
+
+
+def test_iter_stream_with_idle_timeout_raises_and_closes_stream():
+    """串流長期無實質事件時應拋出 TimeoutError，並確實關閉底層非同步生成器。"""
+    closed = False
+
+    async def stalled_stream():
+        nonlocal closed
+        try:
+            yield "chunk-1"
+            await asyncio.sleep(5.0)
+            yield "chunk-2"
+        finally:
+            closed = True
+
+    async def _run():
+        items = []
+        with pytest.raises(TimeoutError, match="idle timeout"):
+            async for item in iter_stream_with_idle_timeout(stalled_stream(), 0.05):
+                items.append(item)
+        return items
+
+    collected = asyncio.run(_run())
+    assert collected == ["chunk-1"]
+    assert closed is True

@@ -55,14 +55,15 @@ class MultiStatus:
         table = Table(show_header=False, show_edge=False, box=None)
         table.add_column("Spinner", width=3)
         table.add_column("Name", style="bold cyan", width=15)
-        table.add_column("Status")
+        status_w = max(20, (getattr(self.console, "width", 80) or 80) - 22)
+        table.add_column("Status", no_wrap=True, overflow="ellipsis", max_width=status_w)
 
         completed_word = t("cli.status_completed")
         error_word = t("cli.status_error")
         failed_word = t("cli.status_failed")
 
         for name in self.task_names:
-            state = self._states[name]
+            state = " ".join(str(self._states[name] or "").split())
 
             if "完成" in state or completed_word in state or "✓" in state:
                 icon = Text("✓", style="bold green")
@@ -84,6 +85,13 @@ class MultiStatus:
             self._live.stop()
             self.is_running = False
 
+    def print_above(self, renderable: Any) -> None:
+        """在動態 Live 區塊上方印出已完成訊息，避免與 Live 游標重疊造成殘影。"""
+        if self.is_running:
+            self._live.console.print(renderable)
+        else:
+            self.console.print(renderable)
+
     def update(self, status: str, **kwargs):
         import re
 
@@ -91,7 +99,8 @@ class MultiStatus:
         if match:
             name, real_status = match.groups()
             if name in self._states:
-                self._states[name] = real_status[:80]
+                cleaned = " ".join(real_status.split())
+                self._states[name] = cleaned[:80]
         if self.is_running:
             self._live.update(self._build_table())
 
@@ -1154,7 +1163,15 @@ class CliRenderer:
         if not is_multi:
             self._stop_status()
 
+        def _print_line(renderable: Any = "") -> None:
+            if is_multi and self._active_status is not None:
+                self._active_status.print_above(renderable)
+            else:
+                self.console.print(renderable)
+
         if isinstance(data, dict):
+            from pocket_agent.system.i18n import t
+
             name = data.get("name", "")
             call_id = data.get("call_id", name)
             ok = data.get("ok", True)
@@ -1162,8 +1179,6 @@ class CliRenderer:
 
             info = self._pending_tools.pop(call_id, None)
             if info:
-                from pocket_agent.system.i18n import t
-
                 is_error = status == "error" or not ok
                 if is_error:
                     bullet_color = "bold red"
@@ -1176,7 +1191,7 @@ class CliRenderer:
                     status_note = ""
                 lines = self._format_tool_lines(("● ", bullet_color), info, status_note=status_note)
                 for line in lines:
-                    self.console.print(line)
+                    _print_line(line)
 
             if status == "error" or not ok:
                 if is_multi and info and info.get("sa_name") and self._active_status is not None:
@@ -1211,10 +1226,8 @@ class CliRenderer:
                 else:
                     content = Text(result_text, style="red")
 
-                from pocket_agent.system.i18n import t
-
-                self.console.print()
-                self.console.print(
+                _print_line()
+                _print_line(
                     Panel(
                         content,
                         title=t("cli.tool_failed_title", name=formatted_name),
@@ -1223,6 +1236,8 @@ class CliRenderer:
                         expand=False,
                     )
                 )
+            elif is_multi and info and info.get("sa_name") and self._active_status is not None:
+                self._active_status.update(f"[{info['sa_name']}] {t('cli.status_thinking')}")
 
         is_cancelled = False
         if isinstance(data, dict):

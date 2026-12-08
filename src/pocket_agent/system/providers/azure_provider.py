@@ -95,6 +95,7 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
         timeout = httpx.Timeout(
             timeout=self.timeout_seconds,
             connect=self.connect_timeout_seconds,
+            read=self.read_timeout_seconds,
         )
         http_client = self.build_async_http_client(timeout)
         mod = sys.modules.get(self.__class__.__module__)

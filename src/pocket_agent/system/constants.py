@@ -103,6 +103,7 @@ DEFAULT_ALLOWED_SSRF_DOMAINS: tuple[str, ...] = (
     "raw.githubusercontent.com",
 )  # 預設允許企業代理解析之受信任網域
 DEFAULT_STREAM_READ_TIMEOUT_SEC = 120.0  # LLM SSE 串流單區塊最大閒置讀取逾時秒數
+DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC = 300.0  # 本機推論（Ollama / loopback）串流讀取逾時秒數
 
 # 網站與網路診斷 MCP (netdiag) 限流與安全常數
 NETDIAG_DEFAULT_TIMEOUT_SEC = 10.0  # netdiag 單階段預設逾時秒數
@@ -264,6 +265,8 @@ DEFAULT_AUTO_ROUTE_FINAL_REVIEW = "auto"  # 預設僅於複雜變更任務結束
 DEFAULT_AUTO_ROUTE_FINAL_REVIEW_MIN_ROUNDS = 6  # auto 模式下觸發結尾審查之 Executor 最小工具輪次
 DEFAULT_AUTO_ROUTE_FINAL_REVIEW_MIN_STEPS = 4  # auto 模式下觸發結尾審查之最小計畫步驟數
 DEFAULT_AUTO_ROUTE_FINAL_REVIEW_MIN_FILES = 2  # auto 模式下觸發結尾審查之最小實際異動檔案數
+VALID_AUTO_ROUTE_SUBAGENT_ROLES = ("executor", "planner")
+DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE = "executor"
 MCP_ACTIVATE_TOOL = "activate_mcp_server"  # 按需熱掛載 Lazy MCP 伺服器之內建工具名稱
 GOAL_PROMPT_PREFIX = "[System] 使用者啟動了 /goal 指令。"  # /goal 展開提示詞固定前綴（供標題與歷史回放識別）
 GOAL_TARGET_HEADER = "終極目標：\n"  # /goal 展開提示詞之目標本文分隔標記

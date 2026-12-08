@@ -74,16 +74,19 @@ def test_multistatus_preserves_across_tools_and_deduplicates_labels() -> None:
     multi.is_running = True
     renderer._active_status = multi
 
+    from pocket_agent.system.i18n import t
+
     renderer.event("thinking", "[researcher#1] 正在分析結構")
     renderer.event(
         "tool_start",
         {"call_id": "c1", "name": "researcher#2::read_file", "arguments": '{"path": "a.py"}', "is_safe_read": True},
     )
+    assert "Read (read_file)" in multi._states["researcher#2"]
     renderer.event("tool_done", {"call_id": "c1", "name": "researcher#2::read_file", "ok": True})
 
     assert renderer._active_status is multi
     assert "正在分析結構" in multi._states["researcher#1"]
-    assert "Read (read_file)" in multi._states["researcher#2"]
+    assert multi._states["researcher#2"] == t("cli.status_thinking")
     assert renderer._thinking_buffer == ""
 
     # parallel_subagents_start/done 正確管理自動 MultiStatus 生命週期

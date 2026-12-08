@@ -30,11 +30,13 @@ from pocket_agent.system.constants import (
     DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS,
     DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL,
     DEFAULT_AUTO_ROUTE_REVIEW_MAX_ROUNDS,
+    DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE,
     DEFAULT_REASONING_EFFORT,
     MCP_ACTIVATE_TOOL,
     TOOL_OVERWRITE_REQUIRED_PREFIX,
     TOOL_TARGET_NOT_FOUND_PREFIX,
     VALID_AUTO_ROUTE_FINAL_REVIEWS,
+    VALID_AUTO_ROUTE_SUBAGENT_ROLES,
     VALID_REASONING_EFFORTS,
 )
 
@@ -210,6 +212,14 @@ def normalize_final_review_mode(raw: Any) -> str:
     if cleaned in VALID_AUTO_ROUTE_FINAL_REVIEWS:
         return cleaned
     return DEFAULT_AUTO_ROUTE_FINAL_REVIEW
+
+
+def normalize_subagent_role(raw: Any) -> str:
+    """正規化 Auto-Route 期間子代理預設沿用角色設定；無效值退回預設值。"""
+    cleaned = str(raw or "").strip().lower()
+    if cleaned in VALID_AUTO_ROUTE_SUBAGENT_ROLES:
+        return cleaned
+    return DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE
 
 
 def should_trigger_final_review(mode: str, ctx: FinalReviewContext) -> bool:
@@ -395,6 +405,7 @@ class AutoRouteConfig:
     max_reviews: int = DEFAULT_AUTO_ROUTE_MAX_REVIEWS
     review_interval: int = DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL
     final_review: str = DEFAULT_AUTO_ROUTE_FINAL_REVIEW
+    subagent_role: str = DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE
 
     def __post_init__(self) -> None:
         from pocket_agent.system.providers import SUPPORTED_PROVIDERS
@@ -411,8 +422,14 @@ class AutoRouteConfig:
             raise ValueError(
                 f"無效的 final_review 設定 {self.final_review!r}，必須為 {VALID_AUTO_ROUTE_FINAL_REVIEWS} 之一。"
             )
+        cleaned_subagent_role = str(self.subagent_role or DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE).strip().lower()
+        if cleaned_subagent_role not in VALID_AUTO_ROUTE_SUBAGENT_ROLES:
+            raise ValueError(
+                f"無效的 subagent_role 設定 {self.subagent_role!r}，必須為 {VALID_AUTO_ROUTE_SUBAGENT_ROLES} 之一。"
+            )
         object.__setattr__(self, "provider", cleaned_provider)
         object.__setattr__(self, "final_review", cleaned_final)
+        object.__setattr__(self, "subagent_role", cleaned_subagent_role)
 
     def to_profile_dict(self) -> dict[str, dict[str, str]]:
         return {
@@ -430,6 +447,7 @@ class AutoRouteConfig:
         max_reviews: int | None = None,
         review_interval: int | None = None,
         final_review: str | None = None,
+        subagent_role: str | None = None,
     ) -> "AutoRouteConfig | None":
         if not isinstance(data, dict):
             return None
@@ -452,6 +470,9 @@ class AutoRouteConfig:
             resolved_final = (
                 DEFAULT_AUTO_ROUTE_FINAL_REVIEW if final_review is None else normalize_final_review_mode(final_review)
             )
+            resolved_subagent_role = (
+                DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE if subagent_role is None else normalize_subagent_role(subagent_role)
+            )
             return cls(
                 provider=provider,
                 planner=planner,
@@ -460,6 +481,7 @@ class AutoRouteConfig:
                 max_reviews=resolved_reviews,
                 review_interval=resolved_interval,
                 final_review=resolved_final,
+                subagent_role=resolved_subagent_role,
             )
         except TypeError, ValueError:
             return None
@@ -504,6 +526,7 @@ def load_auto_route_profile(provider: str) -> AutoRouteConfig | None:
         DEFAULT_AUTO_ROUTE_MAX_REPLANS,
     )
     max_reviews, review_interval, final_review = resolve_auto_route_review_settings()
+    subagent_role = resolve_auto_route_subagent_role()
     return AutoRouteConfig.from_profile_dict(
         norm_provider,
         raw_profile,
@@ -511,6 +534,7 @@ def load_auto_route_profile(provider: str) -> AutoRouteConfig | None:
         max_reviews=max_reviews,
         review_interval=review_interval,
         final_review=final_review,
+        subagent_role=subagent_role,
     )
 
 
@@ -533,6 +557,48 @@ def set_auto_route_enabled(enabled: bool) -> None:
     from pocket_agent.system.config import config
 
     config.set("auto_route.enabled", bool(enabled))
+
+
+def resolve_auto_route_subagent_role() -> str:
+    """從設定檔或環境變數解析 Auto-Route 期間子代理預設沿用的角色。"""
+    from pocket_agent.system.config import config
+
+    return normalize_subagent_role(config.get("auto_route.subagent_role", DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE))
+
+
+def resolve_subagent_model_and_effort(
+    *,
+    sub_config: dict[str, Any],
+    parent_reasoning_effort: str,
+    auto_route_cfg: AutoRouteConfig | None = None,
+    active_phase: str | None = None,
+) -> tuple[str | None, str]:
+    """解析子代理實際應使用的 `(model, reasoning_effort)`。
+
+    優先序：
+    1. `.md` 子代理定義檔中的明確 `model` / `reasoning_effort` 覆寫。
+    2. Auto-Route 進行中（Planner 或 Executor 階段）且未覆寫時，依
+       `auto_route_cfg.subagent_role`（預設 `"executor"`）沿用對應角色設定。
+    3. 其餘情況：沿用父代理設定（`model=None` 由 `create_ephemeral_subagent` 繼承）。
+    """
+    explicit_model = str(sub_config.get("model") or "").strip() or None
+    explicit_effort = str(sub_config.get("reasoning_effort") or "").strip().lower() or None
+
+    role_cfg: RoleModelConfig | None = None
+    if auto_route_cfg is not None and active_phase in ("planner", "executor"):
+        role_cfg = (
+            auto_route_cfg.planner
+            if normalize_subagent_role(auto_route_cfg.subagent_role) == "planner"
+            else auto_route_cfg.executor
+        )
+
+    resolved_model = explicit_model if explicit_model is not None else (role_cfg.model if role_cfg else None)
+    resolved_effort = (
+        explicit_effort
+        if explicit_effort is not None
+        else (role_cfg.reasoning_effort if role_cfg else parent_reasoning_effort)
+    )
+    return resolved_model, resolved_effort
 
 
 def resolve_auto_route_max_rounds(role: str) -> int:

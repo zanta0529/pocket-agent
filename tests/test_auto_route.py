@@ -2774,3 +2774,99 @@ def test_cli_review_banners_role_footer_and_usage_command():
         assert state.last_turn_planner_tokens == 0
     finally:
         set_locale(prev_locale)
+
+
+def test_resolve_subagent_model_and_effort_respects_auto_route_subagent_role():
+    """Auto-Route 期間若子代理未覆寫模型，預設依 subagent_role='executor' 沿用輕量角色設定。"""
+    from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig, resolve_subagent_model_and_effort
+
+    cfg_exec = AutoRouteConfig(
+        provider="openrouter",
+        planner=RoleModelConfig(model="heavy-planner", reasoning_effort="high"),
+        executor=RoleModelConfig(model="fast-executor", reasoning_effort="medium"),
+        subagent_role="executor",
+    )
+    assert resolve_subagent_model_and_effort(
+        sub_config={},
+        parent_reasoning_effort="high",
+        auto_route_cfg=cfg_exec,
+        active_phase="planner",
+    ) == ("fast-executor", "medium")
+
+    cfg_plan = AutoRouteConfig(
+        provider="openrouter",
+        planner=RoleModelConfig(model="heavy-planner", reasoning_effort="high"),
+        executor=RoleModelConfig(model="fast-executor", reasoning_effort="medium"),
+        subagent_role="planner",
+    )
+    assert resolve_subagent_model_and_effort(
+        sub_config={},
+        parent_reasoning_effort="high",
+        auto_route_cfg=cfg_plan,
+        active_phase="planner",
+    ) == ("heavy-planner", "high")
+
+    assert resolve_subagent_model_and_effort(
+        sub_config={"model": "custom-sub", "reasoning_effort": "low"},
+        parent_reasoning_effort="high",
+        auto_route_cfg=cfg_exec,
+        active_phase="planner",
+    ) == ("custom-sub", "low")
+
+    assert resolve_subagent_model_and_effort(
+        sub_config={},
+        parent_reasoning_effort="high",
+        auto_route_cfg=None,
+        active_phase=None,
+    ) == (None, "high")
+
+
+def test_read_document_rejects_remote_url_with_read_url_content_hint():
+    """read_document 遇到 http(s) URL 時應提早拒絕並引導改用 read_url_content。"""
+    from pocket_agent.tools.document import call_document_tool
+
+    res = call_document_tool("read_document", {"path": "https://example.com/report.pdf"})
+    assert res.startswith("[ERROR]")
+    assert "read_url_content" in res
+
+
+def test_multi_status_updates_on_tool_done_and_prints_above():
+    """平行子代理工具完成後應透過 print_above 印出並將該列狀態重置為思考中。"""
+    from io import StringIO
+    from unittest.mock import Mock
+
+    from rich.console import Console
+
+    from pocket_agent.frontend.cli.render import CliRenderer, MultiStatus
+    from pocket_agent.system.i18n import get_locale, set_locale, t
+
+    prev_locale = get_locale()
+    set_locale("zh_TW")
+    try:
+        console = Console(file=StringIO(), force_terminal=False, no_color=True, width=100)
+        renderer = CliRenderer(console)
+        ms = MultiStatus("平行執行中", ["researcher#1", "researcher#2"], console)
+        ms.is_running = True
+        ms.print_above = Mock()
+        ms.update("[researcher#1] 執行 search_web…")
+        renderer._active_status = ms
+
+        renderer._pending_tools.clear()
+        renderer.event(
+            "tool_start",
+            {
+                "call_id": "call-1",
+                "name": "researcher#1::search_web",
+                "arguments": '{"query": "quantum"}',
+                "is_safe_read": True,
+            },
+        )
+        assert "search_web" in ms._states["researcher#1"]
+        renderer.event(
+            "tool_done", {"name": "researcher#1::search_web", "call_id": "call-1", "ok": True, "status": "ok"}
+        )
+
+        ms.print_above.assert_called()
+        assert ms._states["researcher#1"] == t("cli.status_thinking")
+    finally:
+        set_locale(prev_locale)
