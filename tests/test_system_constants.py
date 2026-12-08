@@ -18,6 +18,8 @@ def test_default_config_maps_to_constants():
     assert sys_cfg["repo_map_budget"] == constants.DEFAULT_REPO_MAP_BUDGET_TOKENS
     assert sys_cfg["max_tool_rounds"] == constants.DEFAULT_MAX_TOOL_ROUNDS
     assert sys_cfg["untrusted_content_escalate"] == constants.DEFAULT_UNTRUSTED_CONTENT_ESCALATE
+    assert sys_cfg["max_truncated_turns"] == constants.DEFAULT_MAX_TRUNCATED_TURNS
+    assert sys_cfg["git_snapshot_enabled"] == constants.DEFAULT_GIT_SNAPSHOT_ENABLED
     assert config.DEFAULT_CONFIG["auto_route"]["max_replans"] == constants.DEFAULT_AUTO_ROUTE_MAX_REPLANS
     assert config.DEFAULT_CONFIG["auto_route"]["planner_max_rounds"] == constants.DEFAULT_AUTO_ROUTE_PLANNER_MAX_ROUNDS
     assert (

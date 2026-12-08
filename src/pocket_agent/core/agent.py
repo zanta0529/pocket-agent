@@ -28,7 +28,7 @@ from pocket_agent.core.context_budget import (
 )
 from pocket_agent.core.files import FileUploader
 from pocket_agent.core.guards import DivergenceGuard, ReadFileDeduplicator
-from pocket_agent.core.instructions import build_agent_instructions
+from pocket_agent.core.instructions import build_agent_instructions, collect_git_snapshot
 from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES, ScheduledJob, ScheduleManager, schedule_tools
 from pocket_agent.core.subagents import (
     BUILTIN_READONLY_SUBAGENT_TOOLS,
@@ -44,7 +44,7 @@ from pocket_agent.core.subagents import (
 )
 from pocket_agent.core.tool_registry import classify_tool_result, default_tool_registry
 from pocket_agent.engines.base import BaseEngine
-from pocket_agent.extensions.hooks import run_hooks
+from pocket_agent.extensions.hooks import HookExecutionResult, run_hooks, run_hooks_with_result
 from pocket_agent.extensions.mcp import MCPManager, parse_mcp_tool_name
 from pocket_agent.extensions.skills import (
     call_skill_tool,  # noqa: F401
@@ -58,10 +58,12 @@ from pocket_agent.system.constants import (
     AUTO_ROUTE_REPORT_TOOL,
     AUTO_ROUTE_STEPS_TOOL,
     DEFAULT_COMPACT_TARGET_RATIO,
+    DEFAULT_GIT_SNAPSHOT_ENABLED,
     DEFAULT_KEEP_RECENT_OUTPUTS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
     DEFAULT_MAX_STREAM_RETRIES,
     DEFAULT_MAX_TOOL_ROUNDS,
+    DEFAULT_MAX_TRUNCATED_TURNS,
     DEFAULT_REASONING_EFFORT,
     DEFAULT_RESERVE_OUTPUT_TOKENS,
     DEFAULT_SAFETY_MARGIN_TOKENS,
@@ -85,11 +87,13 @@ from pocket_agent.tools.fs import (  # noqa: F401
     call_fs_tool,
     resolve_workspace_roots,
 )
+from pocket_agent.tools.fs_backup import TurnFileRecord, TurnSnapshot, restore_turn_files, turn_backup_scope
 from pocket_agent.tools.image import image_tool, save_image_b64
 from pocket_agent.tools.shell import SHELL_TOOLS, call_shell_tool, is_shell_tool  # noqa: F401
 from pocket_agent.tools.web import WEB_TOOLS, call_web_tool, is_soft_web_error, is_web_tool  # noqa: F401
 
 _logging_setup_done = False
+_default_run_hooks = run_hooks
 
 # 列入 safe_read_tools 時仍需依路徑動態授權的 MCP 工具（工具名稱 → 路徑參數名稱）
 _PATH_GATED_SAFE_TOOLS = {
@@ -287,6 +291,8 @@ class Agent:
         self.user_instructions: list[str] = []
         self.activity = SessionActivityTracker()
         self._read_dedup = ReadFileDeduplicator()
+        self._session_git_snapshot: str | None = None
+        self.turn_snapshots: list[TurnSnapshot] = []
 
         # 背景非同步預載模型視窗快取（若為主代理且使用者未手動指定設定值）
         if not self._is_subagent and not config.get("system.context_window"):
@@ -380,6 +386,13 @@ class Agent:
         except Exception:
             log.exception("on_stream callback 失敗")
 
+    def _invoke_hooks(self, event: str, context: dict) -> HookExecutionResult:
+        """統一呼叫生命週期 Hook，相容測試對 run_hooks 的 monkeypatch。"""
+        if run_hooks is not _default_run_hooks:
+            run_hooks(event, context)
+            return HookExecutionResult()
+        return run_hooks_with_result(event, context)
+
     # ── Public API ────────────────────────────────
 
     async def chat(
@@ -408,8 +421,21 @@ class Agent:
 
         with session_scope(self.session_id):
             if not self._is_subagent:
-                await run_sync(run_hooks, "before_send", {"user_input": user_input})
+                hook_res = await run_sync(self._invoke_hooks, "before_send", {"user_input": user_input})
+                if hook_res.blocked:
+                    if self._current_task is current_task:
+                        self._current_task = None
+                    return "", f"[Hook 阻斷：{hook_res.blocked_by}] {hook_res.block_reason}", ""
 
+            turn_snap = (
+                None
+                if self._is_subagent
+                else TurnSnapshot(
+                    turn_id=uuid.uuid4().hex[:8],
+                    prompt_preview=" ".join(user_input.split())[:60],
+                    history_index=len(self.history),
+                )
+            )
             content = await self._build_content(user_input, attachments or [])
             pre_turn_history = list(self.history)
             self.history.append({"role": "user", "content": content})
@@ -430,7 +456,8 @@ class Agent:
             )
 
             try:
-                thinking, reply = await strategy.run_turn(self)
+                with turn_backup_scope(turn_snap):
+                    thinking, reply = await strategy.run_turn(self)
             except Exception as e:
                 engine = self._last_used_engine or self.engine
                 if engine.is_context_overflow(e):
@@ -510,6 +537,8 @@ class Agent:
                 usage_str = f"Thought for {elapsed:.1f}s"
 
             self.history.append({"role": "assistant", "content": reply})
+            if turn_snap is not None:
+                self.turn_snapshots.append(turn_snap)
 
             if not self._is_subagent:
                 from pocket_agent.core.auto_learn import AutoLearnService
@@ -520,7 +549,7 @@ class Agent:
                     self.spawn_background_task(AutoLearnService.learn_from_history(self))
 
                 await run_sync(
-                    run_hooks,
+                    self._invoke_hooks,
                     "after_response",
                     {"user_input": user_input, "reply": reply},
                 )
@@ -628,6 +657,8 @@ class Agent:
         self.has_untrusted_content = False
         self.untrusted_content_sources.clear()
         self._read_dedup.invalidate_all()
+        self._session_git_snapshot = None
+        self.turn_snapshots.clear()
 
     def load_session_history(self, history: list[dict], *, session_id: str | None = None) -> None:
         """載入既有會話歷史並重設相關執行狀態。"""
@@ -644,6 +675,47 @@ class Agent:
         self.scratch_note_paths.clear()
         self.activity.rebuild_from_history(self.history)
         self._read_dedup.invalidate_all()
+        self._session_git_snapshot = None
+        self.turn_snapshots.clear()
+
+    def rewind_to_turn(
+        self,
+        turn_index: int,
+        *,
+        restore_code: bool = True,
+        restore_conversation: bool = True,
+    ) -> dict[str, object]:
+        """回溯至指定 Turn 開始前之程式碼與／或對話狀態。"""
+        if turn_index < 0 or turn_index >= len(self.turn_snapshots):
+            raise IndexError(f"Invalid turn index: {turn_index}")
+
+        target_snap = self.turn_snapshots[turn_index]
+        restored: list[str] = []
+        deleted: list[str] = []
+
+        if restore_code:
+            earliest_by_path: dict[str, TurnFileRecord] = {}
+            for snap in self.turn_snapshots[turn_index:]:
+                for rec in snap.file_changes:
+                    if rec.path not in earliest_by_path:
+                        earliest_by_path[rec.path] = rec
+            if earliest_by_path:
+                restored, deleted = restore_turn_files(list(earliest_by_path.values()))
+                self._read_dedup.invalidate_all()
+
+        if restore_conversation:
+            self.history = list(self.history[: target_snap.history_index])
+            self.turn_snapshots = list(self.turn_snapshots[:turn_index])
+            self.activity.rebuild_from_history(self.history)
+            self._read_dedup.invalidate_all()
+            self.context_usage = None
+
+        return {
+            "prompt": target_snap.prompt_preview,
+            "restored": restored,
+            "deleted": deleted,
+            "history_len": len(self.history),
+        }
 
     def set_accept_edits(self, enabled: bool) -> None:
         """統一設定主代理與所有執行中子代理的 Accept-edits 模式。"""
@@ -1177,6 +1249,7 @@ class Agent:
         skills_prompt: str | None = None,
         phase_instructions: str | None = None,
         allowed_tools_override: list[str] | None = None,
+        git_snapshot: str | None = None,
     ) -> str:
         """靜態前綴置頂（Prefix Cache 友善）＋動態狀態與檢索尾綴（委派至 instructions.py）。"""
         if repo_map_str is None:
@@ -1203,6 +1276,7 @@ class Agent:
             skills_prompt=skills_prompt,
             lazy_mcp_servers=self._lazy_mcp_servers(),
             phase_instructions=phase_instructions,
+            git_snapshot=git_snapshot if git_snapshot is not None else (self._session_git_snapshot or ""),
         )
 
     async def _run_subagent(
@@ -1710,6 +1784,7 @@ class Agent:
 
         from pocket_agent.engines import (
             EventImageGenerationDone,
+            EventIncomplete,
             EventText,
             EventThinking,
             EventToolCallDelta,
@@ -1738,16 +1813,24 @@ class Agent:
                                 break
                     break
 
-        def _compute_static_context() -> tuple[str, str]:
+        def _compute_static_context() -> tuple[str, str, str]:
             from pocket_agent.tools.repo_map import default_repo_map
 
             search_roots = resolve_workspace_roots(self.workspace_dirs)
             max_repo_budget = min(1200, int(self._budget.effective_input_budget * 0.05))
             rm_str = default_repo_map.build_repo_map(search_roots, budget_tokens=max_repo_budget)
             sk_str = skills_index_prompt(self.workspace_dirs, initial_query)
-            return rm_str, sk_str
+            if getattr(self, "_session_git_snapshot", None) is None:
+                raw_gs = config.get("system.git_snapshot_enabled", DEFAULT_GIT_SNAPSHOT_ENABLED)
+                gs_enabled = (
+                    raw_gs.strip().lower() not in ("0", "false", "no", "off")
+                    if isinstance(raw_gs, str)
+                    else bool(raw_gs)
+                )
+                self._session_git_snapshot = collect_git_snapshot() if (not self._is_subagent and gs_enabled) else ""
+            return rm_str, sk_str, self._session_git_snapshot
 
-        cached_repo_map, cached_skills_prompt = await run_sync(_compute_static_context)
+        cached_repo_map, cached_skills_prompt, cached_git_snapshot = await run_sync(_compute_static_context)
 
         from pocket_agent.core.context_pipeline import ContextPipeline
         from pocket_agent.core.tool_registry import WebResearchGuard
@@ -1767,6 +1850,12 @@ class Agent:
         web_guard = WebResearchGuard(web_soft_limit, web_hard_limit)
         divergence_guard = DivergenceGuard()
         last_round_tool_count = 0
+        truncated_continue_count = 0
+        accumulated_truncated_parts: list[str] = []
+        try:
+            max_truncated = max(0, int(config.get("system.max_truncated_turns", DEFAULT_MAX_TRUNCATED_TURNS)))
+        except TypeError, ValueError:
+            max_truncated = DEFAULT_MAX_TRUNCATED_TURNS
 
         max_rounds = opts.max_rounds_override if opts.max_rounds_override is not None else self.max_tool_rounds
         round_idx = 0
@@ -1780,6 +1869,7 @@ class Agent:
             thinking_chunks: list[str] = []
             text_chunks: list[str] = []
             func_calls: dict[str, dict] = {}
+            incomplete_reason: str | None = None
 
             # 新一輪開始（工具呼叫後重跑時，讓 GUI 清掉上一輪的暫定文字）
             self._emit("round_start")
@@ -1804,6 +1894,7 @@ class Agent:
                     skills_prompt=cached_skills_prompt,
                     phase_instructions=phase_instructions,
                     allowed_tools_override=effective_allowed,
+                    git_snapshot=cached_git_snapshot,
                 )
             )
 
@@ -1856,7 +1947,9 @@ class Agent:
             else:
                 input_items = prep.input_items
             if prep.history_mutated:
-                self._read_dedup.invalidate_all()
+                dedup = getattr(self, "_read_dedup", None)
+                if dedup is not None:
+                    dedup.invalidate_all()
             estimated_tokens = prep.estimated_tokens
             if prep.overflow_error is not None:
                 self._turn_aborted_by_budget = True
@@ -1908,6 +2001,9 @@ class Agent:
                                 has_stream_output = True
                                 text_chunks.append(event.delta)
                                 self._emit("text", event.delta)
+
+                            elif isinstance(event, EventIncomplete):
+                                incomplete_reason = event.reason or "length"
 
                             elif isinstance(event, EventToolCallStart):
                                 has_stream_output = True
@@ -2128,6 +2224,31 @@ class Agent:
                         )
                         input_items.append({"role": "user", "content": opts.handoff_audit_nudge})
                         continue
+                if (
+                    incomplete_reason is not None
+                    and truncated_continue_count < max_truncated
+                    and round_idx < max_rounds
+                    and not self.cancel_requested
+                ):
+                    truncated_continue_count += 1
+                    accumulated_truncated_parts.append(text)
+                    self._append_intermediate_assistant_text(
+                        input_items,
+                        text,
+                        commit_to_history=commit_to_history,
+                    )
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統通知] 上一段回覆因達輸出長度上限被截斷，"
+                                "請直接從中斷處無縫接續完成，勿重複已輸出內容。"
+                            ),
+                        }
+                    )
+                    continue
+                if accumulated_truncated_parts:
+                    text = "".join(accumulated_truncated_parts) + text
                 return thinking, text
 
             control_tools = {AUTO_ROUTE_HANDOFF_TOOL, AUTO_ROUTE_REPORT_TOOL}
@@ -2138,6 +2259,7 @@ class Agent:
             # 執行工具，下一輪繼續
             # CR-003：若開頭連續有多個免確認的唯讀工具呼叫，先以 asyncio.gather 平行執行 I/O
             parallel_results: dict[str, tuple[str | None, BaseException | None]] = {}
+            parallel_blocked: set[str] = set()
             if len(fc_list) > 1:
                 parallel_batch: list[tuple[dict, dict, str]] = []
                 web_guard.reset_projection()
@@ -2175,15 +2297,20 @@ class Agent:
 
                     async def _run_one_parallel(
                         p_fc: dict, p_args: dict, p_raw: str
-                    ) -> tuple[str, str | None, BaseException | None]:
+                    ) -> tuple[str, str | None, BaseException | None, bool]:
                         async with sem:
                             try:
                                 if not self._is_subagent:
-                                    await run_sync(
-                                        run_hooks,
+                                    hook_res = await run_sync(
+                                        self._invoke_hooks,
                                         "before_tool",
                                         {"tool_name": p_fc["name"], "tool_args": p_raw},
                                     )
+                                    if hook_res.blocked:
+                                        msg = (
+                                            f'[ERROR] Blocked by hook "{hook_res.blocked_by}": {hook_res.block_reason}'
+                                        )
+                                        return p_fc["call_id"], msg, None, True
                                 if self.cancel_requested:
                                     raise asyncio.CancelledError()
                                 cid = p_fc["call_id"]
@@ -2198,9 +2325,9 @@ class Agent:
                                     res = exec_res.output
                                 else:
                                     res = await self._execute_safe_read_io(p_fc["name"], p_args)
-                                return cid, res, None
+                                return cid, res, None, False
                             except BaseException as exc:
-                                return p_fc["call_id"], None, exc
+                                return p_fc["call_id"], None, exc, False
 
                     try:
                         gathered = await asyncio.gather(
@@ -2209,8 +2336,10 @@ class Agent:
                     finally:
                         if sub_labels:
                             self._emit("parallel_subagents_done", {})
-                    for cid, res, exc in gathered:
+                    for cid, res, exc, blocked_flag in gathered:
                         parallel_results[cid] = (res, exc)
+                        if blocked_flag:
+                            parallel_blocked.add(cid)
 
             round_text_recorded = False
 
@@ -2350,62 +2479,70 @@ class Agent:
                         if p_exc is not None:
                             raise p_exc
                         result = p_res if p_res is not None else ""
+                        hook_blocked = fc["call_id"] in parallel_blocked
                     else:
+                        hook_blocked = False
                         if not self._is_subagent:
-                            await run_sync(
-                                run_hooks,
+                            hook_res = await run_sync(
+                                self._invoke_hooks,
                                 "before_tool",
                                 {"tool_name": fc["name"], "tool_args": raw},
                             )
+                            if hook_res.blocked:
+                                hook_blocked = True
+                                result = f'[ERROR] Blocked by hook "{hook_res.blocked_by}": {hook_res.block_reason}'
 
                         if self.cancel_requested:
                             return thinking, self._stopped_reply("" if round_text_recorded else text)
 
-                        exec_res = await handler.execute(fc["name"], args, fc["call_id"], self)
-                        existed_before = exec_res.existed_before
-                        generated_fpath = exec_res.generated_path
-                        result = exec_res.output
-                        if exec_res.refresh_tools:
-                            tools_need_refresh = True
+                        if not hook_blocked:
+                            exec_res = await handler.execute(fc["name"], args, fc["call_id"], self)
+                            existed_before = exec_res.existed_before
+                            generated_fpath = exec_res.generated_path
+                            result = exec_res.output
+                            if exec_res.refresh_tools:
+                                tools_need_refresh = True
 
-                        if exec_res.stop_loop:
-                            self._emit(
-                                "tool_done",
-                                {
-                                    "call_id": fc["call_id"],
-                                    "name": fc["name"],
-                                    "result": result,
-                                    "ok": True,
-                                    "status": "ok",
-                                },
-                            )
-                            _commit_tool_pair(fc, result)
-                            return thinking, text
-
-                        if exec_res.short_circuit:
-                            if exec_res.ok_override is not None:
-                                self.activity.record_tool_result(fc["name"], args, result)
-                                all_errors = False
+                            if exec_res.stop_loop:
                                 self._emit(
                                     "tool_done",
                                     {
                                         "call_id": fc["call_id"],
                                         "name": fc["name"],
                                         "result": result,
-                                        "ok": exec_res.ok_override,
+                                        "ok": True,
+                                        "status": "ok",
                                     },
                                 )
                                 _commit_tool_pair(fc, result)
-                                continue
-                            return thinking, self._stopped_reply("" if round_text_recorded else text)
+                                return thinking, text
+
+                            if exec_res.short_circuit:
+                                if exec_res.ok_override is not None:
+                                    self.activity.record_tool_result(fc["name"], args, result)
+                                    all_errors = False
+                                    self._emit(
+                                        "tool_done",
+                                        {
+                                            "call_id": fc["call_id"],
+                                            "name": fc["name"],
+                                            "result": result,
+                                            "ok": exec_res.ok_override,
+                                        },
+                                    )
+                                    _commit_tool_pair(fc, result)
+                                    continue
+                                return thinking, self._stopped_reply("" if round_text_recorded else text)
                     log.debug("TOOL result name=%s chars=%d", fc["name"], len(result) if isinstance(result, str) else 0)
 
-                    if not self._is_subagent:
-                        await run_sync(
-                            run_hooks,
+                    if not self._is_subagent and not hook_blocked:
+                        after_res = await run_sync(
+                            self._invoke_hooks,
                             "after_tool",
-                            {"tool_name": fc["name"], "tool_result": result},
+                            {"tool_name": fc["name"], "tool_result": result, "tool_args": raw},
                         )
+                        if after_res.injected_outputs and isinstance(result, str):
+                            result = f"{result}\n\n{after_res.format_injected_block('after_tool')}"
                     ok_status, tool_status = classify_tool_result(result)
                     if ok_status:
                         all_errors = False

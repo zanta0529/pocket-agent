@@ -9,6 +9,10 @@ import shutil
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pocket_agent.core.cancellation import check_cancelled
@@ -18,6 +22,80 @@ from pocket_agent.system.constants import TIME_MACHINE_BACKUP_MAX_BYTES
 log = logging.getLogger("pocket-agent")
 
 BACKUP_MAP_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class TurnFileRecord:
+    """單一 Turn 內首次修改某檔案前之原始狀態紀錄（Memento）。"""
+
+    path: str
+    existed_before: bool
+    backup_path: str | None = None
+
+
+@dataclass
+class TurnSnapshot:
+    """單一對話輪次（Prompt Turn）的程式碼與對話位置快照。"""
+
+    turn_id: str
+    prompt_preview: str
+    history_index: int
+    file_changes: list[TurnFileRecord] = field(default_factory=list)
+    _recorded_paths: set[str] = field(default_factory=set, repr=False)
+
+    def record_file_once(self, target: Path, *, existed_before: bool, backup_path: Path | None) -> None:
+        """同一 Turn 內對同一檔案僅記錄首次修改前的原始狀態。"""
+        resolved_str = str(target.expanduser().resolve(strict=False))
+        if resolved_str in self._recorded_paths:
+            return
+        self._recorded_paths.add(resolved_str)
+        self.file_changes.append(
+            TurnFileRecord(
+                path=resolved_str,
+                existed_before=bool(existed_before),
+                backup_path=str(backup_path.resolve(strict=False)) if backup_path is not None else None,
+            )
+        )
+
+
+_active_turn_snapshot: ContextVar[TurnSnapshot | None] = ContextVar("pocket_agent_turn_snapshot", default=None)
+
+
+@contextmanager
+def turn_backup_scope(snapshot: TurnSnapshot | None) -> Iterator[None]:
+    """於單一 Turn 執行期間綁定作用中之 TurnSnapshot，離開時自動還原。"""
+    token = _active_turn_snapshot.set(snapshot)
+    try:
+        yield
+    finally:
+        _active_turn_snapshot.reset(token)
+
+
+def record_active_turn_file(target: Path, *, existed_before: bool, backup_path: Path | None) -> None:
+    """若目前處於 TurnSnapshot 作用域內，記錄該檔案首次修改前之狀態。"""
+    snap = _active_turn_snapshot.get()
+    if snap is not None:
+        snap.record_file_once(target, existed_before=existed_before, backup_path=backup_path)
+
+
+def restore_turn_files(records: list[TurnFileRecord]) -> tuple[list[str], list[str]]:
+    """依 TurnFileRecord 清單還原舊檔或刪除該輪新建檔案，回傳 (restored, deleted)。"""
+    restored: list[str] = []
+    deleted: list[str] = []
+    for rec in records:
+        target = Path(rec.path)
+        if rec.existed_before:
+            if rec.backup_path:
+                bk = Path(rec.backup_path)
+                if bk.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(bk, target)
+                    restored.append(rec.path)
+        else:
+            if target.exists() and target.is_file():
+                target.unlink()
+                deleted.append(rec.path)
+    return restored, deleted
 
 
 def write_backup_map_atomic(mapping_file: Path, mapping: dict[str, str]) -> None:
@@ -47,13 +125,13 @@ def is_current_workspace_scratch_target(target: Path) -> bool:
         return False
 
 
-def backup_file(target: Path) -> None:
-    """時光機機制：在修改檔案前進行無感備份 (Native I/O)，不觸發 Shell 子行程。"""
+def backup_file(target: Path) -> Path | None:
+    """時光機機制：在修改檔案前進行無感備份 (Native I/O)，回傳備份路徑或 None。"""
     check_cancelled()
     if not target.exists() or not target.is_file():
-        return
+        return None
     if is_current_workspace_scratch_target(target):
-        return
+        return None
 
     try:
         fsize = target.stat().st_size
@@ -64,7 +142,7 @@ def backup_file(target: Path) -> None:
                 TIME_MACHINE_BACKUP_MAX_BYTES,
                 target,
             )
-            return
+            return None
 
         user_root = paths.user_dir()
         backup_dir = user_root / "backups"
@@ -100,6 +178,8 @@ def backup_file(target: Path) -> None:
 
             mapping[str(target.resolve())] = str(backup_path.resolve())
             write_backup_map_atomic(mapping_file, mapping)
+        return backup_path
 
     except Exception as e:
         log.warning("Time Machine: 備份檔案失敗 (%s): %s", target, e)
+        return None
