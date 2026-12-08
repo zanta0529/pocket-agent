@@ -1,6 +1,7 @@
 import contextlib
 import io
 import logging
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,14 +21,18 @@ DOCUMENT_TOOLS = [
         "type": "function",
         "name": "read_document",
         "description": (
-            "Read and extract text from binary document files (.pdf, .docx, .pptx). "
+            "Read and extract text from LOCAL workspace binary document files (.pdf, .docx, .pptx). "
+            "Do NOT pass http:// or https:// URLs (use `read_url_content` for remote URLs). "
             "Supports optional start_page/end_page (1-based, for .pdf pages and .pptx slides) "
             "and char_offset (0-based) to paginate or continue reading large documents."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Absolute or relative path to the document file."},
+                "path": {
+                    "type": "string",
+                    "description": "Local workspace absolute or relative path to the document file (not an HTTP URL).",
+                },
                 "start_page": {
                     "type": "integer",
                     "description": "Optional 1-based starting page (.pdf) or slide (.pptx).",
@@ -259,6 +264,9 @@ def call_document_tool(name: str, args: dict, workspace_dirs: list[str] | None =
     path_str = args.get("path")
     if not path_str:
         return f"[ERROR] {t('document_tool.missing_path')}"
+
+    if re.match(r"^\s*https?:/", str(path_str), re.IGNORECASE):
+        return f"[ERROR] {t('document_tool.url_not_supported', path=path_str)}"
 
     try:
         start_page = _coerce_optional_int(args.get("start_page"), "start_page", min_value=1)

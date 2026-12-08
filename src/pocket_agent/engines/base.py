@@ -1,8 +1,12 @@
+import asyncio
 import logging
 import re
 import time
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Optional
+
+from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
 
 log = logging.getLogger("pocket-agent")
 
@@ -194,6 +198,8 @@ class BaseEngine:
     supports_header_quota: bool = False
     # 能力旗標：是否支援傳遞 reasoning_effort 推理強度參數（由各 Adapter 覆寫）
     supports_reasoning_effort: bool = False
+    # 串流事件閒置逾時秒數（避免僅收到心跳或空白片段而無限掛住；None 代表不額外限時）
+    stream_idle_timeout_sec: float | None = DEFAULT_STREAM_READ_TIMEOUT_SEC
 
     # (provider, base_url, model) -> (window_tokens, expire_ts)
     _context_window_cache: dict[tuple[str, str, str], tuple[int, float]] = {}
@@ -809,3 +815,28 @@ class BaseEngine:
             return await existing.get(url, headers=headers, timeout=timeout)
         async with httpx.AsyncClient(timeout=timeout) as http_client:
             return await http_client.get(url, headers=headers)
+
+
+async def iter_stream_with_idle_timeout(
+    stream: AsyncGenerator[Any, None],
+    idle_timeout_sec: float | None,
+) -> AsyncGenerator[Any, None]:
+    """包裝引擎事件串流，防止長期僅收到 SSE 心跳或無實質事件時無限掛起。"""
+    if idle_timeout_sec is None or idle_timeout_sec <= 0:
+        async with aclosing(stream):
+            async for event in stream:
+                yield event
+        return
+
+    async with aclosing(stream):
+        aiter = stream.__aiter__()
+        while True:
+            try:
+                event = await asyncio.wait_for(aiter.__anext__(), timeout=idle_timeout_sec)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(
+                    f"LLM stream idle timeout: no meaningful event received within {idle_timeout_sec:.0f}s"
+                ) from exc
+            yield event

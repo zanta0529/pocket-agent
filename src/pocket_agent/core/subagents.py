@@ -319,13 +319,21 @@ class BackgroundSubagentManager:
         if not loop.is_running():
             raise RuntimeError("asyncio 事件迴圈尚未啟動，無法建立背景工作。")
 
+        from pocket_agent.core.routing import resolve_subagent_model_and_effort
+
         job_id = f"bg-{uuid.uuid4().hex[:6]}"
         sys_prompt = sub_config.get("system_prompt") or sub_config.get("prompt", "You are a helpful assistant.")
+        sub_model, sub_effort = resolve_subagent_model_and_effort(
+            sub_config=sub_config,
+            parent_reasoning_effort=self._parent.reasoning_effort,
+            auto_route_cfg=getattr(self._parent, "auto_route", None),
+            active_phase=getattr(self._parent, "_active_phase", None),
+        )
         sub = self._parent.create_ephemeral_subagent(
             system_prompt=sys_prompt,
-            model=sub_config.get("model"),
+            model=sub_model,
             allowed_tools=readonly_tools,
-            reasoning_effort=sub_config.get("reasoning_effort") or self._parent.reasoning_effort,
+            reasoning_effort=sub_effort,
             max_tool_rounds=sub_config.get("max_tool_rounds"),
         )
         # 背景子代理強制唯讀無互動，絕不搶佔終端機 stdin

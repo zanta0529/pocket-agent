@@ -13,7 +13,13 @@ from typing import TYPE_CHECKING
 from openai import AsyncOpenAI
 
 if TYPE_CHECKING:
-    from pocket_agent.core.routing import AutoRouteConfig, LoopRunOptions, PhaseSignal, PlanStepTracker
+    from pocket_agent.core.routing import (
+        AutoRouteConfig,
+        AutoRouteUsageStats,
+        LoopRunOptions,
+        PhaseSignal,
+        PlanStepTracker,
+    )
 
 from pocket_agent.core.activity import SessionActivityTracker
 from pocket_agent.core.cancellation import run_sync
@@ -44,7 +50,7 @@ from pocket_agent.core.subagents import (
 )
 from pocket_agent.core.tool_profiles import ToolProfileSpec, normalize_tool_profile, resolve_tool_profile
 from pocket_agent.core.tool_registry import classify_tool_result, default_tool_registry
-from pocket_agent.engines.base import BaseEngine
+from pocket_agent.engines.base import BaseEngine, iter_stream_with_idle_timeout
 from pocket_agent.extensions.hooks import HookExecutionResult, run_hooks, run_hooks_with_result
 from pocket_agent.extensions.mcp import MCPManager, parse_mcp_tool_name
 from pocket_agent.extensions.skills import (
@@ -233,7 +239,14 @@ class Agent:
         self._phase_signal: PhaseSignal | None = None
         self._plan_steps: PlanStepTracker | None = None
         self._last_loop_hit_round_limit: bool = False
+        self._last_loop_tool_rounds: int = 0
+        self._last_loop_mutating_executed: bool = False
+        self._last_loop_mutated_files: tuple[str, ...] = ()
         self.last_turn_route_summary: str = ""
+        from pocket_agent.core.routing import AutoRouteUsageStats
+
+        self.last_turn_role_usage: AutoRouteUsageStats | None = None
+        self.session_role_usage: AutoRouteUsageStats = AutoRouteUsageStats()
         self.mcp = mcp
         self._is_subagent = is_subagent
         self.allowed_tools = allowed_tools
@@ -450,13 +463,11 @@ class Agent:
             self._phase_signal = None
             self._plan_steps = None
 
-            from pocket_agent.core.routing import AutoRouteStrategy, SingleModelStrategy
+            from pocket_agent.core.routing import AutoRouteStrategy, AutoRouteUsageStats, SingleModelStrategy
 
-            strategy = (
-                AutoRouteStrategy(self.auto_route)
-                if self.auto_route is not None and not self._is_subagent
-                else SingleModelStrategy()
-            )
+            use_auto_route = self.auto_route is not None and not self._is_subagent
+            self.last_turn_role_usage = AutoRouteUsageStats() if use_auto_route else None
+            strategy = AutoRouteStrategy(self.auto_route) if use_auto_route else SingleModelStrategy()
 
             try:
                 with turn_backup_scope(turn_snap):
@@ -653,6 +664,36 @@ class Agent:
         """更新目前會話 ID。"""
         self.session_id = session_id
 
+    def _reset_role_usage_tracking(self) -> None:
+        from pocket_agent.core.routing import AutoRouteUsageStats
+
+        self.last_turn_role_usage = None
+        self.session_role_usage = AutoRouteUsageStats()
+
+    def _record_phase_call(self, phase_name: str | None) -> None:
+        if not phase_name:
+            return
+        from pocket_agent.core.routing import AutoRouteUsageStats
+
+        turn_usage = getattr(self, "last_turn_role_usage", None)
+        if isinstance(turn_usage, AutoRouteUsageStats):
+            turn_usage.record_call(phase_name)
+        sess_usage = getattr(self, "session_role_usage", None)
+        if isinstance(sess_usage, AutoRouteUsageStats):
+            sess_usage.record_call(phase_name)
+
+    def _record_phase_usage(self, phase_name: str | None, total_tokens: int, input_tokens: int) -> None:
+        if not phase_name:
+            return
+        from pocket_agent.core.routing import AutoRouteUsageStats
+
+        turn_usage = getattr(self, "last_turn_role_usage", None)
+        if isinstance(turn_usage, AutoRouteUsageStats):
+            turn_usage.record_usage(phase_name, total_tokens=total_tokens, input_tokens=input_tokens)
+        sess_usage = getattr(self, "session_role_usage", None)
+        if isinstance(sess_usage, AutoRouteUsageStats):
+            sess_usage.record_usage(phase_name, total_tokens=total_tokens, input_tokens=input_tokens)
+
     def clear_history(self) -> None:
         self.history.clear()
         self.user_instructions.clear()
@@ -662,6 +703,7 @@ class Agent:
         self._read_dedup.invalidate_all()
         self._session_git_snapshot = None
         self.turn_snapshots.clear()
+        self._reset_role_usage_tracking()
 
     def load_session_history(self, history: list[dict], *, session_id: str | None = None) -> None:
         """載入既有會話歷史並重設相關執行狀態。"""
@@ -680,6 +722,7 @@ class Agent:
         self._read_dedup.invalidate_all()
         self._session_git_snapshot = None
         self.turn_snapshots.clear()
+        self._reset_role_usage_tracking()
 
     def rewind_to_turn(
         self,
@@ -1091,6 +1134,7 @@ class Agent:
         allowed_tools_override: list[str] | None = None,
         extra_tools: list[dict] | None = None,
         engine_override: BaseEngine | None = None,
+        excluded_tools: frozenset[str] | set[str] | None = None,
     ) -> list:
         """MCP 工具 + hosted 生圖工具 + 本地文件工具 + shell 工具 + 原生檔案工具 + 網路工具 + skill / subagent 工具。"""
         from pocket_agent.tools.rag import INDEXED_SEARCH_TOOL
@@ -1144,9 +1188,10 @@ class Agent:
         tools.append(ask_question)
 
         # --- Fan-out: Parallel Subagents ---
+        from pocket_agent.core.routing import is_planner_readonly_phase
         from pocket_agent.core.subagents import list_subagents
 
-        is_planner_phase = getattr(self, "_active_phase", None) == "planner"
+        is_planner_phase = is_planner_readonly_phase(getattr(self, "_active_phase", None))
         all_subagent_defs = list_subagents()
         exposed_subagent_defs = (
             [a for a in all_subagent_defs if self.resolve_planner_subagent_tools(a.get("allowed_tools"))]
@@ -1240,6 +1285,9 @@ class Agent:
                         or (profile.allow_connected_mcp and str(t.get("name") or "").startswith("mcp__"))
                     )
                 ]
+
+        if excluded_tools:
+            tools = [t for t in tools if t.get("name") not in excluded_tools]
 
         self._safe_read_tools = set()
         cleaned_tools = []
@@ -1344,7 +1392,10 @@ class Agent:
         if not sub_config:
             raise ValueError(f"Unknown subagent: {name}")
 
-        enforce_readonly = bool(readonly_only or getattr(self, "_active_phase", None) == "planner")
+        from pocket_agent.core.routing import is_planner_readonly_phase, resolve_subagent_model_and_effort
+
+        active_phase = getattr(self, "_active_phase", None)
+        enforce_readonly = bool(readonly_only or is_planner_readonly_phase(active_phase))
         if enforce_readonly:
             effective_sub_tools = self.resolve_planner_subagent_tools(sub_config.get("allowed_tools"))
             if not effective_sub_tools:
@@ -1356,11 +1407,17 @@ class Agent:
         else:
             effective_sub_tools = sub_config.get("allowed_tools")
 
+        sub_model, sub_effort = resolve_subagent_model_and_effort(
+            sub_config=sub_config,
+            parent_reasoning_effort=self.reasoning_effort,
+            auto_route_cfg=getattr(self, "auto_route", None),
+            active_phase=active_phase,
+        )
         sub = self.create_ephemeral_subagent(
             system_prompt=sub_config.get("system_prompt") or sub_config.get("prompt", "You are a helpful assistant."),
-            model=sub_config.get("model"),
+            model=sub_model,
             allowed_tools=effective_sub_tools,
-            reasoning_effort=sub_config.get("reasoning_effort") or self.reasoning_effort,
+            reasoning_effort=sub_effort,
             max_tool_rounds=sub_config.get("max_tool_rounds"),
         )
         if enforce_readonly:
@@ -1457,6 +1514,11 @@ class Agent:
         finally:
             self._subagent_tasks.pop(sub, None)
             self.activity.merge_from(sub.activity)
+            sub_notes = getattr(sub, "scratch_note_paths", None) or ()
+            if sub_notes and isinstance(getattr(self, "scratch_note_paths", None), list):
+                for note_path in sub_notes:
+                    if note_path and note_path not in self.scratch_note_paths:
+                        self.scratch_note_paths.append(note_path)
             if getattr(sub, "is_sensitive_session", False):
                 self.is_sensitive_session = True
             if getattr(sub, "has_untrusted_content", False):
@@ -1768,11 +1830,15 @@ class Agent:
 
         opts = options or LoopRunOptions()
         self._last_loop_hit_round_limit = False
+        self._last_loop_tool_rounds = 0
+        self._last_loop_mutating_executed = False
+        self._last_loop_mutated_files = ()
 
         tools = self._build_tools(
             allowed_tools_override=opts.allowed_tools_override,
             extra_tools=opts.extra_tools,
             engine_override=self.get_engine_for_model(opts.model_override),
+            excluded_tools=opts.excluded_tools,
         )
         engine = self.get_engine_for_model(opts.model_override)
         self._last_used_engine = engine
@@ -1789,6 +1855,7 @@ class Agent:
         input_items: list = working_items if working_items is not None else list(self.history)
         target_history = self.history if commit_to_history else input_items
         effective_allowed = allowed_tools_override if allowed_tools_override is not None else self.allowed_tools
+        excluded_tools = opts.excluded_tools
 
         def sanitize_surrogates(obj):
             if isinstance(obj, str):
@@ -1909,6 +1976,7 @@ class Agent:
 
         max_rounds = opts.max_rounds_override if opts.max_rounds_override is not None else self.max_tool_rounds
         round_idx = 0
+        tool_rounds_executed = 0
         while round_idx < max_rounds:
             round_idx += 1
             if commit_to_history and round_idx > 1:
@@ -2034,8 +2102,13 @@ class Agent:
                             allowed_tools_override=allowed_tools_override,
                             extra_tools=extra_tools,
                             engine_override=engine,
+                            excluded_tools=excluded_tools,
                         ),
                     )
+
+                    idle_timeout = getattr(engine, "stream_idle_timeout_sec", None)
+                    if isinstance(idle_timeout, (int, float)) and idle_timeout > 0:
+                        stream = iter_stream_with_idle_timeout(stream, float(idle_timeout))
 
                     async with aclosing(stream):
                         async for event in stream:
@@ -2090,6 +2163,11 @@ class Agent:
                             # ── 串流結束，提取用量 ────────────────
                             elif isinstance(event, EventUsage):
                                 self.total_tokens += event.total_tokens
+                                self._record_phase_usage(
+                                    opts.phase_name,
+                                    event.total_tokens,
+                                    event.input_tokens,
+                                )
                                 if event.input_tokens > 0:
                                     self.context_usage = budget.snapshot(
                                         input_items, instructions, tools, actual_input_tokens=event.input_tokens
@@ -2206,6 +2284,8 @@ class Agent:
 
             if retry_round:
                 continue
+
+            self._record_phase_call(opts.phase_name)
 
             thinking = "".join(thinking_chunks)
             text = "".join(text_chunks)
@@ -2435,7 +2515,9 @@ class Agent:
                     _commit_tool_pair(fc, result)
                     continue
 
-                if effective_allowed is not None and fc["name"] not in effective_allowed:
+                if (effective_allowed is not None and fc["name"] not in effective_allowed) or (
+                    excluded_tools and fc["name"] in excluded_tools
+                ):
                     unauthorized_tool_attempted = True
                     hint = f"{opts.unauthorized_tool_hint}" if opts.unauthorized_tool_hint else ""
                     result = f"[ERROR] 工具 {fc['name']} 未經授權，無法執行。" + hint
@@ -2631,6 +2713,7 @@ class Agent:
 
                 if self._is_mutating_tool(fc["name"]):
                     mutating_tool_executed = True
+                    self._last_loop_mutating_executed = True
                     self._turn_committed_steps = True
                     if fc["name"] in self._FS_WRITE_TOOLS:
                         raw_target = str(args.get("path") or args.get("target_file") or args.get("file") or "").strip()
@@ -2638,6 +2721,7 @@ class Agent:
                         if ok_status and tool_status == "ok" and raw_target:
                             if raw_target not in completed_mutated_files:
                                 completed_mutated_files.append(raw_target)
+                                self._last_loop_mutated_files = tuple(completed_mutated_files)
                             edit_soft_fail_streak = 0
                         elif tool_status in ("target_not_found", "overwrite_required"):
                             edit_soft_fail_streak += 1
@@ -2647,6 +2731,7 @@ class Agent:
                             fpath_str = str(generated_fpath)
                             if fpath_str not in completed_mutated_files:
                                 completed_mutated_files.append(fpath_str)
+                                self._last_loop_mutated_files = tuple(completed_mutated_files)
 
                 use_scratch_note_only = (
                     effective_allowed is not None
@@ -2688,6 +2773,7 @@ class Agent:
                     allowed_tools_override=allowed_tools_override,
                     extra_tools=extra_tools,
                     engine_override=engine,
+                    excluded_tools=excluded_tools,
                 )
 
             if (
@@ -2800,6 +2886,23 @@ class Agent:
                     continue
             else:
                 tool_consecutive_all_errors = 0
+
+            tool_rounds_executed += 1
+            self._last_loop_tool_rounds = tool_rounds_executed
+            if (
+                opts.review_interval > 0
+                and tool_rounds_executed >= opts.review_interval
+                and round_idx < max_rounds
+                and not self.cancel_requested
+            ):
+                from pocket_agent.core.routing import ReviewSignal
+
+                self._phase_signal = ReviewSignal(
+                    trigger="scheduled",
+                    rounds_executed=tool_rounds_executed,
+                    completed_files=tuple(completed_mutated_files),
+                )
+                return thinking, text
 
         if self._is_subagent:
             return "", "（子代理已達工具呼叫上限，且未產出額外分析內容）"

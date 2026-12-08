@@ -2398,3 +2398,680 @@ def test_renderer_plan_steps_expansion_live_tree_and_silence_in_both_locales():
             assert overflow_status._live._live_render._shape is None
     finally:
         set_locale(prev_locale)
+
+
+def test_auto_route_role_usage_tracking_and_reset():
+    from pocket_agent.core.routing import AutoRouteUsageStats
+
+    handoff_args = json.dumps(
+        {
+            "plan": "1. Edit target file.",
+            "target_files": [],
+            "steps": ["Edit target.py"],
+            "summary": "Edit target file",
+        }
+    )
+    replan_args = json.dumps({"issue": "Target missing", "completed_steps": "None", "evidence": "Not found"})
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("c1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("c1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+                EventUsage(total_tokens=100, input_tokens=60),
+            ],
+            [
+                EventToolCallStart("c3", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("c3", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+                EventUsage(total_tokens=50, input_tokens=30),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("c2", AUTO_ROUTE_REPORT_TOOL),
+                EventToolCallDone("c2", AUTO_ROUTE_REPORT_TOOL, replan_args),
+                EventUsage(total_tokens=200, input_tokens=120),
+            ],
+            [
+                EventText("Completed."),
+                EventUsage(total_tokens=250, input_tokens=150),
+            ],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+
+    _, reply, _ = asyncio.run(agent.chat("測試分角色用量統計"))
+    assert "Completed." in reply
+    assert agent.total_tokens == 600
+    assert isinstance(agent.last_turn_role_usage, AutoRouteUsageStats)
+    assert agent.last_turn_role_usage.planner.total_tokens == 150
+    assert agent.last_turn_role_usage.planner.input_tokens == 90
+    assert agent.last_turn_role_usage.planner.calls == 2
+    assert agent.last_turn_role_usage.executor.total_tokens == 450
+    assert agent.last_turn_role_usage.executor.input_tokens == 270
+    assert agent.last_turn_role_usage.executor.calls == 2
+    assert agent.last_turn_role_usage.executor_offload_pct == 75
+    assert agent.last_turn_role_usage.planner_pct == 25
+
+    assert agent.session_role_usage.planner.total_tokens == 150
+    assert agent.session_role_usage.executor.total_tokens == 450
+
+    agent.clear_history()
+    assert agent.last_turn_role_usage is None
+    assert agent.session_role_usage.total_tokens == 0
+    assert agent.session_role_usage.total_calls == 0
+
+
+def test_final_review_policy_strategy_table():
+    from pocket_agent.core.routing import FinalReviewContext, normalize_final_review_mode, should_trigger_final_review
+
+    assert normalize_final_review_mode("ALWAYS") == "always"
+    assert normalize_final_review_mode("invalid-mode") == "auto"
+
+    short_ctx = FinalReviewContext(mutating_executed=True, rounds_executed=2, step_count=2, mutated_file_count=1)
+    long_rounds_ctx = FinalReviewContext(mutating_executed=True, rounds_executed=6, step_count=2, mutated_file_count=1)
+    multi_file_ctx = FinalReviewContext(mutating_executed=True, rounds_executed=3, step_count=4, mutated_file_count=2)
+    readonly_ctx = FinalReviewContext(mutating_executed=False, rounds_executed=8, step_count=5, mutated_file_count=0)
+
+    assert should_trigger_final_review("off", long_rounds_ctx) is False
+    assert should_trigger_final_review("always", short_ctx) is True
+    assert should_trigger_final_review("always", readonly_ctx) is False
+    assert should_trigger_final_review("auto", short_ctx) is False
+    assert should_trigger_final_review("auto", long_rounds_ctx) is True
+    assert should_trigger_final_review("auto", multi_file_ctx) is True
+    assert should_trigger_final_review("auto", readonly_ctx) is False
+
+
+def test_auto_route_scheduled_mid_task_review(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    handoff_1 = json.dumps(
+        {
+            "plan": "Create a.txt then b.txt.",
+            "target_files": ["a.txt", "b.txt"],
+            "steps": ["Write a.txt", "Write b.txt"],
+            "summary": "Create two files",
+        }
+    )
+    handoff_2 = json.dumps(
+        {
+            "plan": "Finish creating b.txt.",
+            "target_files": ["b.txt"],
+            "steps": ["Write b.txt"],
+            "summary": "Finish b.txt",
+        }
+    )
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_1),
+                EventUsage(total_tokens=40, input_tokens=20),
+            ],
+            [
+                # Mid-task scheduled review inspects and hands off remaining step
+                EventToolCallStart("r1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("r1", AUTO_ROUTE_HANDOFF_TOOL, handoff_2),
+                EventUsage(total_tokens=30, input_tokens=15),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone("e1", "write_to_file", json.dumps({"path": "a.txt", "content": "A"})),
+                EventUsage(total_tokens=50, input_tokens=25),
+            ],
+            [
+                EventToolCallStart("e2", "write_to_file"),
+                EventToolCallDone("e2", "write_to_file", json.dumps({"path": "b.txt", "content": "B"})),
+                EventUsage(total_tokens=50, input_tokens=25),
+            ],
+            [
+                EventToolCallStart("e3", "write_to_file"),
+                EventToolCallDone(
+                    "e3",
+                    "write_to_file",
+                    json.dumps({"path": "b.txt", "content": "B2", "overwrite": True}),
+                ),
+                EventUsage(total_tokens=50, input_tokens=25),
+            ],
+            [
+                EventText("已完成 a.txt 與 b.txt。"),
+                EventUsage(total_tokens=30, input_tokens=15),
+            ],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.auto_route = AutoRouteConfig(
+        provider=PROVIDER_GEMINI,
+        planner=RoleModelConfig(model="gemini-4-neon", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gemini-4-hydrogen", reasoning_effort="medium"),
+        max_replans=2,
+        max_reviews=1,
+        review_interval=2,
+        final_review="off",
+    )
+    agent.on_confirm = lambda _desc: True
+    emitted: list[tuple[str, object]] = []
+    agent.on_stream = lambda kind, data: emitted.append((kind, data))
+
+    _, reply, _ = asyncio.run(agent.chat("建立兩個檔案"))
+    assert "已完成 a.txt 與 b.txt" in reply
+    assert agent.last_turn_route_summary == "P→E, 1 review"
+    assert agent.last_turn_role_usage is not None
+    assert agent.last_turn_role_usage.planner.total_tokens == 70
+    assert agent.last_turn_role_usage.executor.total_tokens == 180
+
+    review_events = [
+        d for k, d in emitted if k == "phase_change" and isinstance(d, dict) and d.get("phase") == "review"
+    ]
+    assert len(review_events) == 1
+    assert review_events[0]["trigger"] == "scheduled"
+    # Review 階段必須保持嚴格唯讀
+    assert "write_to_file" not in planner_eng.calls[1]["tool_names"]
+    assert AUTO_ROUTE_HANDOFF_TOOL in planner_eng.calls[1]["tool_names"]
+
+    serialized = json.dumps(agent.history, ensure_ascii=False)
+    assert "[Auto-Route Plan Review" not in serialized
+
+
+def test_auto_route_final_review_approval_and_rehandoff(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    handoff = json.dumps(
+        {
+            "plan": "Write out.txt.",
+            "target_files": ["out.txt"],
+            "steps": ["Write out.txt"],
+            "summary": "Write out.txt",
+        }
+    )
+
+    # 1. Final review approves without re-handoff -> combined reply
+    p_approve = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff),
+            ],
+            [
+                EventText("審查一致：out.txt 已依計畫寫入。"),
+            ],
+        ],
+    )
+    e_approve = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone("e1", "write_to_file", json.dumps({"path": "out.txt", "content": "ok"})),
+            ],
+            [
+                EventText("已寫入 out.txt。"),
+            ],
+        ],
+    )
+    agent1 = _make_auto_route_agent(p_approve, e_approve)
+    agent1.auto_route = AutoRouteConfig(
+        provider=PROVIDER_GEMINI,
+        planner=RoleModelConfig(model="gemini-4-neon", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gemini-4-hydrogen", reasoning_effort="medium"),
+        max_reviews=1,
+        review_interval=0,
+        final_review="always",
+    )
+    agent1.on_confirm = lambda _desc: True
+    _, reply1, _ = asyncio.run(agent1.chat("寫入 out.txt"))
+    assert "已寫入 out.txt。" in reply1
+    assert "審查一致：out.txt 已依計畫寫入。" in reply1
+    assert agent1.last_turn_route_summary == "P→E, 1 review"
+
+    # 2. Final review detects gap and hands off corrective step; max_reviews=1 prevents second review
+    fix_handoff = json.dumps(
+        {
+            "plan": "Append missing footer to out.txt.",
+            "target_files": ["out.txt"],
+            "steps": ["Update out.txt"],
+            "summary": "Fix out.txt",
+        }
+    )
+    p_fix = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff),
+            ],
+            [
+                EventToolCallStart("r1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("r1", AUTO_ROUTE_HANDOFF_TOOL, fix_handoff),
+            ],
+        ],
+    )
+    e_fix = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone("e1", "write_to_file", json.dumps({"path": "out.txt", "content": "v1"})),
+            ],
+            [EventText("初版完成。")],
+            [
+                EventToolCallStart("e2", "write_to_file"),
+                EventToolCallDone(
+                    "e2",
+                    "write_to_file",
+                    json.dumps({"path": "out.txt", "content": "v2", "overwrite": True}),
+                ),
+            ],
+            [EventText("已補齊修正內容。")],
+        ],
+    )
+    agent2 = _make_auto_route_agent(p_fix, e_fix)
+    agent2.auto_route = AutoRouteConfig(
+        provider=PROVIDER_GEMINI,
+        planner=RoleModelConfig(model="gemini-4-neon", reasoning_effort="high"),
+        executor=RoleModelConfig(model="gemini-4-hydrogen", reasoning_effort="medium"),
+        max_reviews=1,
+        review_interval=0,
+        final_review="always",
+    )
+    agent2.on_confirm = lambda _desc: True
+    _, reply2, _ = asyncio.run(agent2.chat("寫入並修正 out.txt"))
+    assert "已補齊修正內容。" in reply2
+    assert agent2.last_turn_route_summary == "P→E, 1 review"
+    assert len(p_fix.calls) == 2
+
+
+def test_review_phase_inherits_planner_readonly_boundaries():
+    client = MagicMock()
+    client.base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    agent = Agent(
+        client=client,
+        mcp=_make_dummy_mcp(),
+        model="gemini-4-neon",
+        provider=PROVIDER_GEMINI,
+    )
+    agent._active_phase = "review"
+    from pocket_agent.core.routing import build_planner_allowed_tools
+
+    tools = agent._build_tools(allowed_tools_override=build_planner_allowed_tools(agent))
+    tool_names = {t.get("name") for t in tools}
+    assert "write_to_file" not in tool_names
+    assert "run_command" not in tool_names
+    assert "write_scratch_note" not in tool_names
+    assert "read_file" in tool_names
+
+
+def test_cli_review_banners_role_footer_and_usage_command():
+    from pocket_agent.core.routing import AutoRouteUsageStats
+    from pocket_agent.frontend.cli.commands.core import CommandContext
+    from pocket_agent.frontend.cli.commands.misc import UsageCommand
+    from pocket_agent.system.i18n import get_locale, set_locale
+
+    prev_locale = get_locale()
+    try:
+        set_locale("zh_TW")
+        stream = StringIO()
+        state = CliState(
+            PROVIDER_GEMINI,
+            "gemini-4-neon",
+            auto_route_enabled=True,
+            planner_model="gemini-4-neon",
+            planner_effort="high",
+            executor_model="gemini-4-hydrogen",
+            executor_effort="medium",
+        )
+        renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=120))
+        renderer._state = state
+
+        renderer.event(
+            "phase_change",
+            {"phase": "review", "trigger": "scheduled", "model": "gemini-4-neon", "review_count": 1, "max_reviews": 2},
+        )
+        renderer.event(
+            "phase_change",
+            {"phase": "review", "trigger": "final", "model": "gemini-4-neon", "review_count": 2, "max_reviews": 2},
+        )
+
+        role_usage = AutoRouteUsageStats()
+        role_usage.record_call("planner")
+        role_usage.record_usage("planner", total_tokens=2000, input_tokens=1000)
+        role_usage.record_call("executor")
+        role_usage.record_call("executor")
+        role_usage.record_usage("executor", total_tokens=8000, input_tokens=4000)
+        state.record_turn_role_usage(role_usage)
+        state.last_turn_route_summary = "P→E, 1 review"
+        state.session_tokens = 10000
+        renderer.reply("Done", 1.5, 10000, streamed=False)
+
+        out = stream.getvalue()
+        assert "長任務中段進度審查" in out
+        assert "收尾一致性審查" in out
+        assert "Auto-Route (P→E, 1 review · P 2k / E 8k, E 80%)" in out
+
+        # /usage 指令應顯示分角色明細
+        usage_stream = StringIO()
+        usage_renderer = CliRenderer(Console(file=usage_stream, force_terminal=False, no_color=True, width=120))
+        dummy_agent = SimpleNamespace(context_usage=None)
+        ctx = CommandContext(agent=dummy_agent, state=state, reader=Mock(), renderer=usage_renderer, tools=[])
+        asyncio.run(UsageCommand().execute(ctx, ""))
+        usage_out = usage_stream.getvalue()
+        assert "Planner (gemini-4-neon)：2,000 tokens (20%) · 1 次呼叫" in usage_out
+        assert "Executor (gemini-4-hydrogen)：8,000 tokens (80%) · 2 次呼叫" in usage_out
+        assert "Executor 承接比例：80%" in usage_out
+
+        state.reset_role_usage()
+        assert state.session_planner_tokens == 0
+        assert state.session_executor_tokens == 0
+        assert state.last_turn_planner_tokens == 0
+    finally:
+        set_locale(prev_locale)
+
+
+def test_resolve_subagent_model_and_effort_respects_auto_route_subagent_role():
+    """Auto-Route 期間若子代理未覆寫模型，預設依 subagent_role='executor' 沿用輕量角色設定。"""
+    from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig, resolve_subagent_model_and_effort
+
+    cfg_exec = AutoRouteConfig(
+        provider="openrouter",
+        planner=RoleModelConfig(model="heavy-planner", reasoning_effort="high"),
+        executor=RoleModelConfig(model="fast-executor", reasoning_effort="medium"),
+        subagent_role="executor",
+    )
+    assert resolve_subagent_model_and_effort(
+        sub_config={},
+        parent_reasoning_effort="high",
+        auto_route_cfg=cfg_exec,
+        active_phase="planner",
+    ) == ("fast-executor", "medium")
+
+    cfg_plan = AutoRouteConfig(
+        provider="openrouter",
+        planner=RoleModelConfig(model="heavy-planner", reasoning_effort="high"),
+        executor=RoleModelConfig(model="fast-executor", reasoning_effort="medium"),
+        subagent_role="planner",
+    )
+    assert resolve_subagent_model_and_effort(
+        sub_config={},
+        parent_reasoning_effort="high",
+        auto_route_cfg=cfg_plan,
+        active_phase="planner",
+    ) == ("heavy-planner", "high")
+
+    assert resolve_subagent_model_and_effort(
+        sub_config={"model": "custom-sub", "reasoning_effort": "low"},
+        parent_reasoning_effort="high",
+        auto_route_cfg=cfg_exec,
+        active_phase="planner",
+    ) == ("custom-sub", "low")
+
+    assert resolve_subagent_model_and_effort(
+        sub_config={},
+        parent_reasoning_effort="high",
+        auto_route_cfg=None,
+        active_phase=None,
+    ) == (None, "high")
+
+
+def test_read_document_rejects_remote_url_with_read_url_content_hint():
+    """read_document 遇到 http(s) URL 時應提早拒絕並引導改用 read_url_content。"""
+    from pocket_agent.tools.document import call_document_tool
+
+    res = call_document_tool("read_document", {"path": "https://example.com/report.pdf"})
+    assert res.startswith("[ERROR]")
+    assert "read_url_content" in res
+
+
+def test_multi_status_updates_on_tool_done_and_prints_above():
+    """平行子代理工具完成後應透過 print_above 印出並將該列狀態重置為思考中。"""
+    from io import StringIO
+    from unittest.mock import Mock
+
+    from rich.console import Console
+
+    from pocket_agent.frontend.cli.render import CliRenderer, MultiStatus
+    from pocket_agent.system.i18n import get_locale, set_locale, t
+
+    prev_locale = get_locale()
+    set_locale("zh_TW")
+    try:
+        console = Console(file=StringIO(), force_terminal=False, no_color=True, width=100)
+        renderer = CliRenderer(console)
+        ms = MultiStatus("平行執行中", ["researcher#1", "researcher#2"], console)
+        ms.is_running = True
+        ms.print_above = Mock()
+        ms.update("[researcher#1] 執行 search_web…")
+        renderer._active_status = ms
+
+        renderer._pending_tools.clear()
+        renderer.event(
+            "tool_start",
+            {
+                "call_id": "call-1",
+                "name": "researcher#1::search_web",
+                "arguments": '{"query": "quantum"}',
+                "is_safe_read": True,
+            },
+        )
+        assert "search_web" in ms._states["researcher#1"]
+        renderer.event(
+            "tool_done", {"name": "researcher#1::search_web", "call_id": "call-1", "ok": True, "status": "ok"}
+        )
+
+        ms.print_above.assert_called()
+        assert ms._states["researcher#1"] == t("cli.status_thinking")
+    finally:
+        set_locale(prev_locale)
+
+
+def test_run_subagent_merges_scratch_note_paths_into_parent(tmp_path):
+    """子代理執行完畢後應將產生的 scratch_note_paths 去重併入父代理。"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from pocket_agent.core.agent import Agent
+
+    parent = Agent(client=MagicMock(), mcp=_make_dummy_mcp(), model="planner-model")
+    parent.scratch_note_paths = [str(tmp_path / "existing.md")]
+
+    sub = Agent(client=MagicMock(), mcp=_make_dummy_mcp(), model="executor-model", is_subagent=True)
+    sub.scratch_note_paths = [str(tmp_path / "existing.md"), str(tmp_path / "note_1.md")]
+    sub.chat = AsyncMock(return_value=("", "done", ""))
+
+    parent.create_ephemeral_subagent = MagicMock(return_value=sub)
+    sub_def = {"name": "researcher", "prompt": "research", "allowed_tools": ["search_web"]}
+
+    with patch("pocket_agent.core.agent.get_subagent", return_value=sub_def):
+        out = asyncio.run(parent._run_subagent({"name": "researcher", "task": "check quantum"}))
+
+    assert "done" in out
+    assert parent.scratch_note_paths == [
+        str(tmp_path / "existing.md"),
+        str(tmp_path / "note_1.md"),
+    ]
+
+
+def test_auto_route_handoff_propagates_subagent_notes_and_excludes_subagent_tools_in_executor():
+    """交棒應帶入 Planner 已完成子代理與筆記路徑，且 Executor 工具清單與執行期皆排除子代理工具。"""
+    from unittest.mock import MagicMock
+
+    from pocket_agent.core.agent import Agent
+    from pocket_agent.core.routing import (
+        PLANNER_SUBAGENT_TOOL_NAMES,
+        AutoRouteConfig,
+        AutoRouteStrategy,
+        HandoffSignal,
+        RoleModelConfig,
+    )
+    from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
+
+    cfg = AutoRouteConfig(
+        provider="openrouter",
+        planner=RoleModelConfig(model="planner-model", reasoning_effort="high"),
+        executor=RoleModelConfig(model="executor-model", reasoning_effort="medium"),
+    )
+    agent = Agent(client=MagicMock(), mcp=_make_dummy_mcp(), model="planner-model")
+    agent.history.append({"role": "user", "content": "研究並產出報告"})
+    agent.scratch_note_paths = ["C:/tmp/pre_existing.md"]
+
+    captured_tool_names: list[list[str]] = []
+
+    class _MockEngine:
+        supports_image_generation = False
+        supports_header_quota = False
+        supports_reasoning_effort = True
+        provider_name = "openrouter"
+        stream_idle_timeout_sec = None
+
+        def __init__(self, model: str):
+            self.model = model
+            self._step = 0
+
+        def context_window(self):
+            return 128000
+
+        def format_reasoning_param(self, effort):
+            return effort
+
+        def is_non_retryable_error(self, exc):
+            return False
+
+        def is_context_overflow(self, exc):
+            return False
+
+        async def stream_chat(self, *, input_items, instructions, tools, **kwargs):
+            captured_tool_names.append([t.get("name") for t in tools])
+            self._step += 1
+            if self.model == "executor-model" and self._step == 1:
+                # 模擬輕量 Executor 幻覺嘗試重跑 run_subagents_parallel
+                yield EventToolCallStart(call_id="exec-sub-1", name="run_subagents_parallel")
+                yield EventToolCallDone(
+                    call_id="exec-sub-1",
+                    name="run_subagents_parallel",
+                    full_args='{"tasks": [{"name": "researcher", "task": "dup"}]}',
+                )
+            else:
+                yield EventText(delta="已寫入報告。")
+
+    exec_engine = _MockEngine("executor-model")
+    agent.get_engine_for_model = lambda m=None: exec_engine if m == "executor-model" else _MockEngine("planner-model")
+
+    handoff_messages: list[str] = []
+    orig_run_loop = agent._run_loop
+
+    async def spy_run_loop(*, options=None):
+        if options and options.phase_name == "planner":
+            options.working_items.extend(
+                [
+                    {
+                        "type": "function_call",
+                        "call_id": "p-sub-1",
+                        "name": "run_subagents_parallel",
+                        "arguments": '{"tasks": [{"name": "researcher", "task": "研究金融量子威脅"}]}',
+                    },
+                    {"type": "function_call_output", "call_id": "p-sub-1", "output": "研究完成"},
+                ]
+            )
+            agent.scratch_note_paths.append("C:/tmp/researcher_123.md")
+            agent._phase_signal = HandoffSignal(
+                plan="依筆記寫入報告",
+                target_files=("docs/reports/out.md",),
+                steps=("寫入 docs/reports/out.md",),
+                summary="寫入報告",
+            )
+            return "", "交棒"
+        if options and options.phase_name == "executor":
+            handoff_messages.append(str(options.working_items[-1]["content"]))
+            agent._last_loop_mutated_files = ("docs/reports/out.md",)
+            agent._last_loop_mutating_executed = True
+        return await orig_run_loop(options=options)
+
+    agent._run_loop = spy_run_loop
+    strategy = AutoRouteStrategy(cfg)
+    _thinking, reply = asyncio.run(strategy.run_turn(agent))
+
+    assert "已寫入報告" in reply
+    assert len(handoff_messages) == 1
+    msg = handoff_messages[0]
+    assert "Completed Planner Subagents (Already Finished — DO NOT Re-run):" in msg
+    assert "researcher (研究金融量子威脅)" in msg
+    assert "Planner / Subagent Scratch Notes (Readable via read_file if full details are needed):" in msg
+    assert "C:/tmp/researcher_123.md" in msg
+    assert "C:/tmp/pre_existing.md" not in msg
+
+    # Executor 工具清單不應包含任何子代理工具，且第 1 輪幻覺呼叫應被授權檢核攔截而未實際執行
+    assert captured_tool_names
+    for tool_name in PLANNER_SUBAGENT_TOOL_NAMES:
+        assert tool_name not in captured_tool_names[0]
+
+
+def test_append_save_report_prompt_skips_in_executor_phase():
+    """Executor 階段不應再附加 require_save_prompt 存檔詢問，以免覆蓋交棒指定路徑。"""
+    from types import SimpleNamespace
+
+    from pocket_agent.core.tool_registry import _append_save_report_prompt
+
+    def fake_prompt(*, is_parallel: bool = False, is_planner: bool = False) -> str:
+        return f" [PROMPT parallel={is_parallel} planner={is_planner}]"
+
+    exec_agent = SimpleNamespace(_active_phase="executor", build_save_report_prompt=fake_prompt)
+    planner_agent = SimpleNamespace(_active_phase="planner", build_save_report_prompt=fake_prompt)
+    single_agent = SimpleNamespace(_active_phase=None, build_save_report_prompt=fake_prompt)
+
+    assert _append_save_report_prompt("BASE", exec_agent, is_parallel=True) == "BASE"
+    assert (
+        _append_save_report_prompt("BASE", planner_agent, is_parallel=True)
+        == "BASE [PROMPT parallel=True planner=True]"
+    )
+    assert (
+        _append_save_report_prompt("BASE", single_agent, is_parallel=False)
+        == "BASE [PROMPT parallel=False planner=False]"
+    )
+
+
+def test_build_review_report_message_flags_out_of_scope_mutated_files():
+    """Plan Review 報告應主動標註不在 target_files 內的額外異動檔案。"""
+    from pocket_agent.core.routing import (
+        HandoffSignal,
+        ReviewSignal,
+        build_review_report_message,
+        find_out_of_scope_mutated_files,
+    )
+
+    signal = HandoffSignal(
+        plan="寫入指定報告",
+        target_files=("docs/reports/quantum-report.md",),
+        steps=("寫入檔案",),
+        summary="寫入報告",
+    )
+
+    # 含計畫外多餘檔案時應發出警示
+    extra_review = ReviewSignal(
+        trigger="final",
+        rounds_executed=2,
+        completed_files=("docs/reports/quantum-analysis.md", "docs/reports/quantum-report.md"),
+        executor_reply="Done",
+    )
+    assert find_out_of_scope_mutated_files(signal.target_files, extra_review.completed_files) == [
+        "docs/reports/quantum-analysis.md"
+    ]
+    report_with_warn = build_review_report_message(signal, extra_review, review_attempt=1)
+    assert "WARNING — Out-of-Scope Mutated Files (NOT in Target Files):" in report_with_warn
+    assert "- docs/reports/quantum-analysis.md" in report_with_warn
+
+    # 完全符合 target_files 時不應顯示警示
+    clean_review = ReviewSignal(
+        trigger="final",
+        rounds_executed=1,
+        completed_files=("docs/reports/quantum-report.md",),
+        executor_reply="Done",
+    )
+    report_clean = build_review_report_message(signal, clean_review, review_attempt=1)
+    assert "Out-of-Scope Mutated Files" not in report_clean

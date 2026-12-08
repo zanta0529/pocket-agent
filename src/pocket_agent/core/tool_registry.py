@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from pocket_agent.core.cancellation import run_sync
+from pocket_agent.core.routing import is_planner_readonly_phase
 from pocket_agent.core.scheduler import is_schedule_tool
 from pocket_agent.core.subagents import (
     build_subagent_labels,
@@ -232,7 +233,7 @@ class ActivateMcpServerHandler(ToolHandler):
         tool_names = [
             str(item.get("name") or "") for item in tool_entries if isinstance(item, dict) and item.get("name")
         ]
-        is_planner = getattr(agent, "_active_phase", None) == "planner"
+        is_planner = is_planner_readonly_phase(getattr(agent, "_active_phase", None))
         if is_planner:
             from pocket_agent.core.routing import build_planner_allowed_tools
 
@@ -286,8 +287,11 @@ class SkillToolHandler(ToolHandler):
 
 
 def _append_save_report_prompt(result: str, agent: Any, *, is_parallel: bool) -> str:
-    """依目前是否處於 Planner 階段附加對應的存檔提示，並相容測試 mock 簽章。"""
-    is_planner = getattr(agent, "_active_phase", None) == "planner"
+    """依目前階段附加存檔提示；Executor 已有交棒目標故不重覆詢問，並相容測試 mock 簽章。"""
+    active_phase = getattr(agent, "_active_phase", None)
+    if active_phase == "executor":
+        return result
+    is_planner = active_phase == "planner"
     fn = agent.build_save_report_prompt
     if _callable_accepts_kwarg(fn, "is_planner"):
         return result + fn(is_parallel=is_parallel, is_planner=is_planner)
@@ -380,7 +384,9 @@ class SubagentToolHandler(ToolHandler):
         sub_name = str(args.get("name") or "").strip()
         if not sub_name:
             return False
-        if getattr(agent, "_active_phase", None) == "planner" and hasattr(agent, "resolve_planner_subagent_tools"):
+        if is_planner_readonly_phase(getattr(agent, "_active_phase", None)) and hasattr(
+            agent, "resolve_planner_subagent_tools"
+        ):
             sa_def = get_subagent(sub_name)
             if not sa_def:
                 return False

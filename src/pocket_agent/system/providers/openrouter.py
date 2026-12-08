@@ -5,6 +5,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from pocket_agent.system.config import config
+from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
 from pocket_agent.system.providers.base import BaseProvider
 
 log = logging.getLogger("pocket-agent")
@@ -39,7 +40,7 @@ class OpenRouterProvider(BaseProvider):
             "X-Title": config.get("providers.openrouter.title", "Pocket Agent"),
         }
 
-        timeout = httpx.Timeout(timeout=1800.0, connect=10.0)
+        timeout = httpx.Timeout(timeout=1800.0, connect=10.0, read=DEFAULT_STREAM_READ_TIMEOUT_SEC)
         return AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,

@@ -41,6 +41,7 @@
   "document_tool": {
     "unknown_tool": "未知的工具名稱: {name}",
     "missing_path": "缺少必填參數 'path'",
+    "url_not_supported": "`read_document` 僅支援讀取本機工作區檔案（不支援遠端網址 `{path}`）；若需擷取網路文件或網頁，請改用 `read_url_content`。",
     "not_regular_file": "不是一般檔案: {path}",
     "file_too_large": "檔案過大 ({size:,} Bytes，超過 {limit_mb} MB 安全上限)。",
     "unsupported_format": "檔案格式不支援。read_document 僅支援 .pdf, .docx, .pptx，目前副檔名為 {ext}。如果是純文字檔，請改用 read_file。",

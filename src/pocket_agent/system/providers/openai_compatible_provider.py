@@ -10,6 +10,7 @@ import httpx
 from openai import AsyncOpenAI as _DefaultAsyncOpenAI
 
 from pocket_agent.system.config import MissingKeyException, config
+from pocket_agent.system.constants import DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC
 from pocket_agent.system.i18n import t
 from pocket_agent.system.providers.base import OpenAICompatibleProvider
 
@@ -83,11 +84,14 @@ class OpenAICompatibleCustomProvider(OpenAICompatibleProvider):
     def get_client(self) -> Any:
         base_url = self._resolve_base_url()
         api_key = self._resolve_api_key()
-        trust_env = not _is_loopback_url(base_url)
+        is_loopback = _is_loopback_url(base_url)
+        trust_env = not is_loopback
+        read_timeout = DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC if is_loopback else self.read_timeout_seconds
 
         timeout = httpx.Timeout(
             timeout=self.timeout_seconds,
             connect=self.connect_timeout_seconds,
+            read=read_timeout,
         )
         http_client = httpx.AsyncClient(trust_env=trust_env, timeout=timeout)
 

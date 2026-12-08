@@ -103,6 +103,7 @@ DEFAULT_ALLOWED_SSRF_DOMAINS: tuple[str, ...] = (
     "raw.githubusercontent.com",
 )  # 預設允許企業代理解析之受信任網域
 DEFAULT_STREAM_READ_TIMEOUT_SEC = 120.0  # LLM SSE 串流單區塊最大閒置讀取逾時秒數
+DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC = 300.0  # 本機推論（Ollama / loopback）串流讀取逾時秒數
 
 # 網站與網路診斷 MCP (netdiag) 限流與安全常數
 NETDIAG_DEFAULT_TIMEOUT_SEC = 10.0  # netdiag 單階段預設逾時秒數
@@ -256,6 +257,16 @@ AUTO_ROUTE_REPORT_TOOL = "report_to_planner"  # Executor 內部回報 Planner �
 AUTO_ROUTE_STEPS_TOOL = "update_plan_steps"  # Executor 即時更新交棒步驟進度之內部控制工具名稱
 AUTO_ROUTE_MIN_TRACKED_STEPS = 2  # 交棒步驟數達此門檻時啟用即時進度更新工具（單一步驟免額外工具開銷）
 AUTO_ROUTE_MAX_DISPLAY_STEPS = 12  # CLI 即時步驟樹最多展開列數（避免超出終端視窗高度）
+DEFAULT_AUTO_ROUTE_MAX_REVIEWS = 2  # Auto-Route 單輪內部 Plan Review 次數上限（防乒乓迴圈）
+DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL = 8  # Executor 連續執行達此次數仍未完成時觸發中段進度審查（0 停用）
+DEFAULT_AUTO_ROUTE_REVIEW_MAX_ROUNDS = 8  # Plan Review 單階段唯讀審查輪次上限
+VALID_AUTO_ROUTE_FINAL_REVIEWS = ("auto", "always", "off")  # 結尾一致性審查模式選項
+DEFAULT_AUTO_ROUTE_FINAL_REVIEW = "auto"  # 預設僅於複雜變更任務結束後觸發結尾一致性審查
+DEFAULT_AUTO_ROUTE_FINAL_REVIEW_MIN_ROUNDS = 6  # auto 模式下觸發結尾審查之 Executor 最小工具輪次
+DEFAULT_AUTO_ROUTE_FINAL_REVIEW_MIN_STEPS = 4  # auto 模式下觸發結尾審查之最小計畫步驟數
+DEFAULT_AUTO_ROUTE_FINAL_REVIEW_MIN_FILES = 2  # auto 模式下觸發結尾審查之最小實際異動檔案數
+VALID_AUTO_ROUTE_SUBAGENT_ROLES = ("executor", "planner")
+DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE = "executor"
 MCP_ACTIVATE_TOOL = "activate_mcp_server"  # 按需熱掛載 Lazy MCP 伺服器之內建工具名稱
 GOAL_PROMPT_PREFIX = "[System] 使用者啟動了 /goal 指令。"  # /goal 展開提示詞固定前綴（供標題與歷史回放識別）
 GOAL_TARGET_HEADER = "終極目標：\n"  # /goal 展開提示詞之目標本文分隔標記

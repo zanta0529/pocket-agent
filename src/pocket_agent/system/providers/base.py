@@ -6,6 +6,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
+
 log = logging.getLogger("pocket-agent")
 
 
@@ -259,7 +261,7 @@ class OpenAICompatibleProvider(BaseProvider):
     missing_key_i18n_key: str = ""
     timeout_seconds: float = 180.0
     connect_timeout_seconds: float = 10.0
-    read_timeout_seconds: float | None = None
+    read_timeout_seconds: float | None = DEFAULT_STREAM_READ_TIMEOUT_SEC
     use_shared_http_client: bool = False
     fail_on_auth_error: bool = False
 
