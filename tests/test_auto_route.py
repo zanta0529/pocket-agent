@@ -2870,3 +2870,208 @@ def test_multi_status_updates_on_tool_done_and_prints_above():
         assert ms._states["researcher#1"] == t("cli.status_thinking")
     finally:
         set_locale(prev_locale)
+
+
+def test_run_subagent_merges_scratch_note_paths_into_parent(tmp_path):
+    """子代理執行完畢後應將產生的 scratch_note_paths 去重併入父代理。"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from pocket_agent.core.agent import Agent
+
+    parent = Agent(client=MagicMock(), mcp=_make_dummy_mcp(), model="planner-model")
+    parent.scratch_note_paths = [str(tmp_path / "existing.md")]
+
+    sub = Agent(client=MagicMock(), mcp=_make_dummy_mcp(), model="executor-model", is_subagent=True)
+    sub.scratch_note_paths = [str(tmp_path / "existing.md"), str(tmp_path / "note_1.md")]
+    sub.chat = AsyncMock(return_value=("", "done", ""))
+
+    parent.create_ephemeral_subagent = MagicMock(return_value=sub)
+    sub_def = {"name": "researcher", "prompt": "research", "allowed_tools": ["search_web"]}
+
+    with patch("pocket_agent.core.agent.get_subagent", return_value=sub_def):
+        out = asyncio.run(parent._run_subagent({"name": "researcher", "task": "check quantum"}))
+
+    assert "done" in out
+    assert parent.scratch_note_paths == [
+        str(tmp_path / "existing.md"),
+        str(tmp_path / "note_1.md"),
+    ]
+
+
+def test_auto_route_handoff_propagates_subagent_notes_and_excludes_subagent_tools_in_executor():
+    """交棒應帶入 Planner 已完成子代理與筆記路徑，且 Executor 工具清單與執行期皆排除子代理工具。"""
+    from unittest.mock import MagicMock
+
+    from pocket_agent.core.agent import Agent
+    from pocket_agent.core.routing import (
+        PLANNER_SUBAGENT_TOOL_NAMES,
+        AutoRouteConfig,
+        AutoRouteStrategy,
+        HandoffSignal,
+        RoleModelConfig,
+    )
+    from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
+
+    cfg = AutoRouteConfig(
+        provider="openrouter",
+        planner=RoleModelConfig(model="planner-model", reasoning_effort="high"),
+        executor=RoleModelConfig(model="executor-model", reasoning_effort="medium"),
+    )
+    agent = Agent(client=MagicMock(), mcp=_make_dummy_mcp(), model="planner-model")
+    agent.history.append({"role": "user", "content": "研究並產出報告"})
+    agent.scratch_note_paths = ["C:/tmp/pre_existing.md"]
+
+    captured_tool_names: list[list[str]] = []
+
+    class _MockEngine:
+        supports_image_generation = False
+        supports_header_quota = False
+        supports_reasoning_effort = True
+        provider_name = "openrouter"
+        stream_idle_timeout_sec = None
+
+        def __init__(self, model: str):
+            self.model = model
+            self._step = 0
+
+        def context_window(self):
+            return 128000
+
+        def format_reasoning_param(self, effort):
+            return effort
+
+        def is_non_retryable_error(self, exc):
+            return False
+
+        def is_context_overflow(self, exc):
+            return False
+
+        async def stream_chat(self, *, input_items, instructions, tools, **kwargs):
+            captured_tool_names.append([t.get("name") for t in tools])
+            self._step += 1
+            if self.model == "executor-model" and self._step == 1:
+                # 模擬輕量 Executor 幻覺嘗試重跑 run_subagents_parallel
+                yield EventToolCallStart(call_id="exec-sub-1", name="run_subagents_parallel")
+                yield EventToolCallDone(
+                    call_id="exec-sub-1",
+                    name="run_subagents_parallel",
+                    full_args='{"tasks": [{"name": "researcher", "task": "dup"}]}',
+                )
+            else:
+                yield EventText(delta="已寫入報告。")
+
+    exec_engine = _MockEngine("executor-model")
+    agent.get_engine_for_model = lambda m=None: exec_engine if m == "executor-model" else _MockEngine("planner-model")
+
+    handoff_messages: list[str] = []
+    orig_run_loop = agent._run_loop
+
+    async def spy_run_loop(*, options=None):
+        if options and options.phase_name == "planner":
+            options.working_items.extend(
+                [
+                    {
+                        "type": "function_call",
+                        "call_id": "p-sub-1",
+                        "name": "run_subagents_parallel",
+                        "arguments": '{"tasks": [{"name": "researcher", "task": "研究金融量子威脅"}]}',
+                    },
+                    {"type": "function_call_output", "call_id": "p-sub-1", "output": "研究完成"},
+                ]
+            )
+            agent.scratch_note_paths.append("C:/tmp/researcher_123.md")
+            agent._phase_signal = HandoffSignal(
+                plan="依筆記寫入報告",
+                target_files=("docs/reports/out.md",),
+                steps=("寫入 docs/reports/out.md",),
+                summary="寫入報告",
+            )
+            return "", "交棒"
+        if options and options.phase_name == "executor":
+            handoff_messages.append(str(options.working_items[-1]["content"]))
+            agent._last_loop_mutated_files = ("docs/reports/out.md",)
+            agent._last_loop_mutating_executed = True
+        return await orig_run_loop(options=options)
+
+    agent._run_loop = spy_run_loop
+    strategy = AutoRouteStrategy(cfg)
+    _thinking, reply = asyncio.run(strategy.run_turn(agent))
+
+    assert "已寫入報告" in reply
+    assert len(handoff_messages) == 1
+    msg = handoff_messages[0]
+    assert "Completed Planner Subagents (Already Finished — DO NOT Re-run):" in msg
+    assert "researcher (研究金融量子威脅)" in msg
+    assert "Planner / Subagent Scratch Notes (Readable via read_file if full details are needed):" in msg
+    assert "C:/tmp/researcher_123.md" in msg
+    assert "C:/tmp/pre_existing.md" not in msg
+
+    # Executor 工具清單不應包含任何子代理工具，且第 1 輪幻覺呼叫應被授權檢核攔截而未實際執行
+    assert captured_tool_names
+    for tool_name in PLANNER_SUBAGENT_TOOL_NAMES:
+        assert tool_name not in captured_tool_names[0]
+
+
+def test_append_save_report_prompt_skips_in_executor_phase():
+    """Executor 階段不應再附加 require_save_prompt 存檔詢問，以免覆蓋交棒指定路徑。"""
+    from types import SimpleNamespace
+
+    from pocket_agent.core.tool_registry import _append_save_report_prompt
+
+    def fake_prompt(*, is_parallel: bool = False, is_planner: bool = False) -> str:
+        return f" [PROMPT parallel={is_parallel} planner={is_planner}]"
+
+    exec_agent = SimpleNamespace(_active_phase="executor", build_save_report_prompt=fake_prompt)
+    planner_agent = SimpleNamespace(_active_phase="planner", build_save_report_prompt=fake_prompt)
+    single_agent = SimpleNamespace(_active_phase=None, build_save_report_prompt=fake_prompt)
+
+    assert _append_save_report_prompt("BASE", exec_agent, is_parallel=True) == "BASE"
+    assert (
+        _append_save_report_prompt("BASE", planner_agent, is_parallel=True)
+        == "BASE [PROMPT parallel=True planner=True]"
+    )
+    assert (
+        _append_save_report_prompt("BASE", single_agent, is_parallel=False)
+        == "BASE [PROMPT parallel=False planner=False]"
+    )
+
+
+def test_build_review_report_message_flags_out_of_scope_mutated_files():
+    """Plan Review 報告應主動標註不在 target_files 內的額外異動檔案。"""
+    from pocket_agent.core.routing import (
+        HandoffSignal,
+        ReviewSignal,
+        build_review_report_message,
+        find_out_of_scope_mutated_files,
+    )
+
+    signal = HandoffSignal(
+        plan="寫入指定報告",
+        target_files=("docs/reports/quantum-report.md",),
+        steps=("寫入檔案",),
+        summary="寫入報告",
+    )
+
+    # 含計畫外多餘檔案時應發出警示
+    extra_review = ReviewSignal(
+        trigger="final",
+        rounds_executed=2,
+        completed_files=("docs/reports/quantum-analysis.md", "docs/reports/quantum-report.md"),
+        executor_reply="Done",
+    )
+    assert find_out_of_scope_mutated_files(signal.target_files, extra_review.completed_files) == [
+        "docs/reports/quantum-analysis.md"
+    ]
+    report_with_warn = build_review_report_message(signal, extra_review, review_attempt=1)
+    assert "WARNING — Out-of-Scope Mutated Files (NOT in Target Files):" in report_with_warn
+    assert "- docs/reports/quantum-analysis.md" in report_with_warn
+
+    # 完全符合 target_files 時不應顯示警示
+    clean_review = ReviewSignal(
+        trigger="final",
+        rounds_executed=1,
+        completed_files=("docs/reports/quantum-report.md",),
+        executor_reply="Done",
+    )
+    report_clean = build_review_report_message(signal, clean_review, review_attempt=1)
+    assert "Out-of-Scope Mutated Files" not in report_clean

@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES
@@ -353,6 +355,7 @@ class LoopRunOptions:
     handoff_audit_trigger_fn: Callable[[str], bool] | None = None
     handoff_audit_nudge: str | None = None
     review_interval: int = 0
+    excluded_tools: frozenset[str] = frozenset()
 
 
 PLANNER_SUBAGENT_TOOL_NAMES: frozenset[str] = (
@@ -777,7 +780,10 @@ def build_planner_instructions(
         "or verification to read-only subagents (`run_subagent`, `run_subagents_parallel`, or background "
         "read-only subagent tools). Subagents launched in Planner are strictly read-only (`on_confirm=None`, "
         "`accept_edits=False`) and cannot write files. Once their results return, answer directly for pure "
-        "Q&A, or synthesize their verified findings into `handoff_to_executor` when file output is needed.",
+        "Q&A, or synthesize their verified findings into `handoff_to_executor` when file output is needed "
+        "(when subagents produce lengthy reports or sandbox scratch notes, Executor automatically receives "
+        "the completed subagent list and readable scratch note paths via `read_file`, so synthesize the "
+        "key structure, facts, and exact URLs in `plan` without stuffing raw dumps into JSON).",
         "- Pure Q&A vs. Action: If the user's request is a pure question, explanation, or read-only "
         "analysis that requires NO file creation/modifications, shell commands, or side-effect actions, "
         "answer the user directly and finish WITHOUT calling `handoff_to_executor`.",
@@ -847,10 +853,11 @@ def build_review_instructions(
         )
         if can_handoff:
             lines.append(
-                "- Next Action: If concrete gaps, missing target edits, or regressions remain, call "
+                "- Next Action: If concrete gaps, missing target edits, out-of-scope extra files "
+                "(check `WARNING — Out-of-Scope Mutated Files`), or regressions remain, call "
                 "`handoff_to_executor` ALONE in a standalone round with targeted follow-up `steps` to fix "
-                "them. Otherwise, finish WITHOUT calling `handoff_to_executor` and output ONLY a concise "
-                "2-4 line consistency verdict (do NOT repeat Executor's full file list or summary)."
+                "or clean them up. Otherwise, finish WITHOUT calling `handoff_to_executor` and output ONLY a "
+                "concise 2-4 line consistency verdict (do NOT repeat Executor's full file list or summary)."
             )
         else:
             lines.append(
@@ -858,6 +865,44 @@ def build_review_instructions(
                 "concise 2-4 line consistency verdict noting any remaining gaps or manual checks."
             )
     return "\n".join(lines)
+
+
+def _normalize_scope_path_keys(raw_path: str) -> set[str]:
+    """產生相對與解析後的正規化路徑鍵，供計畫目標與實際異動檔案比對。"""
+    cleaned = str(raw_path or "").strip().strip("'\"")
+    if not cleaned:
+        return set()
+    keys = {cleaned.replace("\\", "/").casefold()}
+    try:
+        keys.add(str(Path(cleaned).expanduser().resolve(strict=False)).replace("\\", "/").casefold())
+    except Exception:
+        pass
+    return keys
+
+
+def find_out_of_scope_mutated_files(
+    target_files: Sequence[str],
+    mutated_files: Sequence[str],
+) -> list[str]:
+    """比對實際異動檔案與交棒 `target_files`，回傳超出計畫範圍的額外異動檔案清單。"""
+    if not target_files or not mutated_files:
+        return []
+    target_keys: set[str] = set()
+    for tf in target_files:
+        target_keys.update(_normalize_scope_path_keys(tf))
+    if not target_keys:
+        return []
+
+    out_of_scope: list[str] = []
+    seen: set[str] = set()
+    for mf in mutated_files:
+        cleaned = str(mf or "").strip()
+        if not cleaned or cleaned in seen:
+            continue
+        if not (_normalize_scope_path_keys(cleaned) & target_keys):
+            seen.add(cleaned)
+            out_of_scope.append(cleaned)
+    return out_of_scope
 
 
 def build_review_report_message(
@@ -891,6 +936,12 @@ def build_review_report_message(
     parts.append(f"Executor Rounds Executed: {review_signal.rounds_executed}")
     if review_signal.completed_files:
         parts.append("Mutated Files:\n" + "\n".join(f"- {path}" for path in review_signal.completed_files))
+        out_of_scope = find_out_of_scope_mutated_files(signal.target_files, review_signal.completed_files)
+        if out_of_scope:
+            parts.append(
+                "WARNING — Out-of-Scope Mutated Files (NOT in Target Files):\n"
+                + "\n".join(f"- {path}" for path in out_of_scope)
+            )
     if exec_ledger:
         parts.append(f"Workspace Operations So Far:\n{exec_ledger}")
     if review_signal.executor_reply:
@@ -920,12 +971,16 @@ def build_executor_instructions(
         "- Focus strictly on execution: do NOT re-scan or re-read unrelated modules that Planner already "
         "investigated or that belong to later phases. Read only the exact target region(s) needed immediately "
         "before editing, then promptly invoke `replace_file_content` or `write_to_file`.",
-        "- Do NOT duplicate Planner's completed research or checks: treat facts, source URLs, and project "
-        "guidelines in `[Auto-Route Plan Handoff]` and `Planner Read-Only Context So Far` (including already-read "
-        "instruction files like `docs/PROJECT_INSTRUCTIONS.md` and already-fetched web URLs) as verified. "
-        "Do NOT re-run `read_url_content` or `search_web` on URLs already fetched by Planner, do NOT re-read "
-        "already-read instruction files, and do NOT re-probe new target files already checked as non-existent; "
-        "only fetch or inspect if critical information is genuinely missing—or call `report_to_planner`.",
+        "- Do NOT duplicate Planner's completed research or subagent work: treat facts, source URLs, "
+        "completed subagent summaries, and project guidelines in `[Auto-Route Plan Handoff]` and "
+        "`Planner Read-Only Context So Far` (including already-read instruction files like "
+        "`docs/PROJECT_INSTRUCTIONS.md` and already-fetched web URLs) as verified. "
+        "Do NOT re-run `read_url_content` or `search_web` on URLs already fetched by Planner, "
+        "NEVER re-run `run_subagent` or `run_subagents_parallel` to repeat Planner's research, "
+        "do NOT re-read already-read instruction files, and do NOT invent "
+        "alternative output filenames outside `Target Files`. If `Planner / Subagent Scratch Notes` are "
+        "listed and you need full details to draft/write a deliverable, read them directly via `read_file`; "
+        "only report gaps via `report_to_planner` if critical information is genuinely missing.",
         "- Do NOT call `use_skill` unless the Active Plan explicitly names a skill you still need to load; "
         "Planner has already applied workflow/review skills when designing the plan.",
         "- Before finishing, verify every planned step and target file is addressed without unapproved "
@@ -958,7 +1013,71 @@ def build_executor_instructions(
     return "\n".join(lines)
 
 
-def build_executor_handoff_message(signal: HandoffSignal, *, planner_ledger: str = "") -> str:
+def extract_completed_subagent_runs(turn_items: Sequence[Any], *, max_items: int = 8) -> list[str]:
+    """從單輪 Planner 工作區項目萃取已成功完成的子代理呼叫摘要，避免 Executor 重跑研究。"""
+    outputs_by_id: dict[str, str] = {}
+    calls: list[dict[str, Any]] = []
+    for item in turn_items:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "function_call":
+            calls.append(item)
+        elif item_type == "function_call_output" and item.get("call_id"):
+            outputs_by_id[str(item["call_id"])] = str(item.get("output") or "")
+
+    entries: list[str] = []
+    for fc in calls:
+        name = str(fc.get("name") or "")
+        if name not in ("run_subagent", "run_subagents_parallel"):
+            continue
+        cid = str(fc.get("call_id") or "")
+        out = outputs_by_id.get(cid, "").strip()
+        if not out or out.startswith(_EVIDENCE_PREFIXES):
+            continue
+
+        try:
+            args = json.loads(str(fc.get("arguments") or "{}"))
+        except Exception:
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+
+        if name == "run_subagent":
+            sub_name = str(args.get("name") or "subagent").strip()
+            preview = " ".join(str(args.get("task") or "").split())
+            if len(preview) > 100:
+                preview = preview[:97] + "..."
+            entries.append(f"{sub_name}: {preview}" if preview else sub_name)
+        else:
+            raw_tasks = args.get("tasks")
+            if isinstance(raw_tasks, list) and raw_tasks:
+                task_parts: list[str] = []
+                for t_item in raw_tasks:
+                    if not isinstance(t_item, dict):
+                        continue
+                    t_name = str(t_item.get("name") or "subagent").strip()
+                    t_preview = " ".join(str(t_item.get("task") or "").split())
+                    if len(t_preview) > 60:
+                        t_preview = t_preview[:57] + "..."
+                    task_parts.append(f"{t_name} ({t_preview})" if t_preview else t_name)
+                summary_line = f"parallel({len(raw_tasks)}): " + ", ".join(task_parts)
+                if len(summary_line) > 220:
+                    summary_line = summary_line[:217] + "..."
+                entries.append(summary_line)
+            else:
+                entries.append("run_subagents_parallel")
+
+    return entries[-max_items:]
+
+
+def build_executor_handoff_message(
+    signal: HandoffSignal,
+    *,
+    planner_ledger: str = "",
+    completed_subagents: Sequence[str] = (),
+    scratch_note_paths: Sequence[str] = (),
+) -> str:
     """組裝交棒給 Executor 的單一潔淨 `[Auto-Route Plan Handoff]` 訊息。"""
     parts = ["[Auto-Route Plan Handoff]"]
     if signal.summary:
@@ -970,6 +1089,16 @@ def build_executor_handoff_message(signal: HandoffSignal, *, planner_ledger: str
     parts.append(f"Detailed Blueprint:\n{signal.plan}")
     if signal.replan_criteria:
         parts.append(f"[Re-plan Criteria]\n{signal.replan_criteria}")
+    if completed_subagents:
+        parts.append(
+            "Completed Planner Subagents (Already Finished — DO NOT Re-run):\n"
+            + "\n".join(f"- {s}" for s in completed_subagents)
+        )
+    if scratch_note_paths:
+        parts.append(
+            "Planner / Subagent Scratch Notes (Readable via read_file if full details are needed):\n"
+            + "\n".join(f"- {p}" for p in scratch_note_paths)
+        )
     if planner_ledger:
         parts.append(f"Planner Read-Only Context So Far:\n{planner_ledger}")
     return "\n\n".join(parts)
@@ -1286,6 +1415,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
         pending_handoff: HandoffSignal | None = None
         pending_readonly_items: list = planner_items
         pending_fetched_before: dict[str, int] = {}
+        pending_notes_before: set[str] = set()
 
         changes = agent.activity.get_file_changes(sync_disk=False)
         session_modified_files = list(
@@ -1306,9 +1436,11 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     signal: PhaseSignal | None = pending_handoff
                     readonly_items = pending_readonly_items
                     pre_planner_fetched = pending_fetched_before
+                    pre_planner_notes = pending_notes_before
                     pending_handoff = None
                 else:
                     pre_planner_fetched = agent.activity.get_fetched_url_counts()
+                    pre_planner_notes = set(getattr(agent, "scratch_note_paths", ()) or ())
                     agent._phase_signal = None
                     agent._plan_steps = None
                     agent._active_phase = "planner"
@@ -1396,11 +1528,20 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     activity=None,
                     extra_fetched_urls=turn_fetched_urls,
                 )
+                completed_subagents = extract_completed_subagent_runs(readonly_items[base_history_len:])
+                turn_scratch_notes = [
+                    p for p in (getattr(agent, "scratch_note_paths", ()) or ()) if p not in pre_planner_notes
+                ]
                 exec_working_items: list = list(agent.history)
                 exec_working_items.append(
                     {
                         "role": "user",
-                        "content": build_executor_handoff_message(signal, planner_ledger=planner_ledger),
+                        "content": build_executor_handoff_message(
+                            signal,
+                            planner_ledger=planner_ledger,
+                            completed_subagents=completed_subagents,
+                            scratch_note_paths=turn_scratch_notes,
+                        ),
                     }
                 )
 
@@ -1419,6 +1560,11 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 if enable_step_tool:
                     exec_extra_tools.append(UPDATE_PLAN_STEPS_SCHEMA)
 
+                exec_unauthorized_hint = (
+                    "目前處於 Executor 執行階段，子代理研究與派發已由 Planner 完成，禁止重複啟動子代理。"
+                    "請直接依交棒藍圖與列出的沙盒筆記（read_file）完成實作與寫檔"
+                    + ("；若確實缺少關鍵素材，請改呼叫 `report_to_planner`。" if can_replan else "。")
+                )
                 exec_opts = LoopRunOptions(
                     phase_name="executor",
                     model_override=cfg.executor.model,
@@ -1438,7 +1584,9 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     expected_target_files=signal.target_files,
                     require_action_audit=True,
                     soft_fail_replan_threshold=AUTO_ROUTE_SOFT_FAIL_REPLAN_THRESHOLD if can_replan else 0,
+                    unauthorized_tool_hint=exec_unauthorized_hint,
                     review_interval=cfg.review_interval if can_review else 0,
+                    excluded_tools=PLANNER_SUBAGENT_TOOL_NAMES,
                 )
                 e_thinking, e_reply = await agent._run_loop(options=exec_opts)
                 if e_thinking:
@@ -1499,6 +1647,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 if review_signal is not None:
                     review_count += 1
                     pre_review_fetched = agent.activity.get_fetched_url_counts()
+                    pre_review_notes = set(getattr(agent, "scratch_note_paths", ()) or ())
                     r_thinking, r_reply, review_items = await self._run_review_phase(
                         agent,
                         signal=signal,
@@ -1525,6 +1674,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                         pending_handoff = review_next
                         pending_readonly_items = review_items
                         pending_fetched_before = pre_review_fetched
+                        pending_notes_before = pre_review_notes
                         continue
 
                     final_reply = (

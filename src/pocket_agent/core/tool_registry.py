@@ -287,8 +287,11 @@ class SkillToolHandler(ToolHandler):
 
 
 def _append_save_report_prompt(result: str, agent: Any, *, is_parallel: bool) -> str:
-    """依目前是否處於 Planner 階段附加對應的存檔提示，並相容測試 mock 簽章。"""
-    is_planner = getattr(agent, "_active_phase", None) == "planner"
+    """依目前階段附加存檔提示；Executor 已有交棒目標故不重覆詢問，並相容測試 mock 簽章。"""
+    active_phase = getattr(agent, "_active_phase", None)
+    if active_phase == "executor":
+        return result
+    is_planner = active_phase == "planner"
     fn = agent.build_save_report_prompt
     if _callable_accepts_kwarg(fn, "is_planner"):
         return result + fn(is_parallel=is_parallel, is_planner=is_planner)

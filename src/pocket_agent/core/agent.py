@@ -1134,6 +1134,7 @@ class Agent:
         allowed_tools_override: list[str] | None = None,
         extra_tools: list[dict] | None = None,
         engine_override: BaseEngine | None = None,
+        excluded_tools: frozenset[str] | set[str] | None = None,
     ) -> list:
         """MCP 工具 + hosted 生圖工具 + 本地文件工具 + shell 工具 + 原生檔案工具 + 網路工具 + skill / subagent 工具。"""
         from pocket_agent.tools.rag import INDEXED_SEARCH_TOOL
@@ -1284,6 +1285,9 @@ class Agent:
                         or (profile.allow_connected_mcp and str(t.get("name") or "").startswith("mcp__"))
                     )
                 ]
+
+        if excluded_tools:
+            tools = [t for t in tools if t.get("name") not in excluded_tools]
 
         self._safe_read_tools = set()
         cleaned_tools = []
@@ -1510,6 +1514,11 @@ class Agent:
         finally:
             self._subagent_tasks.pop(sub, None)
             self.activity.merge_from(sub.activity)
+            sub_notes = getattr(sub, "scratch_note_paths", None) or ()
+            if sub_notes and isinstance(getattr(self, "scratch_note_paths", None), list):
+                for note_path in sub_notes:
+                    if note_path and note_path not in self.scratch_note_paths:
+                        self.scratch_note_paths.append(note_path)
             if getattr(sub, "is_sensitive_session", False):
                 self.is_sensitive_session = True
             if getattr(sub, "has_untrusted_content", False):
@@ -1829,6 +1838,7 @@ class Agent:
             allowed_tools_override=opts.allowed_tools_override,
             extra_tools=opts.extra_tools,
             engine_override=self.get_engine_for_model(opts.model_override),
+            excluded_tools=opts.excluded_tools,
         )
         engine = self.get_engine_for_model(opts.model_override)
         self._last_used_engine = engine
@@ -1845,6 +1855,7 @@ class Agent:
         input_items: list = working_items if working_items is not None else list(self.history)
         target_history = self.history if commit_to_history else input_items
         effective_allowed = allowed_tools_override if allowed_tools_override is not None else self.allowed_tools
+        excluded_tools = opts.excluded_tools
 
         def sanitize_surrogates(obj):
             if isinstance(obj, str):
@@ -2091,6 +2102,7 @@ class Agent:
                             allowed_tools_override=allowed_tools_override,
                             extra_tools=extra_tools,
                             engine_override=engine,
+                            excluded_tools=excluded_tools,
                         ),
                     )
 
@@ -2503,7 +2515,9 @@ class Agent:
                     _commit_tool_pair(fc, result)
                     continue
 
-                if effective_allowed is not None and fc["name"] not in effective_allowed:
+                if (effective_allowed is not None and fc["name"] not in effective_allowed) or (
+                    excluded_tools and fc["name"] in excluded_tools
+                ):
                     unauthorized_tool_attempted = True
                     hint = f"{opts.unauthorized_tool_hint}" if opts.unauthorized_tool_hint else ""
                     result = f"[ERROR] 工具 {fc['name']} 未經授權，無法執行。" + hint
@@ -2759,6 +2773,7 @@ class Agent:
                     allowed_tools_override=allowed_tools_override,
                     extra_tools=extra_tools,
                     engine_override=engine,
+                    excluded_tools=excluded_tools,
                 )
 
             if (
