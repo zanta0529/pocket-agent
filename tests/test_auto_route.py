@@ -1905,3 +1905,254 @@ def test_auto_route_handoff_rejects_empty_steps_and_recovers(tmp_path):
     round2_msgs = " ".join(str(m.get("output", "")) for m in planner_eng.calls[1]["input_items"])
     assert "steps 參數不可為空" in round2_msgs
     assert target.read_text(encoding="utf-8") == "print('ok')\n"
+
+
+def test_auto_route_clean_handoff_carries_turn_fetched_urls_and_anti_duplication_prompts(tmp_path, monkeypatch):
+    """Planner 成功讀取網頁後，潔淨交棒僅攜帶本輪成功的實際網頁 URL（不含搜尋網址與上輪舊網址）。"""
+    target = tmp_path / "coffee.md"
+
+    def _fake_web(_name, args):
+        if "query" in args:
+            return "搜尋結果：https://ok.example.com/origins"
+        url = args.get("url", "")
+        if "fail" in url:
+            return "[ERROR] HTTP 404"
+        return f"網頁內容：{url}"
+
+    monkeypatch.setattr("pocket_agent.core.agent.call_web_tool", _fake_web)
+
+    handoff_args = json.dumps(
+        {
+            "plan": f"Create {target} with embedded verified coffee origin facts.",
+            "target_files": [str(target)],
+            "steps": [f"Write {target} using the embedded facts without re-fetching URLs"],
+        }
+    )
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("w_s", "search_web"),
+                EventToolCallDone("w_s", "search_web", '{"query": "coffee origin flavor"}'),
+                EventToolCallStart("w_ok", "read_url_content"),
+                EventToolCallDone("w_ok", "read_url_content", '{"url": "https://ok.example.com/origins"}'),
+                EventToolCallStart("w_bad", "read_url_content"),
+                EventToolCallDone("w_bad", "read_url_content", '{"url": "https://fail.example.com/404"}'),
+            ],
+            [
+                EventToolCallStart("h1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("h1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone(
+                    "e1",
+                    "write_to_file",
+                    json.dumps({"path": str(target), "content": "# Coffee\n"}),
+                ),
+            ],
+            [EventText("已完成 coffee.md。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+    agent.activity.record_url("https://stale-prev-turn.example.com/old", success=True, fetched=True)
+
+    _, reply, _ = asyncio.run(agent.chat("查詢咖啡產區並輸出報告"))
+    assert "已完成 coffee.md" in reply
+    exec_handoff = json.dumps(executor_eng.calls[0]["input_items"], ensure_ascii=False)
+    assert "https://ok.example.com/origins" in exec_handoff
+    assert "duckduckgo.com" not in exec_handoff
+    assert "https://fail.example.com/404" not in exec_handoff
+    assert "stale-prev-turn.example.com" not in exec_handoff
+
+    e_inst = build_executor_instructions()
+    assert "Do NOT re-run `read_url_content` or `search_web`" in e_inst
+    p_inst = build_planner_instructions()
+    assert "re-fetch web pages" in p_inst
+    assert "write_to_file" not in p_inst
+    assert "write_scratch_note" not in p_inst
+
+
+def test_auto_route_planner_allows_readonly_subagents_and_blocks_writable_subagents(tmp_path, monkeypatch):
+    """Planner 僅暴露與執行唯讀子代理（強制唯讀、含研究網址增量入帳與 Planner 存檔提示），並拒絕可寫子代理。"""
+    target = tmp_path / "report.md"
+    ro_def = {
+        "name": "researcher",
+        "description": "ro web researcher",
+        "allowed_tools": ["search_web", "read_url_content", "read_file", "write_scratch_note"],
+        "post_actions": {"require_save_prompt": True},
+        "system_prompt": "RO_SUB_PROMPT",
+    }
+    rw_def = {
+        "name": "coder",
+        "description": "writable coder",
+        "allowed_tools": ["read_file", "write_to_file", "run_command"],
+        "system_prompt": "RW_SUB_PROMPT",
+    }
+    defs = {"researcher": ro_def, "coder": rw_def}
+    monkeypatch.setattr("pocket_agent.core.agent.get_subagent", lambda n: defs.get(n))
+    monkeypatch.setattr("pocket_agent.core.tool_registry.get_subagent", lambda n: defs.get(n))
+    monkeypatch.setattr("pocket_agent.core.subagents.list_subagents", lambda: [ro_def, rw_def])
+    monkeypatch.setattr(
+        "pocket_agent.core.agent.call_web_tool",
+        lambda _name, args: f"內容：{args.get('url', '')}",
+    )
+
+    observed_sub_instances: list[Agent] = []
+    orig_create = Agent.create_ephemeral_subagent
+
+    def _spy_create(self, *args, **kwargs):
+        sub = orig_create(self, *args, **kwargs)
+        sub.get_engine_for_model = lambda _m=None: planner_eng
+        observed_sub_instances.append(sub)
+        return sub
+
+    monkeypatch.setattr(Agent, "create_ephemeral_subagent", _spy_create)
+
+    class _MixedPhaseEngine:
+        supports_image_generation = False
+        supports_reasoning_effort = True
+
+        def __init__(self, model: str) -> None:
+            self.model = model
+            self.provider_name = PROVIDER_GEMINI
+            self.calls: list[dict] = []
+            self._planner_round = 0
+            self._exec_round = 0
+
+        def context_window(self) -> int:
+            return 128_000
+
+        async def fetch_context_window(self) -> int:
+            return 128_000
+
+        def format_reasoning_param(self, reasoning_effort: str | None) -> str | None:
+            return reasoning_effort
+
+        def is_non_retryable_error(self, _exc: Exception) -> bool:
+            return False
+
+        def is_context_overflow(self, _exc: Exception) -> bool:
+            return False
+
+        def is_invalid_tool_call_error(self, _exc: Exception) -> bool:
+            return False
+
+        def connection_error_hint(self, _exc: Exception) -> str | None:
+            return None
+
+        async def stream_chat(
+            self,
+            input_items: list,
+            instructions: str,
+            tools: list,
+            reasoning_param: object,
+            cancel_check=None,
+            build_tools_callback=None,
+        ):
+            if "RO_SUB_PROMPT" in instructions:
+                if not any(isinstance(m, dict) and m.get("type") == "function_call" for m in input_items):
+                    yield EventToolCallStart("sub_u1", "read_url_content")
+                    yield EventToolCallDone(
+                        "sub_u1",
+                        "read_url_content",
+                        '{"url": "https://subagent.example.com/guide"}',
+                    )
+                else:
+                    yield EventText("子代理已完成產區整理。")
+                return
+
+            self.calls.append(
+                {
+                    "tool_names": [tool.get("name") for tool in tools],
+                    "tools": tools,
+                    "input_items": list(input_items),
+                    "instructions": instructions,
+                }
+            )
+            if self.model == "gemini-4-neon":
+                self._planner_round += 1
+                if self._planner_round == 1:
+                    yield EventToolCallStart("p_sub", "run_subagents_parallel")
+                    yield EventToolCallDone(
+                        "p_sub",
+                        "run_subagents_parallel",
+                        json.dumps({"tasks": [{"name": "researcher", "task": "研究手沖"}]}),
+                    )
+                elif self._planner_round == 2:
+                    yield EventToolCallStart("p_rw", "run_subagent")
+                    yield EventToolCallDone(
+                        "p_rw",
+                        "run_subagent",
+                        json.dumps({"name": "coder", "task": "寫入檔案"}),
+                    )
+                else:
+                    handoff_args = json.dumps(
+                        {
+                            "plan": f"Write {target} using subagent research.",
+                            "target_files": [str(target)],
+                            "steps": [f"Create {target}"],
+                        }
+                    )
+                    yield EventToolCallStart("p_h", AUTO_ROUTE_HANDOFF_TOOL)
+                    yield EventToolCallDone("p_h", AUTO_ROUTE_HANDOFF_TOOL, handoff_args)
+            else:
+                self._exec_round += 1
+                if self._exec_round == 1:
+                    yield EventToolCallStart("e_w", "write_to_file")
+                    yield EventToolCallDone(
+                        "e_w",
+                        "write_to_file",
+                        json.dumps({"path": str(target), "content": "# Report\n"}),
+                    )
+                else:
+                    yield EventText("已完成報告落檔。")
+
+    planner_eng = _MixedPhaseEngine("gemini-4-neon")
+    executor_eng = _MixedPhaseEngine("gemini-4-hydrogen")
+    agent = _make_auto_route_agent(planner_eng, executor_eng)  # type: ignore[arg-type]
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+    agent.on_confirm = lambda *_a: True
+
+    _, reply, _ = asyncio.run(agent.chat("派子代理研究並產出 report.md"))
+    assert "已完成報告落檔" in reply
+    assert target.read_text(encoding="utf-8") == "# Report\n"
+
+    # Planner 工具清單含唯讀子代理工具但不含寫檔工具，且 Schema enum 僅列 researcher
+    p_tool_names = planner_eng.calls[0]["tool_names"]
+    assert "run_subagent" in p_tool_names
+    assert "run_subagents_parallel" in p_tool_names
+    assert "start_background_subagent" in p_tool_names
+    assert "write_to_file" not in p_tool_names
+    assert "write_scratch_note" not in p_tool_names
+
+    parallel_schema = next(t for t in planner_eng.calls[0]["tools"] if t.get("name") == "run_subagents_parallel")
+    enum_names = parallel_schema["parameters"]["properties"]["tasks"]["items"]["properties"]["name"]["enum"]
+    assert enum_names == ["researcher"]
+
+    # Planner 第 2 輪應收到 Planner 專屬存檔提示，且呼叫可寫子代理 coder 被拒絕
+    p_round2 = json.dumps(planner_eng.calls[1]["input_items"], ensure_ascii=False)
+    assert "目前處於唯讀 Planner 階段" in p_round2
+    assert "無須**再呼叫 `ask_question`" in p_round2
+
+    p_round3 = json.dumps(planner_eng.calls[2]["input_items"], ensure_ascii=False)
+    assert "包含非唯讀工具" in p_round3
+
+    # Executor 交棒訊息應包含唯讀子代理讀取的網址，且子代理強制唯讀無互動
+    exec_handoff = json.dumps(executor_eng.calls[0]["input_items"], ensure_ascii=False)
+    assert "https://subagent.example.com/guide" in exec_handoff
+    assert len(observed_sub_instances) == 1
+    sub_inst = observed_sub_instances[0]
+    assert sub_inst.on_confirm is None
+    assert sub_inst.accept_edits is False
+    assert sub_inst._non_interactive is True
+    assert "write_scratch_note" in (sub_inst.allowed_tools or [])
+    assert "write_to_file" not in (sub_inst.allowed_tools or [])

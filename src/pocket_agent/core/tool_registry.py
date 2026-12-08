@@ -257,6 +257,15 @@ class SkillToolHandler(ToolHandler):
         return ToolExecutionResult(output=output)
 
 
+def _append_save_report_prompt(result: str, agent: Any, *, is_parallel: bool) -> str:
+    """依目前是否處於 Planner 階段附加對應的存檔提示，並相容測試 mock 簽章。"""
+    is_planner = getattr(agent, "_active_phase", None) == "planner"
+    fn = agent.build_save_report_prompt
+    if _callable_accepts_kwarg(fn, "is_planner"):
+        return result + fn(is_parallel=is_parallel, is_planner=is_planner)
+    return result + fn(is_parallel=is_parallel)
+
+
 class ParallelSubagentsToolHandler(ToolHandler):
     """平行派發多個子代理並彙整結果。"""
 
@@ -296,7 +305,7 @@ class ParallelSubagentsToolHandler(ToolHandler):
 
         result = wrap_external_content("\n\n".join(combined))
         if require_save_prompt:
-            result += agent.build_save_report_prompt(is_parallel=True)
+            result = _append_save_report_prompt(result, agent, is_parallel=True)
         return ToolExecutionResult(output=result)
 
 
@@ -341,14 +350,21 @@ class SubagentToolHandler(ToolHandler):
 
     def is_parallel_safe(self, name: str, args: dict, agent: Any) -> bool:
         sub_name = str(args.get("name") or "").strip()
-        return bool(sub_name and hasattr(agent, "is_readonly_subagent") and agent.is_readonly_subagent(sub_name))
+        if not sub_name:
+            return False
+        if getattr(agent, "_active_phase", None) == "planner" and hasattr(agent, "resolve_planner_subagent_tools"):
+            sa_def = get_subagent(sub_name)
+            if not sa_def:
+                return False
+            return bool(agent.resolve_planner_subagent_tools(sa_def.get("allowed_tools")))
+        return bool(hasattr(agent, "is_readonly_subagent") and agent.is_readonly_subagent(sub_name))
 
     @staticmethod
     def _finalize_subagent_output(raw_result: str, sub_name: str, agent: Any) -> ToolExecutionResult:
         result = wrap_external_content(raw_result)
         sa_def = get_subagent(sub_name)
         if sa_def and sa_def.get("post_actions", {}).get("require_save_prompt"):
-            result += agent.build_save_report_prompt(is_parallel=False)
+            result = _append_save_report_prompt(result, agent, is_parallel=False)
         return ToolExecutionResult(output=result)
 
     async def execute_parallel(
@@ -439,7 +455,7 @@ class BackgroundSubagentToolHandler(ToolHandler):
         if job.status == "completed":
             output = wrap_external_content(f"【子代理 {job.subagent_name} 背景結果 ({job.job_id})】\n{job.result}")
             if job.require_save_prompt:
-                output += agent.build_save_report_prompt(is_parallel=False)
+                output = _append_save_report_prompt(output, agent, is_parallel=False)
             return ToolExecutionResult(output=output)
         if job.status == "failed":
             return ToolExecutionResult(output=f"[ERROR] 背景工作 `{job.job_id}` 執行失敗：\n{job.error}")

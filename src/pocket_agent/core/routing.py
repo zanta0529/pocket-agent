@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pocket_agent.core.scheduler import SCHEDULE_TOOL_NAMES
+from pocket_agent.core.subagents import BACKGROUND_SUBAGENT_TOOL_NAMES
 from pocket_agent.system.constants import (
     AUTO_ROUTE_HANDOFF_TOOL,
     AUTO_ROUTE_REPORT_TOOL,
@@ -83,10 +84,16 @@ class LoopRunOptions:
     handoff_audit_nudge: str | None = None
 
 
+PLANNER_SUBAGENT_TOOL_NAMES: frozenset[str] = (
+    frozenset({"run_subagent", "run_subagents_parallel"}) | BACKGROUND_SUBAGENT_TOOL_NAMES
+)
+
+
 def build_planner_allowed_tools(agent: "Agent") -> list[str]:
-    """單一來源：建置 Planner 階段允許的唯讀安全工具與控制／排程工具清單。"""
+    """單一來源：建置 Planner 階段允許的唯讀安全工具、唯讀子代理與控制／排程工具清單。"""
     return sorted(
         (agent._readonly_safe_tool_set() - {"write_scratch_note"})
+        | PLANNER_SUBAGENT_TOOL_NAMES
         | SCHEDULE_TOOL_NAMES
         | {"ask_question", AUTO_ROUTE_HANDOFF_TOOL, MCP_ACTIVATE_TOOL}
     )
@@ -254,7 +261,10 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
                 "description": (
                     "Detailed step-by-step execution blueprint scoped strictly to THIS turn: "
                     "target files, exact line ranges/symbols/fixtures, explicit out-of-scope files "
-                    "not to re-read, exact logic changes, and manual verification commands to list."
+                    "not to re-read, exact logic changes, and manual verification commands to list. "
+                    "For research or report-writing tasks, embed all verified facts, numbers, "
+                    "tables, source titles, and exact URLs directly inside `plan` so Executor "
+                    "does not need to re-fetch web pages or re-read project instruction files."
                 ),
             },
             "target_files": {
@@ -269,7 +279,9 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "Required non-empty list of ordered, concrete implementation steps scoped strictly to this turn."
+                    "Required non-empty list of ordered, concrete implementation steps scoped strictly to this turn. "
+                    "Never include steps instructing Executor to re-verify already-fetched URLs or re-read "
+                    "project instructions."
                 ),
             },
             "replan_criteria": {
@@ -346,6 +358,11 @@ def build_planner_instructions(
         "clarify ambiguous requirements with `ask_question` if necessary, and design the implementation.",
         "- Control-Tool Scope: Use `schedule_task`/`manage_schedule` ONLY for explicit timer or cron "
         "requests, and `activate_mcp_server` ONLY when read-only inspection genuinely needs a lazy MCP.",
+        "- Read-Only Subagents: You MAY delegate parallel or focused read-only research, file discovery, "
+        "or verification to read-only subagents (`run_subagent`, `run_subagents_parallel`, or background "
+        "read-only subagent tools). Subagents launched in Planner are strictly read-only (`on_confirm=None`, "
+        "`accept_edits=False`) and cannot write files. Once their results return, answer directly for pure "
+        "Q&A, or synthesize their verified findings into `handoff_to_executor` when file output is needed.",
         "- Pure Q&A vs. Action: If the user's request is a pure question, explanation, or read-only "
         "analysis that requires NO file creation/modifications, shell commands, or side-effect actions, "
         "answer the user directly and finish WITHOUT calling `handoff_to_executor`.",
@@ -362,7 +379,10 @@ def build_planner_instructions(
         "- Blueprint Scope: When edits or execution are needed, call `handoff_to_executor` with "
         "`target_files`, ordered `steps`, and a concrete, accurate `plan` scoped strictly to THIS turn "
         "(target files, exact line ranges/symbols/fixtures, explicit out-of-scope modules/phases NOT "
-        "to re-read, and manual verification commands to list).",
+        "to re-read, and manual verification commands to list). For research, writing, or documentation "
+        "tasks, embed all verified facts, numbers, source titles, exact URLs, and relevant project/style "
+        "constraints directly inside `plan`; NEVER put steps telling Executor to re-fetch web pages or "
+        "re-read `docs/PROJECT_INSTRUCTIONS.md`.",
     ]
     if session_modified_files:
         joined = ", ".join(session_modified_files)
@@ -395,6 +415,12 @@ def build_executor_instructions(
         "- Focus strictly on execution: do NOT re-scan or re-read unrelated modules that Planner already "
         "investigated or that belong to later phases. Read only the exact target region(s) needed immediately "
         "before editing, then promptly invoke `replace_file_content` or `write_to_file`.",
+        "- Do NOT duplicate Planner's completed research or checks: treat facts, source URLs, and project "
+        "guidelines in `[Auto-Route Plan Handoff]` and `Planner Read-Only Context So Far` (including already-read "
+        "instruction files like `docs/PROJECT_INSTRUCTIONS.md` and already-fetched web URLs) as verified. "
+        "Do NOT re-run `read_url_content` or `search_web` on URLs already fetched by Planner, do NOT re-read "
+        "already-read instruction files, and do NOT re-probe new target files already checked as non-existent; "
+        "only fetch or inspect if critical information is genuinely missing—or call `report_to_planner`.",
         "- Do NOT call `use_skill` unless the Active Plan explicitly names a skill you still need to load; "
         "Planner has already applied workflow/review skills when designing the plan.",
         "- Before finishing, verify every planned step and target file is addressed without unapproved "
@@ -600,6 +626,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
 
         try:
             while True:
+                pre_planner_fetched = agent.activity.get_fetched_url_counts()
                 agent._phase_signal = None
                 agent._active_phase = "planner"
                 agent._emit(
@@ -698,7 +725,12 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 )
 
                 # 潔淨交棒：僅攜帶已定案藍圖與本輪 Planner 唯讀紀錄，避免計畫重複 3 次與探索雜訊
-                planner_ledger = build_operation_ledger(planner_items[base_history_len:], activity=None)
+                turn_fetched_urls = agent.activity.get_fetched_urls_since(pre_planner_fetched)
+                planner_ledger = build_operation_ledger(
+                    planner_items[base_history_len:],
+                    activity=None,
+                    extra_fetched_urls=turn_fetched_urls,
+                )
                 exec_working_items: list = list(agent.history)
                 exec_working_items.append(
                     {

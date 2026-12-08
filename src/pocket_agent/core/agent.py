@@ -769,6 +769,29 @@ class Agent:
             return sorted(readonly_set)
         return [t for t in configured_tools if t in readonly_set]
 
+    def resolve_planner_subagent_tools(self, configured_tools: list[str] | None) -> list[str]:
+        """檢查並回傳 Planner 階段可安全使用的唯讀子代理工具清單。
+
+        若子代理明確宣告任何寫檔、文件產出、Shell、強制確認或有狀態 MCP 工具，
+        一律判定為非唯讀／高風險子代理並回傳空清單（禁止於 Planner 階段使用）。
+        """
+        if isinstance(configured_tools, list):
+            disallowed_builtin = self._FS_WRITE_TOOLS | self._DOC_WRITE_TOOLS | {"run_command"}
+            for raw_tool in configured_tools:
+                t_name = str(raw_tool or "").strip()
+                if not t_name:
+                    continue
+                server_name, raw_name = parse_mcp_tool_name(t_name)
+                if t_name in disallowed_builtin or raw_name in disallowed_builtin:
+                    return []
+                if t_name in ALWAYS_CONFIRM_MCP_TOOLS or raw_name in ALWAYS_CONFIRM_MCP_TOOLS:
+                    return []
+                if (server_name and server_name.lower() in STATEFUL_MCP_SERVER_NAMES) or raw_name.startswith(
+                    STATEFUL_MCP_TOOL_PREFIXES
+                ):
+                    return []
+        return self.resolve_readonly_subagent_tools(configured_tools)
+
     def is_readonly_subagent(self, name: str) -> bool:
         """判斷指定子代理是否明確宣告為純唯讀免確認工具集。"""
         sub_cfg = get_subagent(name)
@@ -1005,7 +1028,15 @@ class Agent:
         # --- Fan-out: Parallel Subagents ---
         from pocket_agent.core.subagents import list_subagents
 
-        available_subagents = [a["name"] for a in list_subagents()]
+        is_planner_phase = getattr(self, "_active_phase", None) == "planner"
+        all_subagent_defs = list_subagents()
+        exposed_subagent_defs = (
+            [a for a in all_subagent_defs if self.resolve_planner_subagent_tools(a.get("allowed_tools"))]
+            if is_planner_phase
+            else all_subagent_defs
+        )
+
+        available_subagents = [a["name"] for a in exposed_subagent_defs]
         available_str = "、".join(available_subagents) or "（無可用子代理）"
 
         name_prop = {"type": "string", "description": "子代理名稱"}
@@ -1039,11 +1070,12 @@ class Agent:
         }
         # 子代理不能再開子代理，避免無限遞迴
         if not self._is_subagent:
-            tools.append(run_subagents_parallel)
-            tools += subagent_tools()
-            tools += background_subagent_tools()
+            if not is_planner_phase or exposed_subagent_defs:
+                tools.append(run_subagents_parallel)
+                tools += subagent_tools(agents=exposed_subagent_defs)
+                tools += background_subagent_tools(agents=exposed_subagent_defs)
             readonly_subs = [
-                a["name"] for a in list_subagents() if self.resolve_readonly_subagent_tools(a.get("allowed_tools"))
+                a["name"] for a in exposed_subagent_defs if self.resolve_readonly_subagent_tools(a.get("allowed_tools"))
             ]
             tools += schedule_tools(readonly_subagents=readonly_subs)
 
@@ -1137,6 +1169,7 @@ class Agent:
         display_label: str | None = None,
         semaphore: asyncio.Semaphore | None = None,
         non_interactive: bool = False,
+        readonly_only: bool = False,
     ) -> str:
         from pocket_agent.system.i18n import t
 
@@ -1151,14 +1184,31 @@ class Agent:
         if not sub_config:
             raise ValueError(f"Unknown subagent: {name}")
 
+        enforce_readonly = bool(readonly_only or getattr(self, "_active_phase", None) == "planner")
+        if enforce_readonly:
+            effective_sub_tools = self.resolve_planner_subagent_tools(sub_config.get("allowed_tools"))
+            if not effective_sub_tools:
+                raise ValueError(
+                    f"子代理「{name}」包含非唯讀工具或沒有可用的唯讀免確認工具，"
+                    f"無法於唯讀 Planner 階段執行；若需修改檔案或執行操作請改用 "
+                    f"`{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。"
+                )
+        else:
+            effective_sub_tools = sub_config.get("allowed_tools")
+
         sub = self.create_ephemeral_subagent(
             system_prompt=sub_config.get("system_prompt") or sub_config.get("prompt", "You are a helpful assistant."),
             model=sub_config.get("model"),
-            allowed_tools=sub_config.get("allowed_tools"),
+            allowed_tools=effective_sub_tools,
             reasoning_effort=sub_config.get("reasoning_effort") or self.reasoning_effort,
             max_tool_rounds=sub_config.get("max_tool_rounds"),
         )
-        sub._non_interactive = bool(non_interactive)
+        if enforce_readonly:
+            sub.on_confirm = None
+            sub.accept_edits = False
+            sub._non_interactive = True
+        else:
+            sub._non_interactive = bool(non_interactive)
 
         text_buffer = []
 
@@ -1364,8 +1414,19 @@ class Agent:
         )
 
     @staticmethod
-    def build_save_report_prompt(*, is_parallel: bool = False) -> str:
+    def build_save_report_prompt(*, is_parallel: bool = False, is_planner: bool = False) -> str:
         intro = "上述平行子任務已完成並彙整。" if is_parallel else "上述子任務已完成。"
+        if is_planner:
+            return (
+                "\n\n[系統指示 (System Instruction)]\n"
+                f"{intro}目前處於唯讀 Planner 階段：\n"
+                "- 若使用者已明確要求產出或建立檔案，**無須**再呼叫 `ask_question` 詢問存檔，"
+                "請直接將已查證的重點、結構與完整來源整合進自包含藍圖，於獨立一輪呼叫 "
+                f"`{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor 落檔。\n"
+                "- 僅在使用者未指定是否存檔時，才呼叫 `ask_question` 詢問："
+                "「(Recommended) 存檔至建議路徑」與「不存檔，僅保留於對話」，"
+                f"若使用者選擇存檔再呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒執行。"
+            )
         return (
             "\n\n[系統指示 (System Instruction)]\n"
             f"{intro}根據系統設定，你現在**必須**根據報告內容，"
