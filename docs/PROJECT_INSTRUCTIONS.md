@@ -57,14 +57,34 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 ## 4. 資料、安全邊界與環境限制
 
-- **資料與秘密隔離**：隨附資源經 `bundle_dir()` 存取，執行期資料集中於 `user_dir()`（`~/.pocket-agent/`），嚴禁在專案工作目錄建立 `.agents/logs` 或 `.agents/scratch`；`sessions/*.json`（HMAC-SHA256 簽章）須維持向下相容，禁止讀取、列印或提交真實 `.env`、token、私人 session 或 `agent.log`。
-- **關鍵安全不變量**：
-  - **確認回呼契約（`on_confirm`）**：檔案寫入與敏感操作僅在 `decision is True` 時放行，任何非 `True` 回傳均視為拒絕；`Accept-edits` 須同步套用至 `active_subagents`；`github_create_pr` 強制完整預覽確認且不提供自動 Merge；新增安全或確認判定須採結構化欄位／常數，避免依賴顯示文案前綴反推政策。
-  - **背景子代理與會話內排程隔離**：`/bg`（`BackgroundSubagentManager`）與 `/schedule`（`ScheduleManager`）觸發之背景子代理強制唯讀無互動（`on_confirm=None`、`accept_edits=False`、`_non_interactive=True`，限 `_readonly_safe_tool_set()`），子代理禁止再建排程或背景子代理；排程僅限會話內有效，`Agent.shutdown()` 時須先於 `background_jobs` 收斂，且取消排程須連帶終止進行中關聯子代理。
-  - **Auto-Route 邊界**：Planner 階段限唯讀安全工具、唯讀子代理（強制唯讀無互動、`on_confirm=None`、`accept_edits=False`，排除含寫入／執行／強制確認／有狀態 MCP 工具之子代理）與控制／排程工具（明確排除 `write_scratch_note`；`routing.py` 與 `agent.py` 工具刷新處須同步維持），嚴禁寫檔或 Shell，`handoff_to_executor` 須附帶非空 `steps` 與 `target_files`，潔淨交棒帳本僅列實際讀取成功之網頁 URL（不含搜尋引擎查詢 URL），Planner 階段呼叫 `activate_mcp_server` 僅回報可呼叫唯讀工具，且 Auto-Route 不可跨供應商設定。
-  - **指令白名單邊界（`permissions.py`）**：保留外層 `strip()` 後之參數與引號邊界（大小寫敏感），`shlex` 失敗時 fail-closed 拒絕。
-  - **硬底線確認、敏感會話與唯讀工具邊界**：`ALWAYS_CONFIRM_MCP_TOOLS` 不可因 `safe_read_tools` 豁免確認或進入背景唯讀白名單，且由 `Agent._build_tools()` 自動於 Schema 副本注入 `[Runtime Confirmation Gate]` 註記（與 `instructions.py` `[確認閘門機制]` 同步）；敏感工具例外須標記 `is_sensitive_session = True`、遮罩原始例外且不落盤會話。資料庫 MCP 強制單一唯讀查詢、引號感知檢查與容量熔斷，RDP MCP 強制綁定可信視窗且失焦中止（見 [mcp-architecture.md](architecture/mcp-architecture.md)）；Chat Completions 僅於 `finish_reason == "tool_calls"` 派發工具，且嚴禁於 `tools=[]` 時重新注入工具。
-- **環境與操作審查**：開發環境預設為 Windows，**僅能執行 `cmd.exe`**（`PowerShell` 受群組原則封鎖，禁止繞過）；中文文件使用 UTF-8。Agent 不得自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交，驗證指令一律交付使用者手動執行。
+- **資料與秘密隔離**：
+  - 隨附資源經 `bundle_dir()` 存取，執行期資料集中於 `user_dir()`（`~/.pocket-agent/`）；**嚴禁**在專案工作目錄建立 `.agents/logs` 或 `.agents/scratch`。
+  - `sessions/*.json`（HMAC-SHA256 簽章）須維持向下相容。
+  - **禁止**讀取、列印或提交真實 `.env`、token、私人 session 或 `agent.log`。
+- **確認回呼與指令白名單（`on_confirm`、`permissions.py`）**：
+  - 檔案寫入與敏感操作**僅在 `decision is True`** 時放行，任何非 `True` 回傳均視為拒絕（`fail-closed`）。
+  - `Accept-edits` 須同步套用至 `active_subagents`。
+  - `github_create_pr` 強制完整預覽確認，且不提供自動 Merge。
+  - 新增安全或確認判定須採結構化欄位／常數，**禁止**依賴顯示文案前綴反推政策。
+  - `permissions.py` 指令白名單須保留外層 `strip()` 後之參數與引號邊界（大小寫敏感），`shlex` 失敗時一律 `fail-closed` 拒絕。
+- **背景子代理與會話內排程隔離**：
+  - `/bg`（`BackgroundSubagentManager`）與 `/schedule`（`ScheduleManager`）觸發之背景子代理強制唯讀無互動（`on_confirm=None`、`accept_edits=False`、`_non_interactive=True`，限 `_readonly_safe_tool_set()`）。
+  - 子代理**禁止**再建立排程或背景子代理。
+  - 排程僅限會話內有效：`Agent.shutdown()` 時須先於 `background_jobs` 收斂，且取消排程須連帶終止進行中之關聯子代理。
+- **Auto-Route 邊界**：
+  - Planner 階段限用唯讀安全工具、唯讀子代理與控制／排程工具，**嚴禁**寫檔或執行 Shell。
+  - Planner 階段明確排除 `write_scratch_note`（`routing.py` 與 `agent.py` 工具刷新處須同步維持），其派發之唯讀子代理強制唯讀無互動（`on_confirm=None`、`accept_edits=False`），排除含寫入／執行／強制確認／有狀態 MCP 工具之子代理。
+  - Planner 階段呼叫 `activate_mcp_server` 僅回報可呼叫之唯讀工具。
+  - `handoff_to_executor` 須附帶非空 `steps` 與 `target_files`；潔淨交棒帳本僅列實際讀取成功之網頁 URL（不含搜尋引擎查詢 URL）。
+  - Auto-Route **不可**跨供應商設定。
+- **硬底線確認、敏感會話與協議／MCP 邊界**：
+  - `ALWAYS_CONFIRM_MCP_TOOLS` **不可**因 `safe_read_tools` 豁免確認或進入背景唯讀白名單，並由 `Agent._build_tools()` 自動於 Schema 副本注入 `[Runtime Confirmation Gate]` 註記（與 `instructions.py` `[確認閘門機制]` 同步）。
+  - 敏感工具例外須標記 `is_sensitive_session = True`、遮罩原始例外且不落盤會話。
+  - 資料庫 MCP 強制單一唯讀查詢、引號感知檢查與容量熔斷；RDP MCP 強制綁定可信視窗且失焦中止（見 [mcp-architecture.md](architecture/mcp-architecture.md)）。
+  - Chat Completions **僅於 `finish_reason == "tool_calls"`** 時派發工具，且**嚴禁**於 `tools=[]` 時重新注入工具。
+- **環境與操作審查**：
+  - 開發環境預設為 Windows，**僅能執行 `cmd.exe`**（`PowerShell` 受群組原則封鎖，禁止繞過）；中文文件使用 UTF-8。
+  - Agent **不得**自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交，驗證指令一律交付使用者手動執行。
 
 ## 5. 終端機渲染限制（`render.py`）
 
@@ -85,11 +105,22 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 ### 7.1 測試隔離、效能與常見踩坑防護
 
-- **靜態上下文與全域測試隔離**：`tests/conftest.py` 已集中隔離 `user_dir()`、`hooks.HOOKS_PATH`、`default_repo_map.build_repo_map`、`agent.collect_git_snapshot`、`agent.skills_index_prompt`（並以 `TemporaryDirectory(..., ignore_cleanup_errors=True)` 防範 Windows 下 SQLite `WinError 32` 收尾鎖檔）；單元測試操作檔案時須 `chdir(tmp_path)`、測重試時設 `agent.stream_retry_base_sec = 0.0`，非專項測試避免啟動真實 `git.exe`／`python -c` 子行程（改 stub `_run_git_readonly`／`_run_hook_subprocess`），專項測試直接實例化目標類別或顯式覆寫。
-- **架構分層守衛（`test_architecture_layering.py`）**：底層模組禁止反向匯入高層（非 `frontend/` 禁匯入 `frontend`、`system` 禁跨業務層、`tools` 禁跨 `engines`/`extensions`）；確有跨層需求須登記於 `ALLOWED_EXCEPTIONS` 並附理由，且不可遺留過期例外。
-- **精簡測試替身與 `MagicMock` 防護**：既有測試會以 `Agent.__new__(Agent)`、`object.__new__(ConfirmationBridge)` 或 `SimpleNamespace` 建構替身；主程式讀取新屬性須用 `getattr(..., default)` 或模組級輔助函式，安全／升級判定須採 `is True` 嚴格比對，避免 `MagicMock` 屬性誤判為真。
-- **Monkeypatch 目標與效能／契約相容**：`core/tool_registry.py` 優先透過 `pocket_agent.core.agent.*` 解析內建工具，覆寫 `call_fs_tool`／`call_web_tool`／`call_doc_tool`／`call_shell_tool` 應 patch `pocket_agent.core.agent.*`；升級底層模組須維持快取命中前置（如 `repo_map.py` 命中 `_map_cache` 前不重跑 PageRank）、Token 預算早停與既定 `subprocess.run` patch 相容。
-- **真實工具名稱與零新增依賴**：新增工具白名單或配置檔（如 `tool_profiles.py`）須以 `FS_TOOLS`／實際註冊名稱為準（例如原生搜尋為 `search_files` 而非 `grep_search`）；輕量結構驗證與多語法掃描優先採標準庫實作，確保通過 `scripts/check_imports.py`。
+- **靜態上下文與全域測試隔離**：
+  - `tests/conftest.py` 已集中隔離 `user_dir()`、`hooks.HOOKS_PATH`、`default_repo_map.build_repo_map`、`agent.collect_git_snapshot`、`agent.skills_index_prompt`，並以 `TemporaryDirectory(..., ignore_cleanup_errors=True)` 防範 Windows 下 SQLite `WinError 32` 收尾鎖檔。
+  - 單元測試操作檔案時須 `chdir(tmp_path)`；測重試時須設 `agent.stream_retry_base_sec = 0.0`。
+  - 非專項測試避免啟動真實 `git.exe`／`python -c` 子行程（改 stub `_run_git_readonly`／`_run_hook_subprocess`）；專項測試則直接實例化目標類別或顯式覆寫。
+- **架構分層守衛（`test_architecture_layering.py`）**：
+  - 底層模組**禁止**反向匯入高層：非 `frontend/` 禁匯入 `frontend`、`system` 禁跨業務層、`tools` 禁跨 `engines`/`extensions`。
+  - 確有跨層需求須登記於 `ALLOWED_EXCEPTIONS` 並附理由，且**不可**遺留過期例外。
+- **精簡測試替身與 `MagicMock` 防護**：
+  - 既有測試會以 `Agent.__new__(Agent)`、`object.__new__(ConfirmationBridge)` 或 `SimpleNamespace` 建構替身；主程式讀取新屬性須採 `getattr(..., default)` 或模組級輔助函式。
+  - 安全／升級判定須採 **`is True` 嚴格比對**，避免 `MagicMock` 屬性誤判為真。
+- **Monkeypatch 目標與效能／契約相容**：
+  - `core/tool_registry.py` 優先透過 `pocket_agent.core.agent.*` 解析內建工具；覆寫 `call_fs_tool`／`call_web_tool`／`call_doc_tool`／`call_shell_tool` 應 patch `pocket_agent.core.agent.*`。
+  - 升級底層模組須維持快取命中前置（如 `repo_map.py` 命中 `_map_cache` 前不重跑 PageRank）、Token 預算早停與既定 `subprocess.run` patch 相容。
+- **真實工具名稱與零新增依賴**：
+  - 新增工具白名單或配置檔（如 `tool_profiles.py`）須以 `FS_TOOLS`／實際註冊名稱為準（例如原生搜尋為 `search_files` 而非 `grep_search`）。
+  - 輕量結構驗證與多語法掃描優先採標準庫實作，確保通過 `scripts/check_imports.py`。
 
 以下命令僅供使用者於 `cmd.exe` 手動執行（前提為 `venv` 已安裝 `requirements-dev.txt`）：
 
