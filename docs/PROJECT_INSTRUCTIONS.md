@@ -29,11 +29,26 @@
 
 _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` 為規範與架構文件。_
 
-### 2.1 架構設計原則：`minimal-change` 與設計模式選型
+## 3. 核心開發準則：精簡修改、設計模式與多語系
 
-> （**最高優先**）開發須遵循 `minimal-change` 精神與既有 i18n 設計，**跨全專案所有套件與模組**以「依賴抽象、封裝差異、共用流程集中維護」為目標，依問題本質選用合適的設計模式（新增 LLM Provider 檢查清單見 [llm-adapter-architecture.md](architecture/llm-adapter-architecture.md#新增-llm-provider-開發規範檢查清單)）。
+> （**最高優先**）所有功能開發、缺陷修復與重構皆須同時遵循 **精簡修改（`minimal-change`）**、**設計模式解耦（Design Patterns）** 與 **多語系規範（i18n）** 三大準則，跨全專案所有套件與模組維持低維護成本、低耦合度與一致的國際化邊界。
 
-- **通用選型與門檻（不限模式與模組、反過度設計）**：僅於出現多變體且預期擴充（約 2～3 種以上）、共用防禦骨架、複雜狀態流轉或派發分支膨脹時導入模式；除下方既有模式外，亦可依情境選用 **State**（狀態機）、**Chain of Responsibility**（多層回退／攔截）、**Pipeline**（階段處理）、**Observer**（事件通知）、**Facade**（簡化子系統入口）、**Composite**（巢狀組合）或 **Decorator**（橫切包裝）等。無狀態變體優先以表驅動（`dict[str, Callable]`，如 `document.py`）實作輕量 Strategy；單一職責模組不硬造抽象基底，既有大型模組隨需求漸進拆出協作者。
+### 3.1 精簡修改（`minimal-change`）
+
+即使未安裝同名開發技能，亦須遵循下列精簡修改（YAGNI）精神：
+
+- **衡量維護成本，而非行數**：以最低長期維護成本滿足已確認需求，評估重點是新增的行為、依賴與維護負擔而非程式碼行數。為求完整與清晰，多更新一個呼叫端、保留易讀寫法或補上回歸測試，優於留下半套修補、難讀單行程式或將複雜度推給每個呼叫端。
+- **決策優先順序（由簡至繁）**：依序評估「無需改碼即滿足需求 → 複用專案既有實作 → 採用標準庫或平台能力 → 複用已安裝依賴 → 撰寫最小且清晰的新程式碼」。輕量結構驗證與多語法掃描優先以標準庫實作（確保通過 `scripts/check_imports.py`）；新增依賴、抽象層、Feature Flag 或資料遷移須有立即需求與明確依據。
+- **先盤點影響並驗證契約**：變更、更名或刪除介面／行為前，先追查呼叫端、公開匯出、設定與測試，確認既有元件真正符合契約而非僅看名稱；不複製貼上共用邏輯。重構內部實作或私有符號（`_` 前綴）時，不為迎合過時白箱測試在主程式保留無用相容層或死碼，應同步更新受影響測試。
+- **守住必要護欄與驗證誠信**：精簡修改不得刪減權限檢查、確認閘門、信任邊界驗證、資料保護、既有相容性或使用者既有修改；修復缺陷或非 trivial 邏輯須保留或新增能重現舊問題的回歸測試。未實際執行的命令不可充當驗證證據，應交付明確手動步驟。
+- **可追蹤的延後折衷（`shortcut:`）**：僅於刻意延後且值得追蹤的限制處，留下 `shortcut: <目前限制>; <重訪條件與升級路徑>` 註解（逗號或分號分隔）；無法安全滿足當前需求的方案屬於阻礙而非 `shortcut`，須回報並釐清範圍。
+
+### 3.2 設計模式與模組解耦（Design Patterns）
+
+**跨全專案所有套件與模組**以「依賴抽象、封裝差異、共用流程集中維護」為目標，降低模組耦合度與分支複雜度（新增 LLM Provider 檢查清單見 [llm-adapter-architecture.md](architecture/llm-adapter-architecture.md#新增-llm-provider-開發規範檢查清單)）：
+
+- **導入門檻與反過度設計**：僅於出現多變體且預期擴充（約 2～3 種以上）、共用防禦骨架、複雜狀態流轉或派發分支膨脹時導入模式；單一職責模組不硬造抽象基底，既有大型模組隨需求漸進拆出協作者。
+- **輕量替代與延伸模式選型**：無狀態變體優先以表驅動（`dict[str, Callable]`，如 `document.py`）實作輕量 Strategy；除下方既有契約外，亦可依問題本質選用 **State**（狀態機）、**Chain of Responsibility**（多層回退／攔截）、**Pipeline**（階段處理）、**Observer**（事件通知）、**Facade**（簡化子系統入口）、**Composite**（巢狀組合）或 **Decorator**（橫切包裝）。
 - **既有核心架構契約（下列既有模組須維持，非唯一適用範圍）**：
   - **Adapter**：引擎層統一為 `stream_chat` 契約（協定輔助保留於對應基底，不污染 `BaseEngine`）；核心工具派發、取消收尾（`on_cancel`）、敏感判定與調研上限集中於 `core/tool_registry.py`，禁止在 `Agent._run_loop` 散落硬編碼工具分類 `if/elif`。
   - **Strategy**：供應商優先繼承 `OpenAICompatibleProvider` 並使用 `PROVIDER_*` 常數；對話執行（`TurnExecutionStrategy`）與排程觸發（`ScheduleExecutionStrategy`）以策略封裝差異；`CliFrontend` 僅處理互動與渲染，共同業務流程與規則集中於核心層，MCP 動態參數註冊於 `CONN_PARAM_SPECS`；前端僅查詢能力旗標（如 `supports_image_generation`），不得硬編碼 provider 或繞過 `Agent` 公開介面（如 `Agent.spawn_background_task()`）。
@@ -42,20 +57,27 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - **Template Method**：多實作共用固定流程骨架與防禦邏輯、僅差少數鉤子或屬性時使用（如 `MarkdownRegistry`、`OpenAICompatibleProvider`、`StandardChatCompletionsEngine`），禁止複製貼上共用流程；無共用骨架時優先組合（如 Strategy）。
   - **狀態同步**：權限或狀態異動透過 `Agent._instructions()` 動態注入。
   - **MCP 模組化與命名空間**：複雜 MCP 伺服器採「`_shared/` ＋ `<domain>/` ＋ `<name>_mcp.py`」搭配 `create_mcp_server`；所有 MCP 工具強制冠上 `mcp__{normalized_server}__{tool}`（由 `extensions/mcp.py` 統一正規化與剝除），Lazy 伺服器透過 `activate_mcp_server` 按需熱掛載，`allowed_tools` 採嚴格完整名稱比對，`/mcp` 顯示精簡原名並依終端寬度動態排欄。
+- **架構分層守衛（`test_architecture_layering.py`）**：底層模組**禁止**反向匯入高層——非 `frontend/` 禁匯入 `frontend`、`system` 禁跨業務層、`tools` 禁跨 `engines`/`extensions`；確有跨層需求須登記於 `ALLOWED_EXCEPTIONS` 並附理由，且**不可**遺留過期例外。
 
-## 3. 編碼、上下文與多語系規範
-
-- **格式與相容**：Python 3.14、4 空白縮排、UTF-8、LF、檔尾換行，行長嚴格 `<= 120` 字元；含中文字串／註解應預留雙倍寬度餘裕並以隱式字串拼接提早折行（Ruff 雙引號、`E/F/I`）。數值上限／逾時／水位常數統一維護於 `src/pocket_agent/system/constants.py`，新增介面補齊型別與錯誤處理，禁止失敗後偷自動重送。
-- **上下文與草稿區**：送出前流程與 `ContextBudget`／`read_file` 雙重上限詳見 [context-management-architecture.md](architecture/context-management-architecture.md) 與 [configuration-specification.md](guides/configuration-specification.md)。關鍵紅線：`HistoryCompactor` 串流結束後須再次驗證 `cancel_check`（嚴禁取消後提交半截摘要）；外部筆記一律寫入集中沙盒 `~/.pocket-agent/scratch/<session_id>/notes.md` 或外部 `<artifact_dir>`。
-
-### 3.1 多語系（i18n）開發規範
+### 3.3 多語系開發規範（i18n）
 
 - **語系檔與對稱檢查**：所有使用者可見文字一律維護於 `src/pocket_agent/locales/<locale>/**/*.json`（如 `zh_TW/`、`en_US/`），透過 `pocket_agent.system.i18n.t(key, **kwargs)` 讀取，**嚴禁寫死顯示文字或冗餘 `default` 文案**；異動時須維持所有語系檔相對路徑、鍵值集合與 `{佔位符}` 完全對稱，且**不可遺留孤兒鍵**（`tests/test_i18n.py` 以 AST 掃描 `src/` 與 `mcp_servers/` 驗證）。
 - **解析順序**：`set_locale()` ＞ `POCKET_AGENT_LANG` ＞ `config.json` `locale` ＞ `zh_TW`（`setup` 精靈未設定時預設 `en_US`）。
-- **不可翻譯邊界**：內部工具名稱、送往 LLM 的 System Prompt／Instructions、內部狀態前綴（如 `[CONN_AUTH]`、`[ERROR]`、`ConfirmationBridge._is_fs_edit`）及後台 `logging` 訊息不得納入 UI 多語系替換。
+- **不可翻譯邊界**：內部工具名稱、送往 LLM 的 System Prompt／Instructions、內部狀態前綴（如 `[CONN_AUTH]`、`[ERROR]`、`ConfirmationBridge._is_fs_edit`）及後台 `logging` 訊息不得納入 UI 多語系替換（安全與確認判定須依第 5 節採結構化欄位／常數，不可依賴顯示文案前綴）。
 - **獨立模組與測試隔離**：`mcp_servers/` 優先匯入 `mcp_servers._shared.t`；`tests/conftest.py` 透過 `autouse=True` 固定測試語系為 `zh_TW`。
 
-## 4. 資料、安全邊界與環境限制
+## 4. 編碼風格、上下文與終端機實作規範
+
+- **格式、常數與介面慣例**：
+  - Python 3.14、4 空白縮排、UTF-8、LF、檔尾換行，行長嚴格 `<= 120` 字元；含中文字串／註解應預留雙倍寬度餘裕並以隱式字串拼接提早折行（Ruff 雙引號、`E/F/I`）。
+  - 數值上限／逾時／水位常數統一維護於 `src/pocket_agent/system/constants.py`，新增介面補齊型別與錯誤處理，禁止失敗後偷自動重送。
+  - 新增工具白名單或配置檔（如 `tool_profiles.py`）須以 `FS_TOOLS`／實際註冊名稱為準（例如原生搜尋為 `search_files` 而非 `grep_search`）。
+- **上下文與草稿區**：送出前流程與 `ContextBudget`／`read_file` 雙重上限詳見 [context-management-architecture.md](architecture/context-management-architecture.md) 與 [configuration-specification.md](guides/configuration-specification.md)。關鍵紅線：`HistoryCompactor` 串流結束後須再次驗證 `cancel_check`（嚴禁取消後提交半截摘要）；外部筆記一律寫入集中沙盒 `~/.pocket-agent/scratch/<session_id>/notes.md` 或外部 `<artifact_dir>`。
+- **終端機渲染限制（`render.py`）**：
+  - **色彩語意**：`Read`／`Write`／`Action` 為 `bold yellow`；內建工具 `bold green`、MCP 工具 `bold cyan`；唯讀狀態圓點 `bold green`、寫入或風險操作 `bold red`；「【安全警告】」前綴 `bold red`。
+  - **Spinner 防假死**：呼叫 `input()` 或阻塞標準輸入前，**嚴禁**在未 `status.stop()` 的狀態下進行。
+
+## 5. 資料、安全與隔離邊界
 
 - **資料與秘密隔離**：
   - 隨附資源經 `bundle_dir()` 存取，執行期資料集中於 `user_dir()`（`~/.pocket-agent/`）；**嚴禁**在專案工作目錄建立 `.agents/logs` 或 `.agents/scratch`。
@@ -82,47 +104,33 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - 敏感工具例外須標記 `is_sensitive_session = True`、遮罩原始例外且不落盤會話。
   - 資料庫 MCP 強制單一唯讀查詢、引號感知檢查與容量熔斷；RDP MCP 強制綁定可信視窗且失焦中止（見 [mcp-architecture.md](architecture/mcp-architecture.md)）。
   - Chat Completions **僅於 `finish_reason == "tool_calls"`** 時派發工具，且**嚴禁**於 `tools=[]` 時重新注入工具。
-- **環境與操作審查**：
+
+## 6. 開發環境、依賴發布與驗證規範
+
+- **環境限制與操作審查**：
   - 開發環境預設為 Windows，**僅能執行 `cmd.exe`**（`PowerShell` 受群組原則封鎖，禁止繞過）；中文文件使用 UTF-8。
   - Agent **不得**自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交，驗證指令一律交付使用者手動執行。
+- **依賴與發布維護**：
+  - `requirements.in` 與 `requirements-dev.in` 為直接依賴來源，禁止手動修改 `pip-compile` 產出之 `.txt` 鎖定檔。
+  - `.github/workflows/release.yml` 於 Windows／Python 3.14 執行 `build_scripts/build_portable.py`；修改打包路徑時須同時兼顧原始碼、Modern Portable 與 PyInstaller 三種模式。
 
-## 5. 終端機渲染限制（`render.py`）
+### 6.1 測試原則與常見踩坑防護
 
-- **色彩語意**：`Read`／`Write`／`Action` 為 `bold yellow`；內建工具 `bold green`、MCP 工具 `bold cyan`；唯讀狀態圓點 `bold green`、寫入或風險操作 `bold red`；「【安全警告】」前綴 `bold red`。
-- **Spinner 防假死**：呼叫 `input()` 或阻塞標準輸入前，**嚴禁**在未 `status.stop()` 的狀態下進行。
-
-## 6. 依賴與發布維護
-
-- `requirements.in` 與 `requirements-dev.in` 為直接依賴來源，禁止手動修改 `pip-compile` 產出之 `.txt` 鎖定檔。
-- `.github/workflows/release.yml` 於 Windows／Python 3.14 執行 `build_scripts/build_portable.py`；修改打包路徑時須同時兼顧原始碼、Modern Portable 與 PyInstaller 三種模式。
-
-## 7. 驗證方式與手動命令
-
-提交與發布前應通過 Ruff、依賴掃描（`scripts/check_imports.py`）與 pytest（含 `test_i18n.py`、`test_architecture_layering.py`、`test_docs_links.py` 等全套回歸測試，隔離網路、OAuth 與使用者資料）：
-
-- **測試配合主程式重構（不保留死碼）**：重構內部實作、私有符號（`_` 前綴）或模組依賴時，不得為迎合過時白箱測試而在主程式保留無用相容層或死碼，應同步更新受影響測試以對齊新架構。
-- **不可放寬的邊界**：不得藉由刪除或弱化行為／安全斷言來強迫測試通過，且第 4 節所列持久化資料與設定格式仍須維持向下相容。
-
-### 7.1 測試隔離、效能與常見踩坑防護
-
+- **不可放寬的邊界**：不得藉由刪除或弱化行為／安全斷言來強迫測試通過，且第 5 節所列持久化資料與設定格式仍須維持向下相容（內部實作或私有符號重構時，應依第 3.1 節原則同步更新受影響測試，而非在主程式保留死碼）。
 - **靜態上下文與全域測試隔離**：
   - `tests/conftest.py` 已集中隔離 `user_dir()`、`hooks.HOOKS_PATH`、`default_repo_map.build_repo_map`、`agent.collect_git_snapshot`、`agent.skills_index_prompt`，並以 `TemporaryDirectory(..., ignore_cleanup_errors=True)` 防範 Windows 下 SQLite `WinError 32` 收尾鎖檔。
   - 單元測試操作檔案時須 `chdir(tmp_path)`；測重試時須設 `agent.stream_retry_base_sec = 0.0`。
   - 非專項測試避免啟動真實 `git.exe`／`python -c` 子行程（改 stub `_run_git_readonly`／`_run_hook_subprocess`）；專項測試則直接實例化目標類別或顯式覆寫。
-- **架構分層守衛（`test_architecture_layering.py`）**：
-  - 底層模組**禁止**反向匯入高層：非 `frontend/` 禁匯入 `frontend`、`system` 禁跨業務層、`tools` 禁跨 `engines`/`extensions`。
-  - 確有跨層需求須登記於 `ALLOWED_EXCEPTIONS` 並附理由，且**不可**遺留過期例外。
 - **精簡測試替身與 `MagicMock` 防護**：
   - 既有測試會以 `Agent.__new__(Agent)`、`object.__new__(ConfirmationBridge)` 或 `SimpleNamespace` 建構替身；主程式讀取新屬性須採 `getattr(..., default)` 或模組級輔助函式。
   - 安全／升級判定須採 **`is True` 嚴格比對**，避免 `MagicMock` 屬性誤判為真。
 - **Monkeypatch 目標與效能／契約相容**：
   - `core/tool_registry.py` 優先透過 `pocket_agent.core.agent.*` 解析內建工具；覆寫 `call_fs_tool`／`call_web_tool`／`call_doc_tool`／`call_shell_tool` 應 patch `pocket_agent.core.agent.*`。
   - 升級底層模組須維持快取命中前置（如 `repo_map.py` 命中 `_map_cache` 前不重跑 PageRank）、Token 預算早停與既定 `subprocess.run` patch 相容。
-- **真實工具名稱與零新增依賴**：
-  - 新增工具白名單或配置檔（如 `tool_profiles.py`）須以 `FS_TOOLS`／實際註冊名稱為準（例如原生搜尋為 `search_files` 而非 `grep_search`）。
-  - 輕量結構驗證與多語法掃描優先採標準庫實作，確保通過 `scripts/check_imports.py`。
 
-以下命令僅供使用者於 `cmd.exe` 手動執行（前提為 `venv` 已安裝 `requirements-dev.txt`）：
+### 6.2 手動驗證命令（`cmd.exe`）
+
+提交與發布前應通過 Ruff、依賴掃描（`scripts/check_imports.py`）與 pytest（含 `test_i18n.py`、`test_architecture_layering.py`、`test_docs_links.py` 等全套回歸測試，隔離網路、OAuth 與使用者資料）。以下命令僅供使用者於 `cmd.exe` 手動執行（前提為 `venv` 已安裝 `requirements-dev.txt`）：
 
 ```cmd
 venv\Scripts\python.exe -m ruff format --check .
