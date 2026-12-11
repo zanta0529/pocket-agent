@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from pocket_agent.engines.base import BaseEngine
+from pocket_agent.engines.base import BaseEngine, EventIncomplete, EventText, EventUsage
 from pocket_agent.engines.factory import EngineFactory
 from pocket_agent.engines.openai_engine import (
     CodexOAuthQuotaStrategy,
@@ -362,5 +362,147 @@ def test_openai_engine_fallback_strips_only_image_model_field_without_mutating_c
             ):
                 pass
         assert mock_client2.responses.create.call_count == 1
+
+    asyncio.run(_run())
+
+
+class _ResponsesFakeStream:
+    def __init__(self, events):
+        self._events = list(events)
+        self.closed = False
+
+    def __aiter__(self):
+        return self._gen()
+
+    async def _gen(self):
+        for ev in self._events:
+            yield ev
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("with_usage_only_tail", [False, True])
+def test_openai_responses_emits_unexpected_eof_without_terminal_event(with_usage_only_tail: bool):
+    """Responses 串流送出部分文字後未送 response.completed/done 即結束，應只送出一次 unexpected_eof。"""
+
+    async def _run():
+        raw_events = [SimpleNamespace(type="response.output_text.delta", delta="半截摘要")]
+        if with_usage_only_tail:
+            raw_events.append(
+                SimpleNamespace(
+                    type="response.usage",
+                    response=SimpleNamespace(usage={"total_tokens": 12, "input_tokens": 8, "output_tokens": 4}),
+                )
+            )
+        fake_stream = _ResponsesFakeStream(raw_events)
+        mock_client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=fake_stream)))
+        engine = OpenAIResponsesEngine(client=mock_client, model="gpt-5-codex")
+
+        events = [
+            ev async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+        assert [e for e in events if isinstance(e, EventIncomplete)] == [EventIncomplete(reason="unexpected_eof")]
+        assert [e for e in events if isinstance(e, EventText)] == [EventText("半截摘要")]
+        assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("terminal_type", ["response.completed", "response.done"])
+def test_openai_responses_terminal_without_usage_completes_cleanly(terminal_type: str):
+    """response.completed / response.done 不附帶 usage 也視為正常完成，不發 unexpected_eof。"""
+
+    async def _run():
+        raw_events = [
+            SimpleNamespace(type="response.output_text.delta", delta="完整摘要"),
+            SimpleNamespace(type=terminal_type, response=SimpleNamespace(usage=None)),
+        ]
+        fake_stream = _ResponsesFakeStream(raw_events)
+        mock_client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=fake_stream)))
+        engine = OpenAIResponsesEngine(client=mock_client, model="gpt-5-codex")
+
+        events = [
+            ev async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+        assert not any(isinstance(e, EventIncomplete) for e in events)
+        assert not any(isinstance(e, EventUsage) for e in events)
+        assert [e for e in events if isinstance(e, EventText)] == [EventText("完整摘要")]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("fail_type", ["response.failed", "error", "response.incomplete"])
+def test_openai_responses_failure_events_raise_without_eof(fail_type: str):
+    """既有的失敗與未完成協定事件仍走例外路徑，不改報 unexpected_eof。"""
+
+    async def _run():
+        raw_events = [
+            SimpleNamespace(type="response.output_text.delta", delta="部分文字"),
+            SimpleNamespace(
+                type=fail_type,
+                error=SimpleNamespace(message="boom"),
+                response=SimpleNamespace(incomplete_details="max_output_tokens"),
+            ),
+        ]
+        fake_stream = _ResponsesFakeStream(raw_events)
+        mock_client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=fake_stream)))
+        engine = OpenAIResponsesEngine(client=mock_client, model="gpt-5-codex")
+
+        collected = []
+        with pytest.raises(RuntimeError):
+            async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None):
+                collected.append(ev)
+
+        assert not any(isinstance(e, EventIncomplete) for e in collected)
+        assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+def test_openai_responses_cancel_and_partial_tool_call_on_eof():
+    """取消時不發 unexpected_eof；半截工具呼叫中斷時不發出 EventToolCallDone。"""
+
+    async def _run():
+        # 1. Cancel mid-stream
+        cancel_stream = _ResponsesFakeStream(
+            [
+                SimpleNamespace(type="response.output_text.delta", delta="片段"),
+                SimpleNamespace(type="response.output_text.delta", delta="第二段"),
+            ]
+        )
+        mock_client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=cancel_stream)))
+        engine = OpenAIResponsesEngine(client=mock_client, model="gpt-5-codex")
+        cancelled = False
+        cancel_events = []
+        async for ev in engine.stream_chat(
+            input_items=[],
+            instructions="",
+            tools=[],
+            reasoning_param=None,
+            cancel_check=lambda: cancelled,
+        ):
+            cancel_events.append(ev)
+            if isinstance(ev, EventText):
+                cancelled = True
+        assert not any(isinstance(e, EventIncomplete) for e in cancel_events)
+
+        # 2. Half-sent tool call followed by EOF
+        partial_tc_stream = _ResponsesFakeStream(
+            [
+                SimpleNamespace(
+                    type="response.output_item.added",
+                    item=SimpleNamespace(type="function_call", call_id="c1", name="read_file", arguments=""),
+                ),
+                SimpleNamespace(type="response.function_call_arguments.delta", call_id="c1", delta='{"path": '),
+            ]
+        )
+        mock_client2 = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=partial_tc_stream)))
+        engine2 = OpenAIResponsesEngine(client=mock_client2, model="gpt-5-codex")
+        tc_events = [
+            ev async for ev in engine2.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+        assert [e for e in tc_events if isinstance(e, EventIncomplete)] == [EventIncomplete(reason="unexpected_eof")]
+        assert not any(type(e).__name__ == "EventToolCallDone" for e in tc_events)
 
     asyncio.run(_run())

@@ -96,8 +96,12 @@ def test_chat_engine_does_not_emit_tool_call_done_on_non_tool_calls_finish_reaso
         if bad_finish_reason == "length":
             assert "".join(e.delta for e in events if isinstance(e, EventText)) == "部分文字"
             assert events[-2:] == [EventUsage(total_tokens=30, input_tokens=20), EventIncomplete(reason="length")]
-        else:
+        elif bad_finish_reason == "stop":
             assert not any(isinstance(e, EventIncomplete) for e in events)
+        elif bad_finish_reason is None:
+            assert [e for e in events if isinstance(e, EventIncomplete)] == [EventIncomplete(reason="unexpected_eof")]
+        else:
+            assert [e for e in events if isinstance(e, EventIncomplete)] == [EventIncomplete(reason=bad_finish_reason)]
         assert fake_stream.closed is True
 
     asyncio.run(_run())
@@ -505,5 +509,68 @@ def test_chat_engine_streams_structured_thinking_and_text_content_blocks():
         assert thinking == ["step 1 ", "step 2", "inner"]
         assert texts == ["hello ", "world"]
         assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("with_usage_tail", [False, True])
+def test_chat_engine_emits_unexpected_eof_without_terminal_finish_reason(with_usage_tail: bool):
+    """串流送出部分文字後自然結束（即使含僅有 usage 的尾包），應發出單次 unexpected_eof。"""
+
+    async def _run():
+        chunks = [_make_chunk(content="半截回覆內容")]
+        if with_usage_tail:
+            chunks.append(SimpleNamespace(choices=[], usage={"total_tokens": 25, "prompt_tokens": 15}))
+        fake_stream = _AsyncChunkStream(chunks)
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(return_value=fake_stream)
+
+        engine = StandardChatCompletionsEngine(client=mock_client, model="gemini-pro")
+        events = [
+            ev async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+
+        incomplete = [e for e in events if isinstance(e, EventIncomplete)]
+        assert incomplete == [EventIncomplete(reason="unexpected_eof")]
+        assert "".join(e.delta for e in events if isinstance(e, EventText)) == "半截回覆內容"
+        assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+def test_chat_engine_stop_without_usage_completes_and_cancel_does_not_emit_eof():
+    """明確 stop（無 usage）不得發出 EventIncomplete；取消亦不得改報 unexpected_eof。"""
+
+    async def _run():
+        ok_stream = _AsyncChunkStream([_make_chunk(content="完整內容", finish_reason="stop")])
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(return_value=ok_stream)
+        engine = StandardChatCompletionsEngine(client=mock_client, model="gemini-pro")
+        ok_events = [
+            ev async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+        assert not any(isinstance(e, EventIncomplete) for e in ok_events)
+
+        cancel_stream = _AsyncChunkStream([_make_chunk(content="取消前片段"), _make_chunk(content="後續片段")])
+        mock_client.chat.completions.create = AsyncMock(return_value=cancel_stream)
+        cancelled = False
+
+        def _cancel_check() -> bool:
+            return cancelled
+
+        cancel_events = []
+        async for ev in engine.stream_chat(
+            input_items=[],
+            instructions="",
+            tools=[],
+            reasoning_param=None,
+            cancel_check=_cancel_check,
+        ):
+            cancel_events.append(ev)
+            if isinstance(ev, EventText):
+                cancelled = True
+
+        assert not any(isinstance(e, EventIncomplete) for e in cancel_events)
+        assert cancel_stream.closed is True
 
     asyncio.run(_run())

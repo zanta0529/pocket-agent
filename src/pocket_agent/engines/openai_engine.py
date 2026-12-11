@@ -10,6 +10,7 @@ from openai import NOT_GIVEN
 from pocket_agent.engines.base import (
     BaseEngine,
     EventImageGenerationDone,
+    EventIncomplete,
     EventText,
     EventThinking,
     EventToolCallDelta,
@@ -650,10 +651,13 @@ class OpenAIResponsesEngine(BaseEngine):
 
         func_calls = {}
         usage_emitted = False
+        cancelled = False
+        completed_cleanly = False
 
         try:
             async for event in stream:
                 if cancel_check and cancel_check():
+                    cancelled = True
                     break
 
                 etype = getattr(event, "type", "")
@@ -702,16 +706,30 @@ class OpenAIResponsesEngine(BaseEngine):
                     reason = getattr(resp_obj, "incomplete_details", None) or "incomplete"
                     raise RuntimeError(f"OpenAI 串流回應未完成 (incomplete): {reason}")
 
-                elif etype in ("response.done", "response.completed") and not usage_emitted:
-                    usage = getattr(getattr(event, "response", None), "usage", None)
-                    if usage:
-                        total_tokens = usage_field(usage, "total_tokens")
-                        input_tokens = usage_field(usage, "input_tokens")
-                        output_tokens = usage_field(usage, "output_tokens")
-                        if total_tokens <= 0 and (input_tokens > 0 or output_tokens > 0):
-                            total_tokens = input_tokens + output_tokens
-                        usage_emitted = True
-                        yield EventUsage(total_tokens, input_tokens)
+                elif etype in ("response.done", "response.completed"):
+                    resp_obj = getattr(event, "response", None)
+                    resp_status = getattr(resp_obj, "status", None)
+                    if resp_status == "failed":
+                        err = getattr(resp_obj, "error", None) or resp_obj
+                        err_msg = getattr(err, "message", None) or str(err or etype)
+                        raise RuntimeError(f"OpenAI 串流回應失敗 ({etype}): {err_msg}")
+                    if resp_status == "incomplete":
+                        reason = getattr(resp_obj, "incomplete_details", None) or "incomplete"
+                        raise RuntimeError(f"OpenAI 串流回應未完成 (incomplete): {reason}")
+                    completed_cleanly = True
+                    if not usage_emitted:
+                        usage = getattr(resp_obj, "usage", None)
+                        if usage:
+                            total_tokens = usage_field(usage, "total_tokens")
+                            input_tokens = usage_field(usage, "input_tokens")
+                            output_tokens = usage_field(usage, "output_tokens")
+                            if total_tokens <= 0 and (input_tokens > 0 or output_tokens > 0):
+                                total_tokens = input_tokens + output_tokens
+                            usage_emitted = True
+                            yield EventUsage(total_tokens, input_tokens)
+
+            if not cancelled and not completed_cleanly:
+                yield EventIncomplete(reason="unexpected_eof")
         finally:
             if stream:
                 try:

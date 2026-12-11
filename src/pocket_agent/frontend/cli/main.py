@@ -511,8 +511,10 @@ async def conversation(
         def _on_bg_finished(job) -> None:
             from pocket_agent.system.i18n import t
 
-            if isinstance(sched_mgr, ScheduleManager):
-                sched_mgr.notify_background_job_finished(job.job_id)
+            _sync_bg_state(agent, state, reader)
+            _sync_schedule_state(agent, state, reader)
+            if job.status == "cancelled":
+                return
 
             if job.status == "completed":
                 msg = t(
@@ -531,7 +533,6 @@ async def conversation(
                 )
                 style = "bold red"
 
-            _sync_bg_state(agent, state, reader)
             notifier = getattr(reader, "notify_in_terminal", None)
             if callable(notifier) and notifier(lambda: renderer.message(msg, style)):
                 return

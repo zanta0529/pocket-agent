@@ -23,6 +23,8 @@ from pocket_agent.system.paths import user_dir
 
 log = logging.getLogger("pocket-agent")
 
+_SEARCH_INDEX_SCHEMA_VERSION = 2
+
 _META_UPSERT_SQL = (
     "INSERT OR REPLACE INTO file_meta "
     "(path, root, rel_path, name, mtime, size, is_text, encoding, "
@@ -40,6 +42,17 @@ class ScannedFile:
     display_path: str
     mtime: float
     size: int
+    mtime_ns: int | None = None
+
+
+def _resolve_mtime_ns(sf: ScannedFile) -> int:
+    """取得掃描項目的原始奈秒修改時間戳，絕不從浮點秒數回推。"""
+    if sf.mtime_ns is not None:
+        return int(sf.mtime_ns)
+    try:
+        return sf.path.stat().st_mtime_ns
+    except OSError:
+        return -1
 
 
 class SearchCandidateIndex(Protocol):
@@ -104,6 +117,11 @@ class WorkspaceSearchIndex:
         return conn
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if current_version != _SEARCH_INDEX_SCHEMA_VERSION:
+            conn.execute("DROP TABLE IF EXISTS file_content_fts")
+            conn.execute("DROP TABLE IF EXISTS file_meta")
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS file_meta (
@@ -111,7 +129,7 @@ class WorkspaceSearchIndex:
                 root TEXT NOT NULL,
                 rel_path TEXT NOT NULL,
                 name TEXT NOT NULL,
-                mtime REAL NOT NULL,
+                mtime INTEGER NOT NULL,
                 size INTEGER NOT NULL,
                 is_text INTEGER NOT NULL,
                 encoding TEXT NOT NULL,
@@ -125,6 +143,8 @@ class WorkspaceSearchIndex:
             "CREATE VIRTUAL TABLE IF NOT EXISTS file_content_fts "
             "USING fts5(path UNINDEXED, content, tokenize='trigram')"
         )
+        if current_version != _SEARCH_INDEX_SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {_SEARCH_INDEX_SCHEMA_VERSION}")
 
     def _db_total_bytes(self, target_db: Path) -> int:
         total = 0
@@ -161,7 +181,7 @@ class WorkspaceSearchIndex:
             f"SELECT path, mtime, size, is_text, indexed_complete FROM file_meta WHERE root IN ({placeholders})",
             root_strs,
         ).fetchall()
-        existing_map = {r[0]: (float(r[1]), int(r[2]), int(r[3]), int(r[4])) for r in existing_rows}
+        existing_map = {r[0]: (int(r[1]), int(r[2]), int(r[3]), int(r[4])) for r in existing_rows}
 
         scanned_map: dict[str, ScannedFile] = {str(sf.path): sf for sf in scanned_files}
         stale_paths = [(p,) for p in existing_map if p not in scanned_map]
@@ -176,10 +196,12 @@ class WorkspaceSearchIndex:
 
         for str_path, sf in scanned_map.items():
             check_cancelled()
+            sf_mtime_ns = _resolve_mtime_ns(sf)
             prev = existing_map.get(str_path)
             if (
                 prev is not None
-                and abs(prev[0] - sf.mtime) < 0.001
+                and sf_mtime_ns >= 0
+                and prev[0] == sf_mtime_ns
                 and prev[1] == sf.size
                 and (prev[3] == 1 or sf.size > max_file_bytes)
             ):
@@ -201,7 +223,7 @@ class WorkspaceSearchIndex:
                         str(sf.root),
                         sf.display_path,
                         sf.path.name,
-                        sf.mtime,
+                        sf_mtime_ns,
                         sf.size,
                         1,
                         "",
@@ -222,7 +244,7 @@ class WorkspaceSearchIndex:
                         str(sf.root),
                         sf.display_path,
                         sf.path.name,
-                        sf.mtime,
+                        sf_mtime_ns,
                         sf.size,
                         0,
                         "",
@@ -242,7 +264,7 @@ class WorkspaceSearchIndex:
                     str(sf.root),
                     sf.display_path,
                     sf.path.name,
-                    sf.mtime,
+                    sf_mtime_ns,
                     sf.size,
                     1,
                     enc or "utf-8",

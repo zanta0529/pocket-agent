@@ -16,6 +16,11 @@ from pocket_agent.tools.fs import validate_safe_path, wrap_external_content
 
 log = logging.getLogger("pocket-agent")
 
+
+class _DocumentParseError(RuntimeError):
+    """內部文件解析或套件缺少錯誤，由公開工具邊界轉換為 `[ERROR]` 字串。"""
+
+
 DOCUMENT_TOOLS = [
     {
         "type": "function",
@@ -96,7 +101,6 @@ def _extract_pdf(
     start_page: int | None = None,
     end_page: int | None = None,
     include_range_header: bool = False,
-    raise_on_missing_deps: bool = False,
 ) -> tuple[str, int, int, int]:
     """統一處理檔案或記憶體 PDF 擷取（pymupdf4llm 優先，失敗降級至 pypdf）。"""
     check_cancelled()
@@ -130,9 +134,7 @@ def _extract_pdf(
     try:
         from pypdf import PdfReader
     except ImportError as exc:
-        if raise_on_missing_deps:
-            raise RuntimeError(t("document_tool.missing_pdf_deps")) from exc
-        return f"[ERROR] {t('document_tool.missing_pdf_deps')}", 0, 0, 0
+        raise _DocumentParseError(t("document_tool.missing_pdf_deps")) from exc
 
     reader = PdfReader(io.BytesIO(source)) if is_bytes else PdfReader(str(source))
     total_pages = len(reader.pages)
@@ -163,7 +165,6 @@ def extract_pdf_bytes_text(
         start_page=start_page,
         end_page=end_page,
         include_range_header=False,
-        raise_on_missing_deps=True,
     )
 
 
@@ -178,7 +179,6 @@ def _read_pdf(
         start_page=start_page,
         end_page=end_page,
         include_range_header=True,
-        raise_on_missing_deps=False,
     )
 
 
@@ -191,8 +191,8 @@ def _read_docx(
     del start_page, end_page
     try:
         from docx import Document
-    except ImportError:
-        return f"[ERROR] {t('document_tool.missing_docx_dep')}", 0, 0, 0
+    except ImportError as exc:
+        raise _DocumentParseError(t("document_tool.missing_docx_dep")) from exc
 
     check_cancelled()
     doc = Document(str(path))
@@ -221,8 +221,8 @@ def _read_pptx(
 ) -> tuple[str, int, int, int]:
     try:
         from pptx import Presentation
-    except ImportError:
-        return f"[ERROR] {t('document_tool.missing_pptx_dep')}", 0, 0, 0
+    except ImportError as exc:
+        raise _DocumentParseError(t("document_tool.missing_pptx_dep")) from exc
 
     check_cancelled()
     prs = Presentation(str(path))
@@ -305,8 +305,6 @@ def call_document_tool(name: str, args: dict, workspace_dirs: list[str] | None =
             start_page=start_page,
             end_page=end_page,
         )
-        if res.startswith("[ERROR]"):
-            return res
         total_chars = len(res)
         if char_offset > 0 and char_offset >= total_chars:
             return f"[ERROR] {t('document_tool.invalid_char_offset', offset=char_offset, total=total_chars)}"
@@ -334,7 +332,7 @@ def call_document_tool(name: str, args: dict, workspace_dirs: list[str] | None =
         return wrap_external_content(sliced)
     except OperationCancelled:
         raise
-    except ValueError as e:
+    except (ValueError, _DocumentParseError) as e:
         return f"[ERROR] {e}"
     except Exception as e:
         log.exception("讀取文件 %s 失敗", target)

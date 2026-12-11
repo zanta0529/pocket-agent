@@ -256,6 +256,7 @@ class BackgroundJob:
     asyncio_task: asyncio.Task[Any] | None = None
     scope: CancellationScope | None = None
     _activity_merged: bool = False
+    _terminal_notified: bool = False
 
     def elapsed_seconds(self) -> float:
         end_ts = self.finished_at if self.finished_at is not None else time.time()
@@ -278,6 +279,28 @@ class BackgroundSubagentManager:
         self._jobs: dict[str, BackgroundJob] = {}
         self.on_state_change: Callable[[], None] | None = None
         self.on_job_finished: Callable[[BackgroundJob], None] | None = None
+        self._on_job_terminal: Callable[[BackgroundJob], None] | None = None
+
+    def _finalize_job(self, job: BackgroundJob, *, status: str) -> bool:
+        """將背景工作冪等轉移至終態，並確保核心與外部完成回呼最多僅觸發一次。"""
+        if job._terminal_notified:
+            return False
+        if job.status == "running":
+            job.status = status
+        if not job.last_progress or job.last_progress != job.status:
+            job.last_progress = job.status
+        if job.finished_at is None:
+            job.finished_at = time.time()
+        job._terminal_notified = True
+        self._prune_history()
+        self._notify_state_change()
+        for cb_name, cb in (("_on_job_terminal", self._on_job_terminal), ("on_job_finished", self.on_job_finished)):
+            if callable(cb):
+                try:
+                    cb(job)
+                except Exception:
+                    log.debug("background_jobs %s 回呼失敗", cb_name, exc_info=True)
+        return True
 
     def _notify_state_change(self) -> None:
         cb = self.on_state_change
@@ -375,6 +398,7 @@ class BackgroundSubagentManager:
         async def _runner() -> None:
             from pocket_agent.system.paths import session_scope
 
+            final_status = "cancelled"
             token = current_scope.set(job_scope)
             with session_scope(getattr(sub, "session_id", None)):
                 try:
@@ -388,9 +412,11 @@ class BackgroundSubagentManager:
                         if handoff:
                             reply = f"{reply}\n\n{handoff}"
                     job.result = reply or ""
+                    final_status = "completed"
                     job.status = "completed"
                     job.last_progress = "completed"
                 except asyncio.CancelledError:
+                    final_status = "cancelled"
                     job.status = "cancelled"
                     job.last_progress = "cancelled"
                     if hasattr(self._parent, "_build_subagent_handoff_notice"):
@@ -402,6 +428,7 @@ class BackgroundSubagentManager:
                         if handoff:
                             job.result = handoff
                 except Exception as exc:
+                    final_status = "failed"
                     job.status = "failed"
                     job.error = f"{type(exc).__name__}: {exc}"
                     job.last_progress = "failed"
@@ -417,20 +444,27 @@ class BackgroundSubagentManager:
                     job.is_sensitive = bool(getattr(sub, "is_sensitive_session", False))
                     job.has_untrusted_content = bool(getattr(sub, "has_untrusted_content", False))
                     job.untrusted_content_sources = list(getattr(sub, "untrusted_content_sources", []) or [])
-                    if job.finished_at is None:
-                        job.finished_at = time.time()
                     await job_scope.drain()
                     current_scope.reset(token)
-                    self._prune_history()
-                    self._notify_state_change()
-                    if job.status in ("completed", "failed") and callable(self.on_job_finished):
-                        try:
-                            self.on_job_finished(job)
-                        except Exception:
-                            log.debug("background_jobs on_job_finished 回呼失敗", exc_info=True)
+                    self._finalize_job(job, status=final_status)
+
+        def _on_task_done(task: asyncio.Task[Any]) -> None:
+            if job._terminal_notified:
+                return
+            if task.cancelled():
+                self._finalize_job(job, status="cancelled")
+                return
+            exc = task.exception()
+            if exc is not None:
+                if not job.error:
+                    job.error = f"{type(exc).__name__}: {exc}"
+                self._finalize_job(job, status="failed")
+                return
+            self._finalize_job(job, status="completed")
 
         self._jobs[job_id] = job
         job.asyncio_task = loop.create_task(_runner())
+        job.asyncio_task.add_done_callback(_on_task_done)
         self._notify_state_change()
         log.info("BACKGROUND SUBAGENT started job_id=%s name=%s", job_id, clean_name)
         return job
@@ -544,10 +578,10 @@ class BackgroundSubagentManager:
                 await asyncio.wait_for(asyncio.shield(job.asyncio_task), timeout=1.0)
             except asyncio.TimeoutError, asyncio.CancelledError, Exception:
                 pass
-        if job.status == "running":
-            job.status = "cancelled"
-            job.finished_at = time.time()
-        self._notify_state_change()
+        if job.asyncio_task is None or job.asyncio_task.done():
+            self._finalize_job(job, status="cancelled")
+        else:
+            self._notify_state_change()
         return True
 
     async def cancel_all(self) -> int:

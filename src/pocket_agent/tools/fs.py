@@ -1057,6 +1057,7 @@ def iter_workspace_files(
                             display_path=_display_for(resolved),
                             mtime=st.st_mtime,
                             size=st.st_size,
+                            mtime_ns=st.st_mtime_ns,
                         )
                     )
             except OSError:
@@ -1106,6 +1107,7 @@ def iter_workspace_files(
                         display_path=_display_for(resolved),
                         mtime=st.st_mtime,
                         size=st.st_size,
+                        mtime_ns=st.st_mtime_ns,
                     )
                 )
                 if len(results) >= max_files:

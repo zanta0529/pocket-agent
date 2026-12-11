@@ -579,3 +579,197 @@ def test_build_operation_ledger_includes_only_successful_fetched_urls_and_respec
     capped_ledger = build_operation_ledger([], extra_fetched_urls=many_urls, max_chars=200)
     assert "https://example.com/page-0" not in capped_ledger
     assert len(capped_ledger) <= 200
+
+
+@pytest.mark.parametrize("protocol", ["chat", "responses"])
+@pytest.mark.parametrize("with_usage_tail", [False, True])
+def test_compaction_rejects_stream_without_terminal_signal(protocol: str, with_usage_tail: bool):
+    """兩種協定送出符合比例的部分摘要後自然結束且無終止訊號（含僅 usage 尾包）時，應保留原歷史。"""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
+    from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
+
+    class _Stream:
+        def __init__(self, items):
+            self._items = items
+
+        def __aiter__(self):
+            async def _g():
+                for item in self._items:
+                    yield item
+
+            return _g()
+
+        async def close(self):
+            pass
+
+    async def _test():
+        summary_text = "符合壓縮比例的半截摘要。"
+        if protocol == "chat":
+            chunks = [
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(tool_calls=None, content=summary_text, reasoning_content=None),
+                            finish_reason=None,
+                        )
+                    ],
+                    usage=None,
+                )
+            ]
+            if with_usage_tail:
+                chunks.append(SimpleNamespace(choices=[], usage={"total_tokens": 20, "prompt_tokens": 10}))
+            client = MagicMock()
+            client.chat.completions.create = AsyncMock(return_value=_Stream(chunks))
+            engine = StandardChatCompletionsEngine(client=client, model="gemini-pro")
+        else:
+            events = [SimpleNamespace(type="response.output_text.delta", delta=summary_text)]
+            if with_usage_tail:
+                events.append(
+                    SimpleNamespace(
+                        type="response.usage",
+                        response=SimpleNamespace(usage={"total_tokens": 20, "input_tokens": 10, "output_tokens": 10}),
+                    )
+                )
+            client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=_Stream(events))))
+            engine = OpenAIResponsesEngine(client=client, model="gpt-5-codex")
+
+        history = _sample_long_history()
+        orig_snapshot = deepcopy(history)
+        compactor = HistoryCompactor(engine, keep_recent_messages=2)
+        new_hist, status = await compactor.compact_history(history)
+        assert status is CompactionStatus.INCOMPLETE
+        assert new_hist is history
+        assert new_hist == orig_snapshot
+
+    asyncio.run(_test())
+
+
+@pytest.mark.parametrize("protocol", ["chat", "responses"])
+@pytest.mark.parametrize("oversized", [False, True])
+def test_compaction_explicit_terminal_without_usage_checks_ratio(protocol: str, oversized: bool):
+    """明確完成但無 usage 時，符合壓縮比例才更新歷史，不符合比例則保留原歷史。"""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
+    from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
+
+    class _Stream:
+        def __init__(self, items):
+            self._items = items
+
+        def __aiter__(self):
+            async def _g():
+                for item in self._items:
+                    yield item
+
+            return _g()
+
+        async def close(self):
+            pass
+
+    async def _test():
+        summary_text = "長篇摘要 " * 760 if oversized else "精煉完成摘要。"
+        if protocol == "chat":
+            chunks = [
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(tool_calls=None, content=summary_text, reasoning_content=None),
+                            finish_reason="stop",
+                        )
+                    ],
+                    usage=None,
+                )
+            ]
+            client = MagicMock()
+            client.chat.completions.create = AsyncMock(return_value=_Stream(chunks))
+            engine = StandardChatCompletionsEngine(client=client, model="gemini-pro")
+        else:
+            events = [
+                SimpleNamespace(type="response.output_text.delta", delta=summary_text),
+                SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None)),
+            ]
+            client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=_Stream(events))))
+            engine = OpenAIResponsesEngine(client=client, model="gpt-5-codex")
+
+        history = _sample_long_history()
+        orig_snapshot = deepcopy(history)
+        compactor = HistoryCompactor(engine, keep_recent_messages=2)
+        new_hist, status = await compactor.compact_history(history)
+        if oversized:
+            assert status is CompactionStatus.SKIPPED
+            assert new_hist is history
+            assert new_hist == orig_snapshot
+        else:
+            assert status is CompactionStatus.SUCCESS
+            assert len(new_hist) == 3
+            assert summary_text in new_hist[0]["content"]
+
+    asyncio.run(_test())
+
+
+def test_compaction_preserves_history_on_responses_failure_and_pre_commit_cancel():
+    """Responses 失敗事件走 FAILED 路徑，提交前取消則維持 CANCELLED 且原歷史不變。"""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
+
+    class _Stream:
+        def __init__(self, items):
+            self._items = items
+
+        def __aiter__(self):
+            async def _g():
+                for item in self._items:
+                    yield item
+
+            return _g()
+
+        async def close(self):
+            pass
+
+    async def _test():
+        history = _sample_long_history()
+        orig_snapshot = deepcopy(history)
+
+        fail_stream = _Stream(
+            [
+                SimpleNamespace(type="response.output_text.delta", delta="部分"),
+                SimpleNamespace(type="response.failed", error=SimpleNamespace(message="err")),
+            ]
+        )
+        client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=fail_stream)))
+        engine = OpenAIResponsesEngine(client=client, model="gpt-5-codex")
+        new_hist, status = await HistoryCompactor(engine, keep_recent_messages=2).compact_history(history)
+        assert status is CompactionStatus.FAILED
+        assert new_hist is history
+        assert new_hist == orig_snapshot
+
+        # Pre-commit cancel: cancel becomes True on last yielded event before commit check
+        class _PreCommitCancelEngine(BaseEngine):
+            def __init__(self):
+                super().__init__(client=None, model="mock")
+                self.cancel_flag = False
+
+            async def stream_chat(self, input_items, instructions, tools, reasoning_param=None, cancel_check=None):
+                yield EventText("精煉摘要")
+                self.cancel_flag = True
+
+        eng_cancel = _PreCommitCancelEngine()
+        new_hist2, status2 = await HistoryCompactor(eng_cancel, keep_recent_messages=2).compact_history(
+            history,
+            cancel_check=lambda: eng_cancel.cancel_flag,
+        )
+        assert status2 is CompactionStatus.CANCELLED
+        assert new_hist2 is history
+        assert new_hist2 == orig_snapshot
+
+    asyncio.run(_test())

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock
 
 from pocket_agent.core.agent import Agent
-from pocket_agent.engines.base import BaseEngine, EventText, EventToolCallDone, EventToolCallStart
+from pocket_agent.engines.base import BaseEngine, EventIncomplete, EventText, EventToolCallDone, EventToolCallStart
 from pocket_agent.engines.factory import EngineFactory
 from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
 from pocket_agent.extensions.mcp import MCPManager
@@ -848,3 +848,57 @@ def test_build_tools_annotates_always_confirm_mcp_tools_with_runtime_gate():
     inst = agent._instructions(repo_map_str="", skills_prompt="")
     assert "[確認閘門機制]" in inst
     assert "[Runtime Confirmation Gate:" in inst
+
+
+def test_agent_run_loop_does_not_auto_continue_on_unexpected_eof_and_blocks_partial_tools(monkeypatch):
+    """unexpected_eof 不得誤觸發輸出上限自動續接，且若同輪含已完成工具亦應阻斷派發。"""
+
+    async def _test():
+        # 1. unexpected_eof preserves partial text and does not re-send
+        def _eof_round(_round_no, _items, _inst, _tools):
+            return [EventText("部分回覆文字"), EventIncomplete(reason="unexpected_eof")]
+
+        eof_engine = _ScriptedEngine(_eof_round)
+        mock_mcp = MagicMock()
+        mock_mcp.openai_tools.return_value = []
+        monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: eof_engine)
+        agent = Agent(client=MagicMock(), mcp=mock_mcp, model="test-model", provider="openai")
+
+        _, reply, _ = await agent.chat("測試 EOF 不續接")
+        assert reply == "部分回覆文字"
+        assert eof_engine.call_count == 1
+
+        # 2. length still triggers auto-continuation (control group)
+        def _len_round(round_no, _items, _inst, _tools):
+            if round_no == 1:
+                return [EventText("第一段"), EventIncomplete(reason="length")]
+            return [EventText("第二段")]
+
+        len_engine = _ScriptedEngine(_len_round)
+        monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: len_engine)
+        agent2 = Agent(client=MagicMock(), mcp=mock_mcp, model="test-model", provider="openai")
+
+        _, reply2, _ = await agent2.chat("測試 length 自動續接")
+        assert reply2 == "第一段第二段"
+        assert len_engine.call_count == 2
+        assert any("輸出長度上限被截斷" in str(m.get("content", "")) for m in len_engine.received_messages[1])
+
+        # 3. Completed tool #1 followed by unexpected_eof (e.g. tool #2 truncated) must NOT execute tool #1
+        def _partial_multi_tool(_round_no, _items, _inst, _tools):
+            return [
+                EventToolCallStart("c1", "read_file"),
+                EventToolCallDone("c1", "read_file", '{"path": "a.txt"}'),
+                EventToolCallStart("c2", "read_file"),
+                EventIncomplete(reason="unexpected_eof"),
+            ]
+
+        tool_engine = _ScriptedEngine(_partial_multi_tool)
+        fs_spy = MagicMock(return_value="should not run")
+        monkeypatch.setattr("pocket_agent.core.agent.call_fs_tool", fs_spy)
+        monkeypatch.setattr(EngineFactory, "create", lambda *args, **kwargs: tool_engine)
+        agent3 = Agent(client=MagicMock(), mcp=mock_mcp, model="test-model", provider="openai")
+
+        await agent3.chat("測試多工具中斷阻斷")
+        fs_spy.assert_not_called()
+
+    asyncio.run(_test())

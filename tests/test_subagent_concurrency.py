@@ -683,3 +683,52 @@ def test_run_parallel_subagents_restricts_summarizer_tools() -> None:
 
     asyncio.run(_test())
     assert captured_allowed == [[]]
+
+
+def test_cli_conversation_does_not_emit_failed_toast_when_bg_job_cancelled(monkeypatch) -> None:
+    """背景作業被取消時，CLI conversation 的 _on_bg_finished 不得誤報 [背景失敗] 通知。"""
+    from pocket_agent.frontend.cli.main import conversation
+
+    async def _scenario() -> None:
+        mock_client = MagicMock()
+        mock_mcp = MagicMock()
+        mock_mcp.openai_tools.return_value = []
+
+        started = asyncio.Event()
+
+        async def _slow_chat(_self_sub, _task: str):
+            started.set()
+            await asyncio.sleep(5.0)
+            return "", "done", "0s"
+
+        sub_def = {"name": "researcher", "description": "r", "allowed_tools": ["read_file"], "system_prompt": "SP"}
+        monkeypatch.setattr(
+            "pocket_agent.core.subagents.get_subagent", lambda n: sub_def if n == "researcher" else None
+        )
+        monkeypatch.setattr(Agent, "chat", _slow_chat)
+
+        agent = Agent(client=mock_client, mcp=mock_mcp, model="m", provider="openai")
+        cli_state = CliState("openai", "m")
+        out = StringIO()
+        cli_renderer = CliRenderer(Console(file=out, force_terminal=False, no_color=True, width=120))
+
+        async def _fake_read(default: str = "") -> str:
+            job = agent.start_background_subagent("researcher", "cancel me")
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+            await agent.cancel_background_job(job.job_id)
+            return "/quit"
+
+        reader = SimpleNamespace(
+            read=_fake_read,
+            invalidate=MagicMock(),
+            notify_in_terminal=lambda fn: (fn(), True)[1],
+        )
+        with patch("pocket_agent.core.sessions.save_session"):
+            await conversation(agent, cli_state, reader, cli_renderer, [])
+
+        rendered = out.getvalue()
+        assert "[背景失敗]" not in rendered
+        assert "[BG Failed]" not in rendered
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_scenario())
