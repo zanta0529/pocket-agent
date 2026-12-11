@@ -10,7 +10,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
 
 from pocket_agent.core.cancellation import CancellationScope, current_scope
@@ -114,6 +114,37 @@ def _parse_cron_field(
     return frozenset(values), True
 
 
+def _resolve_local_wall_time(
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    *,
+    tz: tzinfo | None,
+) -> datetime | None:
+    """將牆鐘時間以 fold=0 解析為目標時區（或系統動態本地時區）的 aware datetime。
+
+    春季跳時造成的不存在分鐘會因往返比對不一致而回傳 None（跳過）；
+    秋季回撥重複分鐘僅採第一次（fold=0）。
+    """
+    naive = datetime(year, month, day, hour, minute, fold=0)
+    local_dt = naive.astimezone() if tz is None else naive.replace(tzinfo=tz, fold=0)
+    utc_dt = local_dt.astimezone(timezone.utc)
+    roundtrip = utc_dt.astimezone() if tz is None else utc_dt.astimezone(tz)
+    if (
+        roundtrip.year != year
+        or roundtrip.month != month
+        or roundtrip.day != day
+        or roundtrip.hour != hour
+        or roundtrip.minute != minute
+    ):
+        return None
+    if roundtrip.fold != 0:
+        return None
+    return roundtrip
+
+
 @dataclass(frozen=True)
 class CronSchedule:
     """純標準庫 5 欄位標準 Cron 解析與下一次觸發時間計算器。"""
@@ -157,11 +188,28 @@ class CronSchedule:
             return dom_ok or dow_ok
         return dom_ok and dow_ok
 
-    def next_after(self, after: datetime) -> datetime:
-        """計算嚴格晚於 `after` 的下一次觸發時間（分鐘對齊）。"""
-        base = after.astimezone() if after.tzinfo is None else after
-        candidate = (base + timedelta(minutes=1)).replace(second=0, microsecond=0)
-        limit = candidate + timedelta(days=366 * 4 + 2)
+    def next_after(
+        self,
+        after: datetime,
+        *,
+        tz: tzinfo | None = None,
+        use_local_tz: bool = False,
+    ) -> datetime:
+        """計算嚴格晚於 `after` 的下一次觸發時間（依目標日期時區規則，分鐘對齊）。"""
+        if tz is not None:
+            target_tz: tzinfo | None = tz
+        elif use_local_tz or after.tzinfo is None:
+            target_tz = None
+        else:
+            target_tz = after.tzinfo
+
+        after_aware = after.astimezone() if after.tzinfo is None else after
+        after_utc = after_aware.astimezone(timezone.utc)
+        after_local = after_utc.astimezone() if target_tz is None else after_utc.astimezone(target_tz)
+
+        start_wall = after_local.replace(tzinfo=None, second=0, microsecond=0, fold=0)
+        candidate = start_wall + timedelta(minutes=1)
+        limit = start_wall + timedelta(days=366 * 4 + 2)
 
         while candidate <= limit:
             if candidate.month not in self.months:
@@ -191,11 +239,22 @@ class CronSchedule:
             if candidate.minute not in self.minutes:
                 later_mins = sorted(m for m in self.minutes if m > candidate.minute)
                 if later_mins:
-                    return candidate.replace(minute=later_mins[0])
-                candidate = (candidate + timedelta(hours=1)).replace(minute=0)
-                continue
+                    candidate = candidate.replace(minute=later_mins[0])
+                else:
+                    candidate = (candidate + timedelta(hours=1)).replace(minute=0)
+                    continue
 
-            return candidate
+            resolved = _resolve_local_wall_time(
+                candidate.year,
+                candidate.month,
+                candidate.day,
+                candidate.hour,
+                candidate.minute,
+                tz=target_tz,
+            )
+            if resolved is not None and resolved.astimezone(timezone.utc) > after_utc:
+                return resolved
+            candidate = candidate + timedelta(minutes=1)
 
         raise ValueError(f"Cron 表達式在未來 4 年內無任何有效觸發時間：{self.expression}")
 
@@ -340,13 +399,23 @@ class ScheduleManager:
         *,
         max_active: int = DEFAULT_MAX_ACTIVE_SCHEDULES,
         max_history: int = DEFAULT_MAX_SCHEDULE_HISTORY,
+        local_tz: tzinfo | None = None,
+        now_utc_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._parent = parent
         self._max_active = max(1, int(max_active))
         self._max_history = max(1, int(max_history))
         self._schedules: dict[str, ScheduledJob] = {}
+        self._local_tz: tzinfo | None = local_tz
+        self._now_utc: Callable[[], datetime] = now_utc_fn or (lambda: datetime.now(timezone.utc))
         self.on_state_change: Callable[[], None] | None = None
         self.on_triggered: Callable[[ScheduleTriggerEvent], None] | None = None
+
+    def _current_utc_now(self) -> datetime:
+        now = self._now_utc()
+        if now.tzinfo is None:
+            return now.replace(tzinfo=timezone.utc)
+        return now.astimezone(timezone.utc)
 
     def _notify_state_change(self) -> None:
         cb = self.on_state_change
@@ -374,14 +443,18 @@ class ScheduleManager:
 
     def _compute_next_cron_delay(self, job: ScheduledJob) -> float:
         assert job._cron is not None
-        now_dt = datetime.now().astimezone()
-        anchor_dt = max(now_dt, job._target_dt) if job._target_dt is not None else now_dt
-        target_dt = job._cron.next_after(anchor_dt)
+        now_utc = self._current_utc_now()
+        anchor_utc = max(now_utc, job._target_dt.astimezone(timezone.utc)) if job._target_dt is not None else now_utc
+        target_dt = job._cron.next_after(
+            anchor_utc,
+            tz=self._local_tz,
+            use_local_tz=(self._local_tz is None),
+        )
         job._target_dt = target_dt
         jitter = 0.0 if job.exact_timing else random.uniform(0.0, float(SCHEDULE_CRON_JITTER_MAX_SEC))
         next_ts = target_dt.timestamp() + jitter
         job.next_run_at = next_ts
-        return max(0.05, next_ts - time.time())
+        return max(0.05, next_ts - now_utc.timestamp())
 
     def create(
         self,
@@ -448,7 +521,11 @@ class ScheduleManager:
         else:
             cron_obj = CronSchedule.parse(str(cron_expression))
             clean_cron_expr = cron_obj.expression
-            cron_obj.next_after(datetime.now().astimezone())
+            cron_obj.next_after(
+                self._current_utc_now(),
+                tz=self._local_tz,
+                use_local_tz=(self._local_tz is None),
+            )
             kind = "cron"
             raw_max = SCHEDULE_CRON_DEFAULT_MAX_ITERATIONS if max_iterations is None else int(max_iterations)
             if raw_max < 1 or raw_max > SCHEDULE_CRON_MAX_ITERATIONS:

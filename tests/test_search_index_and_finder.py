@@ -1,5 +1,6 @@
 """離線測試：兩階段混合檢索（search_files + FTS5 Trigram）、多工作區根解析、Housekeeping 與 finder.md。"""
 
+import os
 import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -15,7 +16,7 @@ from pocket_agent.system import constants
 from pocket_agent.system.i18n import set_locale
 from pocket_agent.tools import fs, rag
 from pocket_agent.tools.repo_map import RepoMapGenerator
-from pocket_agent.tools.search_index import WorkspaceSearchIndex
+from pocket_agent.tools.search_index import ScannedFile, WorkspaceSearchIndex
 
 
 def test_search_files_default_covers_cwd_and_add_dir(tmp_path: Path, monkeypatch) -> None:
@@ -388,3 +389,155 @@ def test_finder_subagent_definition_readonly_and_prompt_trimming() -> None:
     inst = sub._instructions(repo_map_str="", skills_prompt="")
     assert "search_web" not in inst
     assert "write_to_file" not in inst
+
+
+def test_search_index_detects_sub_millisecond_equal_size_overwrite(tmp_path: Path, monkeypatch) -> None:
+    """等長覆寫且修改時間差小於 1 毫秒（但 st_mtime_ns 不同）時，FTS 路徑仍須重索引並與直接掃描一致。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+
+    for i in range(4):
+        (proj / f"filler_{i}.py").write_text(f"filler_val_{i} = {i}\n", encoding="utf-8")
+    target = proj / "target.py"
+    old_body = "OLD_TOKEN_AAA = 1\n"
+    new_body = "NEW_TOKEN_BBB = 1\n"
+    assert len(old_body) == len(new_body)
+    target.write_text(old_body, encoding="utf-8")
+    orig_ns = target.stat().st_mtime_ns
+
+    db_path = tmp_path / "db" / "ns_idx.db"
+    idx = WorkspaceSearchIndex(db_path=db_path)
+    fts_calls = 0
+    orig_sync_query = idx.sync_and_query_candidates
+
+    def _spy_sync_query(*args, **kwargs):
+        nonlocal fts_calls
+        fts_calls += 1
+        return orig_sync_query(*args, **kwargs)
+
+    monkeypatch.setattr(idx, "sync_and_query_candidates", _spy_sync_query)
+    monkeypatch.setattr(fs, "default_search_index", idx)
+    monkeypatch.setattr(fs, "SEARCH_FTS_THRESHOLD_FILES", 2)
+
+    res_init = fs.call_fs_tool("search_files", {"query": "OLD_TOKEN_AAA"}, on_confirm=None, workspace_dirs=[str(proj)])
+    assert "target.py:1:" in res_init
+    assert fts_calls == 1
+    assert db_path.is_file()
+
+    # Overwrite with equal-length content and shift mtime by +500_000 ns (0.5 ms < 1 ms)
+    target.write_text(new_body, encoding="utf-8")
+    target_ns = orig_ns + 500_000
+    os.utime(target, ns=(target_ns, target_ns))
+    fs_preserves_sub_ms = target.stat().st_mtime_ns != orig_ns
+
+    if fs_preserves_sub_ms:
+        res_new = fs.call_fs_tool(
+            "search_files", {"query": "NEW_TOKEN_BBB"}, on_confirm=None, workspace_dirs=[str(proj)]
+        )
+        res_old = fs.call_fs_tool(
+            "search_files", {"query": "OLD_TOKEN_AAA"}, on_confirm=None, workspace_dirs=[str(proj)]
+        )
+        res_direct_new = fs.call_fs_tool(
+            "search_files",
+            {"query": "NEW_TOKEN_BBB"},
+            on_confirm=None,
+            workspace_dirs=[str(proj)],
+            allow_disk_index=False,
+        )
+        assert fts_calls >= 3
+        assert res_new == res_direct_new
+        assert "target.py:1:" in res_new
+        assert "找不到包含" in res_old
+    else:
+        # Fallback for filesystems without sub-ms granularity: inject controlled ScannedFile mtime_ns
+        scanned, _ = fs.iter_workspace_files([proj], [str(proj)])
+        controlled = [
+            ScannedFile(
+                path=sf.path,
+                root=sf.root,
+                display_path=sf.display_path,
+                mtime=sf.mtime,
+                size=sf.size,
+                mtime_ns=(orig_ns + 500_000) if sf.path == target.resolve() else sf.mtime_ns,
+            )
+            for sf in scanned
+        ]
+        cand_new = idx.sync_and_query_candidates(controlled, [proj], "NEW_TOKEN_BBB", fs.read_text_file_safe)
+        cand_old = idx.sync_and_query_candidates(controlled, [proj], "OLD_TOKEN_AAA", fs.read_text_file_safe)
+        assert cand_new is not None and any(sf.path == target.resolve() for sf in cand_new)
+        assert cand_old is not None and not any(sf.path == target.resolve() for sf in cand_old)
+
+
+def test_search_index_rebuilds_legacy_float_schema_and_completes_within_budget(tmp_path: Path) -> None:
+    """舊版浮點 mtime 索引應依版本重建而非回推舊值，且受預算限制未完成項目於後續補掃完成。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    files = []
+    for i in range(4):
+        p = proj / f"mod_{i}.py"
+        p.write_text(f"TOKEN_ITEM_{i} = 'ok'\n", encoding="utf-8")
+        files.append(p)
+
+    db_path = tmp_path / "db" / "legacy.db"
+    db_path.parent.mkdir(parents=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE file_meta (
+                path TEXT PRIMARY KEY,
+                root TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                name TEXT NOT NULL,
+                mtime REAL NOT NULL,
+                size INTEGER NOT NULL,
+                is_text INTEGER NOT NULL,
+                encoding TEXT NOT NULL,
+                indexed_complete INTEGER NOT NULL,
+                last_seen REAL NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE VIRTUAL TABLE file_content_fts USING fts5(path UNINDEXED, content, tokenize='trigram')")
+        for i, p in enumerate(files):
+            st = p.stat()
+            conn.execute(
+                "INSERT INTO file_meta VALUES (?, ?, ?, ?, ?, ?, 1, 'utf-8', 1, ?)",
+                (str(p.resolve()), str(proj), p.name, p.name, st.st_mtime, st.st_size, 1.0),
+            )
+            conn.execute(
+                "INSERT INTO file_content_fts (path, content) VALUES (?, ?)",
+                (str(p.resolve()), f"STALE_LEGACY_TOKEN_{i}"),
+            )
+        conn.execute("PRAGMA user_version = 0")
+        conn.commit()
+
+    idx = WorkspaceSearchIndex(db_path=db_path)
+    scanned, _ = fs.iter_workspace_files([proj], [str(proj)])
+    # Budget cap max_indexed_files=1 leaves remaining files as indexed_complete=0 (still returned as candidates!)
+    cands_partial = idx.sync_and_query_candidates(
+        scanned,
+        [proj],
+        "TOKEN_ITEM_3",
+        fs.read_text_file_safe,
+        max_indexed_files=1,
+    )
+    assert cands_partial is not None
+    assert any(sf.path == files[3].resolve() for sf in cands_partial)
+
+    with sqlite3.connect(db_path) as conn:
+        ver = conn.execute("PRAGMA user_version").fetchone()[0]
+        rows = conn.execute("SELECT path, mtime, indexed_complete FROM file_meta").fetchall()
+    assert ver == 2
+    by_path = {r[0]: (r[1], r[2]) for r in rows}
+    assert by_path[str(files[0].resolve())] == (files[0].stat().st_mtime_ns, 1)
+    assert by_path[str(files[3].resolve())][1] == 0
+
+    # Follow-up sync with full budget completes indexing and matches direct scan
+    cands_full = idx.sync_and_query_candidates(scanned, [proj], "TOKEN_ITEM_3", fs.read_text_file_safe)
+    assert cands_full is not None
+    assert [sf.path for sf in cands_full] == [files[3].resolve()]
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_meta WHERE indexed_complete = 0").fetchone()[0] == 0
+    for i, p in enumerate(files):
+        assert p.read_text(encoding="utf-8") == f"TOKEN_ITEM_{i} = 'ok'\n"

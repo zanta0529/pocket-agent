@@ -1,7 +1,7 @@
 """Tests for session-scoped background scheduling (/schedule & ScheduleManager)."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -647,3 +647,248 @@ def test_runner_respects_cancel_and_pause_from_on_triggered_callback(monkeypatch
         await agent.shutdown(timeout=1.0)
 
     asyncio.run(_run())
+
+
+def test_background_job_all_terminal_states_notify_scheduler_once(monkeypatch) -> None:
+    """從實際 cancel() / 完成 / 失敗入口驗證背景作業每個終態恰好通知一次並只撤銷關聯計時器。"""
+    monkeypatch.setattr(sched_mod, "SCHEDULE_MIN_DURATION_SEC", 0)
+    sub_def = {"name": "researcher", "description": "r", "allowed_tools": ["read_file"], "system_prompt": "SP"}
+    monkeypatch.setattr("pocket_agent.core.subagents.get_subagent", lambda n: sub_def if n == "researcher" else None)
+
+    async def _run() -> None:
+        # 1. Unstarted job cancelled immediately + unrelated timers remain active
+        agent = _make_agent()
+        assert agent.background_jobs is not None and agent.scheduler is not None
+        finished_ids: list[str] = []
+        agent.background_jobs.on_job_finished = lambda j: finished_ids.append(j.job_id)
+
+        async def _slow_chat(_self_sub, _task: str):
+            await asyncio.sleep(5.0)
+            return "", "done", "0s"
+
+        monkeypatch.setattr(Agent, "chat", _slow_chat)
+
+        triggered_ids: list[str] = []
+        unrelated_done = asyncio.Event()
+
+        def _on_trig(ev) -> None:
+            triggered_ids.append(ev.schedule_id)
+            unrelated_done.set()
+
+        agent.scheduler.on_triggered = _on_trig
+
+        job_unstarted = agent.start_background_subagent("researcher", "never started")
+        watcher = agent.create_schedule(
+            prompt="linked timeout",
+            duration_seconds=1,
+            mode="notify",
+            cancel_on_job_id=job_unstarted.job_id,
+        )
+        unrelated_once = agent.create_schedule(prompt="unrelated once", duration_seconds=1, mode="notify")
+        unrelated_cron = agent.create_schedule(prompt="unrelated cron", cron_expression="*/5 * * * *", mode="notify")
+        deadline = sched_mod.time.time() + 0.15
+        watcher.next_run_at = deadline
+        unrelated_once.next_run_at = deadline
+
+        assert await agent.cancel_background_job(job_unstarted.job_id) is True
+        assert await agent.cancel_background_job(job_unstarted.job_id) is False  # repeat cancel
+        assert finished_ids == [job_unstarted.job_id]
+        assert watcher.status == "cancelled"
+        assert unrelated_cron.status == "active"
+
+        await asyncio.wait_for(unrelated_done.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)
+        assert unrelated_once.schedule_id in triggered_ids
+        assert watcher.schedule_id not in triggered_ids
+        await agent.shutdown(timeout=1.0)
+
+        # 2. Running job cancelled: must NOT notify before finally cleanup completes
+        agent2 = _make_agent()
+        assert agent2.background_jobs is not None
+        notified2: list[str] = []
+        agent2.background_jobs.on_job_finished = lambda j: notified2.append(j.job_id)
+
+        started = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def _gated_chat(_self_sub, _task: str):
+            started.set()
+            try:
+                await asyncio.sleep(5.0)
+                return "", "ok", "0s"
+            finally:
+                await release_cleanup.wait()
+
+        monkeypatch.setattr(Agent, "chat", _gated_chat)
+        job_running = agent2.start_background_subagent("researcher", "running job")
+        watcher2 = agent2.create_schedule(
+            prompt="linked timeout 2",
+            duration_seconds=60,
+            mode="notify",
+            cancel_on_job_id=job_running.job_id,
+        )
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+
+        cancel_task = asyncio.create_task(agent2.cancel_background_job(job_running.job_id))
+        await asyncio.sleep(0.05)
+        # Still cleaning up in finally -> must NOT have notified yet
+        assert notified2 == []
+        assert watcher2.status == "active"
+
+        release_cleanup.set()
+        assert await cancel_task is True
+        assert notified2 == [job_running.job_id]
+        assert watcher2.status == "cancelled"
+        await agent2.shutdown(timeout=1.0)
+
+        # 3. Race between cancel() and natural completion + control groups (completed / failed)
+        agent3 = _make_agent()
+        assert agent3.background_jobs is not None
+        notified3: list[tuple[str, str]] = []
+        agent3.background_jobs.on_job_finished = lambda j: notified3.append((j.job_id, j.status))
+
+        async def _instant_chat(_self_sub, task: str):
+            if task == "fail":
+                raise RuntimeError("boom")
+            return "", "completed", "0s"
+
+        monkeypatch.setattr(Agent, "chat", _instant_chat)
+        j_race = agent3.start_background_subagent("researcher", "ok")
+        w_race = agent3.create_schedule(prompt="race", duration_seconds=60, cancel_on_job_id=j_race.job_id)
+        await asyncio.sleep(0)
+        await agent3.cancel_background_job(j_race.job_id)
+        assert [item[0] for item in notified3].count(j_race.job_id) == 1
+        assert w_race.status == "cancelled"
+
+        j_ok = agent3.start_background_subagent("researcher", "ok")
+        w_ok = agent3.create_schedule(prompt="ok", duration_seconds=60, cancel_on_job_id=j_ok.job_id)
+        await agent3.wait_background_job(j_ok.job_id, timeout=1.0)
+        assert (j_ok.job_id, "completed") in notified3
+        assert notified3.count((j_ok.job_id, "completed")) == 1
+        assert w_ok.status == "cancelled"
+
+        j_fail = agent3.start_background_subagent("researcher", "fail")
+        w_fail = agent3.create_schedule(prompt="fail", duration_seconds=60, cancel_on_job_id=j_fail.job_id)
+        await agent3.wait_background_job(j_fail.job_id, timeout=1.0)
+        assert (j_fail.job_id, "failed") in notified3
+        assert notified3.count((j_fail.job_id, "failed")) == 1
+        assert w_fail.status == "cancelled"
+        await agent3.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
+class _USEasternTZ(tzinfo):
+    """純標準庫美東時區（EST UTC-5 / EDT UTC-4），不依賴系統 tzdata。"""
+
+    _EST = timedelta(hours=-5)
+    _EDT = timedelta(hours=-4)
+    _DST_OFFSET = timedelta(hours=1)
+
+    @staticmethod
+    def _nth_sunday(year: int, month: int, nth: int) -> int:
+        first_wd = datetime(year, month, 1).weekday()  # 0=Mon..6=Sun
+        first_sun = 1 + (6 - first_wd) % 7
+        return first_sun + (nth - 1) * 7
+
+    @classmethod
+    def _dst_bounds_local(cls, year: int) -> tuple[datetime, datetime]:
+        start = datetime(year, 3, cls._nth_sunday(year, 3, 2), 2, 0)
+        end = datetime(year, 11, cls._nth_sunday(year, 11, 1), 2, 0)
+        return start, end
+
+    def _is_dst_local(self, dt: datetime) -> bool:
+        naive = dt.replace(tzinfo=None)
+        start, end = self._dst_bounds_local(naive.year)
+        if naive < start:
+            return False
+        if naive >= end:
+            return False
+        # Repeated hour 01:00..01:59 on fall-back Sunday: fold=0 is EDT, fold=1 is EST
+        if naive >= end - timedelta(hours=1):
+            return dt.fold == 0
+        return True
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        if dt is None:
+            return self._EST
+        return self._EDT if self._is_dst_local(dt) else self._EST
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        if dt is None:
+            return timedelta(0)
+        return self._DST_OFFSET if self._is_dst_local(dt) else timedelta(0)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "EDT" if (dt is not None and self._is_dst_local(dt)) else "EST"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        naive_utc = dt.replace(tzinfo=None)
+        start_local, end_local = self._dst_bounds_local(naive_utc.year)
+        spring_utc = start_local - self._EST  # 02:00 EST -> 07:00Z
+        fall_utc = end_local - self._EDT  # 02:00 EDT -> 06:00Z
+        if naive_utc < spring_utc or naive_utc >= fall_utc + self._DST_OFFSET:
+            return (naive_utc + self._EST).replace(tzinfo=self, fold=0)
+        if naive_utc < fall_utc:
+            return (naive_utc + self._EDT).replace(tzinfo=self, fold=0)
+        return (naive_utc + self._EST).replace(tzinfo=self, fold=1)
+
+
+def test_cron_dst_transitions_with_exact_utc_timestamps(monkeypatch) -> None:
+    """Cron 應依目標日期的時區規則換算觸發時刻，跳過春季缺口並只觸發秋季回撥第一次。"""
+    eastern = _USEasternTZ()
+
+    # 1. America/New_York daily 09:00 across spring forward (2025-03-09)
+    cron_9am = CronSchedule.parse("0 9 * * *")
+    t1 = cron_9am.next_after(datetime(2025, 3, 8, 0, 0, tzinfo=timezone.utc), tz=eastern)
+    assert t1.astimezone(timezone.utc) == datetime(2025, 3, 8, 14, 0, tzinfo=timezone.utc)
+    t2 = cron_9am.next_after(t1, tz=eastern)
+    assert t2.astimezone(timezone.utc) == datetime(2025, 3, 9, 13, 0, tzinfo=timezone.utc)
+
+    # Verify ScheduleManager._compute_next_cron_delay uses _local_tz and exact_timing=True
+    async def _mgr_spring() -> None:
+        agent = _make_agent()
+        assert agent.scheduler is not None
+        current_utc = [datetime(2025, 3, 8, 0, 0, tzinfo=timezone.utc)]
+        agent.scheduler._local_tz = eastern
+        agent.scheduler._now_utc = lambda: current_utc[0]
+
+        job = agent.create_schedule(prompt="9am", cron_expression="0 9 * * *", exact_timing=True)
+        assert job.next_run_at == datetime(2025, 3, 8, 14, 0, tzinfo=timezone.utc).timestamp()
+
+        current_utc[0] = datetime(2025, 3, 8, 14, 0, tzinfo=timezone.utc)
+        agent.scheduler._compute_next_cron_delay(job)
+        assert job.next_run_at == datetime(2025, 3, 9, 13, 0, tzinfo=timezone.utc).timestamp()
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_mgr_spring())
+
+    # 2. America/New_York daily 02:30 across spring forward: 2025-03-09 skipped
+    cron_230 = CronSchedule.parse("30 2 * * *")
+    spring_skip = cron_230.next_after(datetime(2025, 3, 8, 12, 0, tzinfo=timezone.utc), tz=eastern)
+    assert spring_skip.astimezone(timezone.utc) == datetime(2025, 3, 10, 6, 30, tzinfo=timezone.utc)
+
+    # 3. America/New_York daily 01:30 across fall back (2025-11-02): fires once at 05:30Z, never 06:30Z
+    cron_130 = CronSchedule.parse("30 1 * * *")
+    fall_first = cron_130.next_after(datetime(2025, 11, 2, 4, 0, tzinfo=timezone.utc), tz=eastern)
+    assert fall_first.astimezone(timezone.utc) == datetime(2025, 11, 2, 5, 30, tzinfo=timezone.utc)
+    fall_next = cron_130.next_after(fall_first, tz=eastern)
+    assert fall_next.astimezone(timezone.utc) == datetime(2025, 11, 3, 6, 30, tzinfo=timezone.utc)
+    # Starting inside fold=1 before 01:30 EST (06:15Z) also must NOT fire at 06:30Z on Nov 2
+    fall_from_fold1 = cron_130.next_after(datetime(2025, 11, 2, 6, 15, tzinfo=timezone.utc), tz=eastern)
+    assert fall_from_fold1.astimezone(timezone.utc) == datetime(2025, 11, 3, 6, 30, tzinfo=timezone.utc)
+
+    # 4. UTC control group + one-shot timer control group
+    utc1 = cron_9am.next_after(datetime(2025, 3, 8, 0, 0, tzinfo=timezone.utc), tz=timezone.utc)
+    utc2 = cron_9am.next_after(utc1, tz=timezone.utc)
+    assert utc1 == datetime(2025, 3, 8, 9, 0, tzinfo=timezone.utc)
+    assert utc2 == datetime(2025, 3, 9, 9, 0, tzinfo=timezone.utc)
+
+    async def _oneshot_control() -> None:
+        agent = _make_agent()
+        monkeypatch.setattr(sched_mod.time, "time", lambda: 1_700_000_000.0)
+        once_job = agent.create_schedule(prompt="once", duration_seconds=60)
+        assert once_job.next_run_at == 1_700_000_060.0
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_oneshot_control())

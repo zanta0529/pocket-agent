@@ -288,6 +288,9 @@ class Agent:
             None if is_subagent else BackgroundSubagentManager(self)
         )
         self.scheduler: ScheduleManager | None = None if is_subagent else ScheduleManager(self)
+        if self.background_jobs is not None and self.scheduler is not None:
+            _sched = self.scheduler
+            self.background_jobs._on_job_terminal = lambda job: _sched.notify_background_job_finished(job.job_id)
 
         # 串流回呼：callable(kind, data)，從背景 asyncio thread 呼叫，
         # GUI 端需自行轉回主執行緒。kind 與 data 的對應：
@@ -2301,6 +2304,14 @@ class Agent:
                 else:
                     fc_list.append(fc)
 
+            if incomplete_reason is not None and fc_list:
+                log.warning(
+                    "串流未完整終止 (reason=%s)，已阻斷本輪 %d 個工具呼叫派發",
+                    incomplete_reason,
+                    len(fc_list),
+                )
+                fc_list = []
+
             if self.cancel_requested:
                 return thinking, self._stopped_reply(text)
 
@@ -2355,7 +2366,7 @@ class Agent:
                         input_items.append({"role": "user", "content": opts.handoff_audit_nudge})
                         continue
                 if (
-                    incomplete_reason is not None
+                    incomplete_reason == "length"
                     and truncated_continue_count < max_truncated
                     and round_idx < max_rounds
                     and not self.cancel_requested
@@ -2377,6 +2388,8 @@ class Agent:
                         }
                     )
                     continue
+                if incomplete_reason is not None and incomplete_reason != "length":
+                    log.warning("串流於完成前中斷 (reason=%s)，保留已接收文字且不自動重送", incomplete_reason)
                 if accumulated_truncated_parts:
                     text = "".join(accumulated_truncated_parts) + text
                 return thinking, text

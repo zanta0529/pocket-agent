@@ -344,11 +344,14 @@ class StandardChatCompletionsEngine(BaseEngine):
 
         tool_calls_buffer = {}
         think_parser = ThinkTagStreamParser()
-        output_truncated = False
+        cancelled = False
+        completed_cleanly = False
+        incomplete_reason: str | None = None
 
         try:
             async for chunk in stream:
                 if cancel_check and cancel_check():
+                    cancelled = True
                     break
 
                 delta = chunk.choices[0].delta if chunk.choices else None
@@ -371,10 +374,12 @@ class StandardChatCompletionsEngine(BaseEngine):
                             tool_calls_buffer[idx]["args"] += tc.function.arguments
                             yield EventToolCallDelta(tool_calls_buffer[idx]["id"], tc.function.arguments)
 
-                if finish_reason == "length":
-                    output_truncated = True
-
                 if finish_reason:
+                    if finish_reason in ("stop", "tool_calls"):
+                        completed_cleanly = True
+                    else:
+                        incomplete_reason = str(finish_reason)
+
                     if finish_reason == "tool_calls":
                         for idx, tc_data in tool_calls_buffer.items():
                             yield EventToolCallDone(tc_data["id"], tc_data["name"], tc_data["args"])
@@ -404,8 +409,11 @@ class StandardChatCompletionsEngine(BaseEngine):
 
             for evt in think_parser.flush():
                 yield evt
-            if output_truncated:
-                yield EventIncomplete(reason="length")
+            if not cancelled:
+                if incomplete_reason is not None:
+                    yield EventIncomplete(reason=incomplete_reason)
+                elif not completed_cleanly:
+                    yield EventIncomplete(reason="unexpected_eof")
 
         finally:
             if stream:

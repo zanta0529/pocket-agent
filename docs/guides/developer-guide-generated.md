@@ -49,7 +49,7 @@ pocket-agent setup
 - **單元測試**：`venv\Scripts\python.exe -m pytest tests/`
 - **格式檢查**：`venv\Scripts\python.exe -m ruff format --check .`
 - **靜態分析**：`venv\Scripts\python.exe -m ruff check .`
-- **匯入完整性**：依[專案規範](../PROJECT_INSTRUCTIONS.md#7-驗證方式與手動命令)分別檢查執行期與測試依賴。
+- **匯入完整性**：依[專案規範](../PROJECT_INSTRUCTIONS.md#62-手動驗證命令cmdexe)分別檢查執行期與測試依賴。
 - **文件檢查**：修改 `docs/` 請依 [Markdown lint 設定](../../.markdownlint-cli2.jsonc)檢查；[CI](../../.github/workflows/standard-ci.yml)在 Ubuntu 執行 Markdown lint，Python 驗證則在 Windows／Python 3.14 執行。CI 排程不等同本機已通過。
 
 ---
