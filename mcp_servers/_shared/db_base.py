@@ -101,11 +101,14 @@ def stream_query_results(
             stream_completed=True,
         )
 
+    budget = max(0, int(max_chars))
     col_names = [str(desc[0]) for desc in cursor.description]
     sensitive_indices = {idx for idx, name in enumerate(col_names) if SENSITIVE_COL_RE.search(name)}
 
-    lines = [", ".join(col_names)]
-    chars_count = len(lines[0]) + 1
+    header = ", ".join(col_names)
+    header_fits = len(header) <= budget
+    lines = [header]
+    body_len = len(header)
     total_rows = 0
     truncated = False
     stream_completed = False
@@ -114,6 +117,10 @@ def stream_query_results(
         batch = cursor.fetchmany(batch_size)
         if not batch:
             stream_completed = True
+            break
+        if not header_fits:
+            total_rows += 1
+            truncated = True
             break
         for row in batch:
             total_rows += 1
@@ -126,11 +133,12 @@ def stream_query_results(
                 for idx, val in enumerate(row)
             ]
             row_str = ", ".join(formatted_vals)
-            if chars_count + len(row_str) + 1 > max_chars:
+            next_len = body_len + 1 + len(row_str)
+            if next_len > budget:
                 truncated = True
                 break
             lines.append(row_str)
-            chars_count += len(row_str) + 1
+            body_len = next_len
         if truncated:
             break
 
@@ -143,15 +151,47 @@ def stream_query_results(
             stream_completed=True,
         )
 
-    shown_rows = len(lines) - 1
-    output = "\n".join(lines)
-    if truncated:
-        output += t("mcp_shared.db_query_truncated", max_chars=max_chars, shown_rows=shown_rows)
+    if not truncated:
+        return QueryStreamResult(
+            output="\n".join(lines),
+            shown_rows=len(lines) - 1,
+            total_rows=total_rows,
+            truncated=False,
+            stream_completed=stream_completed,
+        )
+
+    def _notice(n_rows: int) -> str:
+        return t("mcp_shared.db_query_truncated", max_chars=max_chars, shown_rows=n_rows)
+
+    while len(lines) > 1:
+        shown_rows = len(lines) - 1
+        notice = _notice(shown_rows)
+        if body_len + len(notice) <= budget:
+            return QueryStreamResult(
+                output="\n".join(lines) + notice,
+                shown_rows=shown_rows,
+                total_rows=total_rows,
+                truncated=True,
+                stream_completed=stream_completed,
+            )
+        removed = lines.pop()
+        body_len -= 1 + len(removed)
+
+    notice = _notice(0)
+    if len(notice) >= budget:
+        return QueryStreamResult(
+            output=notice.lstrip()[:budget],
+            shown_rows=0,
+            total_rows=total_rows,
+            truncated=True,
+            stream_completed=stream_completed,
+        )
+    avail_header = budget - len(notice)
     return QueryStreamResult(
-        output=output,
-        shown_rows=shown_rows,
+        output=lines[0][:avail_header] + notice,
+        shown_rows=0,
         total_rows=total_rows,
-        truncated=truncated,
+        truncated=True,
         stream_completed=stream_completed,
     )
 
@@ -224,9 +264,17 @@ def truncate_health_report(
     redaction_policy: RedactionPolicy = DEFAULT_REDACTION_POLICY,
 ) -> str:
     """將健康檢查報告合併並套用機密遮罩與字元上限截斷保護。"""
+    budget = max(0, int(max_chars))
     text = redaction_policy.redact("\n".join(lines))
-    if len(text) <= max_chars:
+    if len(text) <= budget:
         return text
-    cut = redaction_policy.safe_cut_index(text, max_chars)
-    clipped = text[:cut].rsplit("\n", 1)[0]
-    return clipped + t("mcp_shared.db_health_truncated", max_chars=max_chars)
+    notice = t("mcp_shared.db_health_truncated", max_chars=max_chars)
+    if len(notice) >= budget:
+        return notice.lstrip()[:budget]
+    avail = budget - len(notice)
+    cut = redaction_policy.safe_cut_index(text, avail)
+    if "\n" in text[:cut]:
+        clipped = text[:cut].rsplit("\n", 1)[0]
+    else:
+        clipped = text[:cut]
+    return clipped + notice

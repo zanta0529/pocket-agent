@@ -285,10 +285,11 @@ def test_db_base_streaming_redaction_and_helpers():
     ]
     cursor.fetchmany.side_effect = lambda _size=100: batches.pop(0) if batches else []
 
-    res = stream_query_results(cursor, max_chars=80, batch_size=2)
+    res = stream_query_results(cursor, max_chars=200, batch_size=2)
     assert res.truncated is True
     assert res.stream_completed is False
     assert res.shown_rows == 2
+    assert len(res.output) <= 200
     assert "secret123" not in res.output
     assert "[REDACTED]" in res.output
     assert "line1\\nline2" in res.output
@@ -323,9 +324,10 @@ def test_db_base_streaming_redaction_and_helpers():
     assert any("idx_user" in f and "idx_user_created" in f for f in findings)
     assert any("idx_dup_a" in f and "idx_dup_b" in f for f in findings)
 
-    report = truncate_health_report(["line1", "password=HiddenSecret", "z" * 100], max_chars=40)
+    report = truncate_health_report(["line1", "password=HiddenSecret", "z" * 100], max_chars=100)
+    assert len(report) <= 100
     assert "HiddenSecret" not in report
-    assert "40" in report
+    assert "100" in report
 
 
 @pytest.mark.parametrize(
@@ -359,3 +361,55 @@ def test_db_resolve_connection_params_ipv6_env_host_and_invalid_port(
         assert pw == "Ipv6Secret!99"
         mock_text.assert_not_called()
         mock_secret.assert_not_called()
+
+
+def test_db_base_strict_max_chars_budget_for_long_headers_tiny_and_exact_limits():
+    """超長表頭、極小預算與剛好位於邊界時，stream_query_results 與 truncate_health_report 皆不得超出 max_chars。"""
+    # 1. 超長表頭：單靠表頭即超出 max_chars，只拉一批且輸出嚴格不超過 max_chars
+    long_header_cursor = MagicMock()
+    long_header_cursor.description = [(f"very_long_column_name_{i}",) for i in range(10)]
+    long_header_cursor.fetchmany.side_effect = [[tuple(range(10))], [tuple(range(10))]]
+    res_long_hdr = stream_query_results(long_header_cursor, max_chars=60, batch_size=1)
+    assert res_long_hdr.truncated is True
+    assert res_long_hdr.shown_rows == 0
+    assert len(res_long_hdr.output) <= 60
+    assert long_header_cursor.fetchmany.call_count == 1
+
+    # 2. 極小預算（20 與 80）：截斷且保留遮罩安全性
+    for tiny_limit in (20, 80):
+        tiny_cursor = MagicMock()
+        tiny_cursor.description = [("id",), ("password",)]
+        tiny_cursor.fetchmany.side_effect = [[(i, f"TopSecretPwd{i}") for i in range(1, 7)], []]
+        res_tiny = stream_query_results(tiny_cursor, max_chars=tiny_limit, batch_size=10)
+        assert res_tiny.truncated is True
+        assert len(res_tiny.output) <= tiny_limit
+        assert "TopSecretPwd" not in res_tiny.output
+
+    # 3. 剛好位於邊界的預算
+    exact_text = "id, val\n1, aa\n2, bb"
+    exact_len = len(exact_text)
+
+    exact_cursor = MagicMock()
+    exact_cursor.description = [("id",), ("val",)]
+    exact_cursor.fetchmany.side_effect = [[(1, "aa"), (2, "bb")], []]
+    res_exact = stream_query_results(exact_cursor, max_chars=exact_len, batch_size=10)
+    assert res_exact.truncated is False
+    assert res_exact.shown_rows == 2
+    assert res_exact.output == exact_text
+    assert len(res_exact.output) == exact_len
+
+    minus_one_cursor = MagicMock()
+    minus_one_cursor.description = [("id",), ("val",)]
+    minus_one_cursor.fetchmany.side_effect = [[(1, "aa"), (2, "bb")], []]
+    res_minus = stream_query_results(minus_one_cursor, max_chars=exact_len - 1, batch_size=10)
+    assert res_minus.truncated is True
+    assert len(res_minus.output) <= exact_len - 1
+
+    # 4. truncate_health_report 於極小與一般截斷預算下皆嚴格 <= max_chars
+    tiny_report = truncate_health_report(["password=HiddenSecret", "x" * 100], max_chars=20)
+    assert len(tiny_report) <= 20
+    assert "HiddenSecret" not in tiny_report
+
+    normal_report = truncate_health_report(["ok_line", "password=HiddenSecret", "x" * 200], max_chars=90)
+    assert len(normal_report) <= 90
+    assert "HiddenSecret" not in normal_report

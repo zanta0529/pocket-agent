@@ -535,3 +535,137 @@ def test_start_mcp_with_spinner_tty_and_non_tty():
             assert renderer_tty._active_status is None
 
     asyncio.run(_run())
+
+
+def test_mcp_enable_server_cancelled_mid_registration_rolls_back_completely(tmp_path):
+    """enable_server 在工具註冊中途被取消時，必須回滾 runner、session 與工具並重新傳播取消。"""
+    cfg = tmp_path / "mcp_config.yaml"
+    cfg.write_text(
+        "\n".join(
+            [
+                "servers:",
+                "  mysql:",
+                "    enabled: lazy",
+                "    transport: stdio",
+                "    command: python",
+                "    args: [mysql.py]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    mgr = MCPManager(config_path=cfg)
+    reg_started = asyncio.Event()
+    release_reg = asyncio.Event()
+    runner_tasks: list[asyncio.Task] = []
+    attempt = 0
+
+    class _BlockingSession:
+        async def list_tools(self):
+            if attempt == 1:
+                reg_started.set()
+                await release_reg.wait()
+            return SimpleNamespace(tools=[_make_tool("mysql_list_tables")])
+
+    async def _fake_connect(name: str, _spec: dict):
+        nonlocal attempt
+        attempt += 1
+        stop_ev = asyncio.Event()
+        task = asyncio.create_task(stop_ev.wait())
+        runner_tasks.append(task)
+        sess = _BlockingSession()
+        mgr._runners[name] = SimpleNamespace(name=name, task=task, stop_event=stop_ev, session=sess)
+        return sess
+
+    async def _run():
+        with patch.object(mgr, "_connect", side_effect=_fake_connect):
+            enable_task = asyncio.create_task(mgr.enable_server("mysql"))
+            await asyncio.wait_for(reg_started.wait(), timeout=1.0)
+            enable_task.cancel()
+            try:
+                await enable_task
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("Expected CancelledError")
+
+            assert "mysql" not in mgr._runners
+            assert mgr._sessions == []
+            assert mgr.list_tools() == []
+            assert runner_tasks[0].done()
+
+            ok, srv, cnt = await mgr.enable_server("mysql")
+            assert (ok, srv, cnt) == (True, "mysql", 1)
+            assert mgr.list_tools() == ["mcp__mysql__mysql_list_tables"]
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_mcp_disable_server_distinguishes_caller_cancel_and_runner_cancel(tmp_path):
+    """disable_server 應區分呼叫端取消與 runner 自身取消，並保證清除 session 與連線快取。"""
+    cfg = tmp_path / "mcp_config.yaml"
+    cfg.write_text(
+        "\n".join(
+            [
+                "servers:",
+                "  mysql:",
+                "    enabled: true",
+                "    transport: stdio",
+                "    command: python",
+                "    args: [mysql.py]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    async def _run():
+        # 1. 呼叫端取消：應清除 session 與快取，並把 CancelledError 傳播給呼叫端
+        mgr1 = MCPManager(config_path=cfg)
+        sess1 = _fake_session([_make_tool("mysql_list_tables")])
+        release_runner1 = asyncio.Event()
+
+        async def _stuck_runner1():
+            try:
+                await release_runner1.wait()
+            except asyncio.CancelledError:
+                raise
+
+        t1 = asyncio.create_task(_stuck_runner1())
+        mgr1._runners["mysql"] = SimpleNamespace(name="mysql", task=t1, stop_event=asyncio.Event(), session=sess1)
+        await mgr1._register_connected_server("mysql", {}, sess1)
+        mgr1._runtime_conn_cache["mysql"] = {"MYSQL_HOST": "127.0.0.1"}
+
+        dis_task = asyncio.create_task(mgr1.disable_server("mysql"))
+        await asyncio.sleep(0.05)
+        dis_task.cancel()
+        try:
+            await dis_task
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Expected CancelledError when caller cancels disable_server")
+        assert sess1 not in mgr1._sessions
+        assert "mysql" not in mgr1._runtime_conn_cache
+
+        # 2. runner 自身被外部取消（非呼叫端取消）：應正常完成卸載且不吞錯
+        mgr2 = MCPManager(config_path=cfg)
+        sess2 = _fake_session([_make_tool("mysql_list_tables")])
+        release_runner2 = asyncio.Event()
+
+        async def _runner2():
+            await release_runner2.wait()
+
+        t2 = asyncio.create_task(_runner2())
+        mgr2._runners["mysql"] = SimpleNamespace(name="mysql", task=t2, stop_event=asyncio.Event(), session=sess2)
+        await mgr2._register_connected_server("mysql", {}, sess2)
+        mgr2._runtime_conn_cache["mysql"] = {"MYSQL_HOST": "127.0.0.1"}
+
+        dis_task2 = asyncio.create_task(mgr2.disable_server("mysql"))
+        await asyncio.sleep(0.05)
+        t2.cancel()
+        ok, srv, cnt = await dis_task2
+        assert (ok, srv, cnt) == (True, "mysql", 1)
+        assert sess2 not in mgr2._sessions
+        assert "mysql" not in mgr2._runtime_conn_cache
+
+    asyncio.run(_run())

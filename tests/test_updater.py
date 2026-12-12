@@ -420,3 +420,173 @@ def test_update_backfills_short_cli_alias(tmp_path: Path, monkeypatch: pytest.Mo
     short_cmd.write_bytes(b"@echo off\r\nrem custom\r\n")
     assert mgr.ensure_short_cli_alias() is False
     assert b"rem custom" in short_cmd.read_bytes()
+
+
+def test_updater_rollback_clears_staged_and_404_never_reports_latest_or_reuses_stale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """遠端回退 A -> B -> A 須清除舊預備包；HTTP 404 不得誤報最新或重用舊預備包；repo/branch 不符須重下。"""
+    root = _setup_fake_portable(tmp_path, monkeypatch, commit=_OLD_SHA)
+    prefix = f"pocket-agent-{_NEW_SHA}"
+    repo_zip = _make_zip_bytes(
+        {
+            f"{prefix}/src/pocket_agent/__init__.py": b"__version__ = '0.2.0'\n",
+            f"{prefix}/requirements.txt": b"httpx==0.28.1\n",
+            f"{prefix}/pyproject.toml": b'[project]\nname = "pocket-agent"\nversion = "0.2.0"\n',
+        }
+    )
+
+    remote_state = {"status": 200, "sha": _NEW_SHA}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/commits/" in url:
+            if remote_state["status"] == 404:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"sha": remote_state["sha"], "commit": {"message": "msg"}})
+        if url.startswith("https://codeload.github.com/"):
+            return httpx.Response(200, content=repo_zip)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    _mock_updater_http(monkeypatch, handler)
+    mgr = UpdateManager()
+
+    # 1. A -> B：先預備 B
+    staged_b = asyncio.run(mgr.download_and_stage())
+    assert staged_b is not None
+    assert staged_b.commit == _NEW_SHA
+    assert staged_b.repo == "example/pocket-agent"
+    assert staged_b.branch == "main"
+
+    # 2. HTTP 404（有預備檔 B 時）：須失敗且絕不重用 B
+    remote_state["status"] = 404
+    with pytest.raises(updater.UpdateLookupError):
+        asyncio.run(mgr.download_and_stage())
+
+    # 3. HTTP 404（無預備檔時）：CLI 與 /update 皆不可誤報最新
+    mgr.clear_staged_update()
+    monkeypatch.setattr(updater, "update_manager", mgr)
+    runner = CliRunner()
+    cli_res = runner.invoke(cli_main, ["update"])
+    assert cli_res.exit_code == 1
+    assert "目前已是最新版本" not in cli_res.output
+
+    state = CliState("openai", "gpt-6-astra")
+    out = StringIO()
+    renderer = CliRenderer(Console(file=out, force_terminal=False))
+    ctx = CommandContext(agent=SimpleNamespace(), state=state, reader=Mock(), renderer=renderer, tools=[])
+    cmd_res = asyncio.run(UpdateCommand().execute(ctx, ""))
+    assert cmd_res.action == "handled"
+    assert state.pending_update_restart is False
+    assert "失敗" in out.getvalue()
+
+    # 4. A -> B -> A：預備 B 後遠端回退為 A，須清除 .update_staging 並回傳 None
+    remote_state["status"] = 200
+    remote_state["sha"] = _NEW_SHA
+    assert asyncio.run(mgr.download_and_stage()) is not None
+    assert mgr.get_staged_update() is not None
+
+    remote_state["sha"] = _OLD_SHA
+    assert asyncio.run(mgr.download_and_stage()) is None
+    assert mgr.get_staged_update() is None
+    assert not (root / ".update_staging").exists()
+
+    # 5. repo 或 branch 不吻合時，不可重用舊預備包
+    remote_state["sha"] = _NEW_SHA
+    assert asyncio.run(mgr.download_and_stage()) is not None
+    monkeypatch.setattr(
+        updater.config,
+        "get",
+        lambda key, default=None: "other-branch" if key == "system.update_branch" else default,
+    )
+    restaged = asyncio.run(mgr.download_and_stage())
+    assert restaged is not None
+    assert restaged.branch == "other-branch"
+
+
+def test_apply_script_stages_deps_and_rolls_back_pair_on_failure(tmp_path: Path) -> None:
+    """依賴更新須於隔離暫存環境安裝並驗證可啟動後才成對切換；失敗時原程式與環境須保持一致。"""
+    import subprocess
+    import sys
+
+    assert updater._APPLY_BAT_BODY.isascii()
+    assert ":PREP_DEPS_FAILED" in updater._APPLY_BAT_BODY
+    assert ":ROLLBACK_PAIR" in updater._APPLY_BAT_BODY
+
+    if sys.platform != "win32":
+        return
+
+    def _prepare_case(case_name: str, *, pip_exit: int, import_exit: int) -> tuple[Path, Path]:
+        root = tmp_path / case_name
+        app_dir = root / "app"
+        py_dir = root / "python"
+        sp_dir = py_dir / "Lib" / "site-packages"
+        payload_app = root / ".update_staging" / "payload" / "app"
+        (app_dir / "src" / "pocket_agent").mkdir(parents=True)
+        sp_dir.mkdir(parents=True)
+        (payload_app / "src" / "pocket_agent").mkdir(parents=True)
+
+        (app_dir / "src" / "pocket_agent" / "__init__.py").write_text("VER = 'old'\n", encoding="utf-8")
+        (app_dir / "requirements.txt").write_text("dep==1.0\n", encoding="utf-8")
+        (sp_dir / "pkg.txt").write_text("old-dep", encoding="utf-8")
+
+        (payload_app / "src" / "pocket_agent" / "__init__.py").write_text("VER = 'new'\n", encoding="utf-8")
+        (payload_app / "requirements.txt").write_text("dep==2.0\n", encoding="utf-8")
+
+        pkg_text = "new-dep" if pip_exit == 0 else "partial-dep"
+        stub_cmd = (
+            "@echo off\r\n"
+            'if "%~1"=="-m" if "%~2"=="pip" (\r\n'
+            f'  echo {pkg_text}> "%~dp0Lib\\site-packages\\pkg.txt"\r\n'
+            f"  exit /b {pip_exit}\r\n"
+            ")\r\n"
+            'if "%~1"=="-c" (\r\n'
+            f"  exit /b {import_exit}\r\n"
+            ")\r\n"
+            "exit /b 0\r\n"
+        )
+        (py_dir / "python.cmd").write_text(stub_cmd, encoding="ascii")
+
+        bat_path = tmp_path / f"{case_name}_apply.bat"
+        bat_path.write_text(updater._APPLY_BAT, encoding="ascii", newline="\r\n")
+        return root, bat_path
+
+    def _run_apply(root: Path, bat_path: Path) -> int:
+        env = dict(os.environ)
+        env["PA_ROOT"] = str(root.resolve())
+        env["PA_PAYLOAD"] = str((root / ".update_staging" / "payload").resolve())
+        env["PA_STAGING"] = str((root / ".update_staging").resolve())
+        env["PA_CWD"] = str(root.resolve())
+        env["PA_PID"] = "999999999"
+        env["PA_INSTALL_DEPS"] = "1"
+        env["PA_VERSION"] = "newsha1"
+        env["PA_RESTART"] = "0"
+        env["PA_SHOW_PROGRESS"] = "0"
+        env["PA_SPAWN_RESUME"] = "0"
+        env["PA_PAUSE_ON_ABORT"] = "0"
+        env["PA_UPGRADE_LAUNCHER"] = "0"
+        env["PA_PYTHON_BIN"] = "python.cmd"
+        res = subprocess.run(["cmd.exe", "/c", str(bat_path)], env=env, capture_output=True, text=True, timeout=30)
+        return res.returncode
+
+    # 1. pip 安裝部分依賴後失敗：原 app 與原 python/site-packages 皆未遭破壞
+    r1, b1 = _prepare_case("pip_fail", pip_exit=1, import_exit=0)
+    assert _run_apply(r1, b1) == 1
+    assert "VER = 'old'" in (r1 / "app" / "src" / "pocket_agent" / "__init__.py").read_text(encoding="utf-8")
+    assert (r1 / "python" / "Lib" / "site-packages" / "pkg.txt").read_text(encoding="utf-8").strip() == "old-dep"
+
+    # 2. pip 成功但新環境無法啟動：原 app 與原 python 保持一致
+    r2, b2 = _prepare_case("import_fail", pip_exit=0, import_exit=1)
+    assert _run_apply(r2, b2) == 1
+    assert "VER = 'old'" in (r2 / "app" / "src" / "pocket_agent" / "__init__.py").read_text(encoding="utf-8")
+    assert (r2 / "python" / "Lib" / "site-packages" / "pkg.txt").read_text(encoding="utf-8").strip() == "old-dep"
+
+    # 3. 依賴與啟動皆成功：app 與 python 成對切換並清理暫存
+    r3, b3 = _prepare_case("pair_ok", pip_exit=0, import_exit=0)
+    assert _run_apply(r3, b3) == 0
+    assert "VER = 'new'" in (r3 / "app" / "src" / "pocket_agent" / "__init__.py").read_text(encoding="utf-8")
+    assert (r3 / "python" / "Lib" / "site-packages" / "pkg.txt").read_text(encoding="utf-8").strip() == "new-dep"
+    assert not (r3 / "app.bak").exists()
+    assert not (r3 / "python.bak").exists()
+    assert not (r3 / ".update_staging").exists()

@@ -242,6 +242,7 @@ class Agent:
         self._last_loop_tool_rounds: int = 0
         self._last_loop_mutating_executed: bool = False
         self._last_loop_mutated_files: tuple[str, ...] = ()
+        self._last_loop_tool_items: list[dict] = []
         self.last_turn_route_summary: str = ""
         from pocket_agent.core.routing import AutoRouteUsageStats
 
@@ -1836,6 +1837,8 @@ class Agent:
         self._last_loop_tool_rounds = 0
         self._last_loop_mutating_executed = False
         self._last_loop_mutated_files = ()
+        self._last_loop_tool_items = []
+        phase_tool_items: list[dict] = []
 
         tools = self._build_tools(
             allowed_tools_override=opts.allowed_tools_override,
@@ -1881,7 +1884,6 @@ class Agent:
             input_items = working_items
             target_history = working_items if not commit_to_history else self.history
 
-        initial_working_len = len(input_items)
         stream_consecutive_errors = 0  # 串流連線／協定層級例外計數
         tool_consecutive_all_errors = 0  # 連續工具全錯輪次計數
         edit_soft_fail_streak = 0  # 連續編輯軟失敗（TARGET_NOT_FOUND / OVERWRITE_REQUIRED）計數
@@ -2233,7 +2235,7 @@ class Agent:
                         return "", self._stopped_reply(
                             "連續發生太多次執行錯誤，為保護系統穩定已自動中斷。\n\n"
                             f"最後一次錯誤：{type(e).__name__}：{reason}"
-                            f"{self._build_interrupted_checkpoint_notice(input_items[initial_working_len:], reason)}"
+                            f"{self._build_interrupted_checkpoint_notice(phase_tool_items, reason)}"
                         )
                     log.warning(
                         "串流連線遭遇異常，進行第 %d 次重試（最多 %d 次）：%s",
@@ -2501,6 +2503,10 @@ class Agent:
                     tool_result,
                     commit_to_history=commit_to_history,
                 )
+                if len(input_items) >= 2:
+                    phase_tool_items.append(dict(input_items[-2]))
+                    phase_tool_items.append(dict(input_items[-1]))
+                    self._last_loop_tool_items = phase_tool_items
 
             all_errors = True
             has_deferred_control = False
@@ -2801,7 +2807,7 @@ class Agent:
                 self._phase_signal = self._build_auto_replan_signal(
                     f"Executor encountered {edit_soft_fail_streak} consecutive recoverable edit mismatches.",
                     completed_mutated_files,
-                    input_items[initial_working_len:],
+                    phase_tool_items,
                     f"edit_soft_fail_streak={edit_soft_fail_streak}",
                 )
                 return thinking, text
@@ -2816,7 +2822,7 @@ class Agent:
                         self._phase_signal = self._build_auto_replan_signal(
                             f"Executor repeatedly re-read unmodified files without editing: {paths_str}",
                             completed_mutated_files,
-                            input_items[initial_working_len:],
+                            phase_tool_items,
                             "DivergenceGuard redundant-read stop threshold triggered.",
                         )
                         return thinking, text
@@ -2828,7 +2834,7 @@ class Agent:
                     self._phase_signal = self._build_auto_replan_signal(
                         "Executor repeated identical tool calls without progress.",
                         completed_mutated_files,
-                        input_items[initial_working_len:],
+                        phase_tool_items,
                         "DivergenceGuard triggered stop threshold.",
                     )
                     return thinking, text
@@ -2860,7 +2866,7 @@ class Agent:
                         self._phase_signal = self._build_auto_replan_signal(
                             "Consecutive tool execution rounds failed with errors.",
                             completed_mutated_files,
-                            input_items[initial_working_len:],
+                            phase_tool_items,
                             f"tool_consecutive_all_errors={tool_consecutive_all_errors}",
                         )
                         return thinking, text

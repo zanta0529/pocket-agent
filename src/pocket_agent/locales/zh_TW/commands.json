@@ -311,6 +311,7 @@
     "update_unsupported": "線上更新僅支援 Modern Portable 打包版；開發環境請直接使用 git pull 更新。",
     "update_latest": "✓ 目前已是最新版本 ({label})。",
     "update_ready": "✓ 最新更新 ({sha}) 已準備就緒，正在自動儲存對話並重啟套用…",
+    "update_failed": "✗ 檢查或下載更新失敗：{error}",
     "file_not_found": "找不到檔案：{path}",
     "file_not_regular": "不是一般檔案：{path}",
     "file_outside_ws": "檔案不在目前工作區內：\n  📄 {path}",

@@ -224,3 +224,73 @@ def test_iter_workspace_files_extensions_and_repo_map_budget_early_stop(tmp_path
     res = gen.build_repo_map([proj], budget_tokens=80)
     assert "mod_00.py" in res
     assert len(parse_calls) < 5
+
+
+def test_pagerank_reads_only_head_prefix_via_stream(tmp_path: Path) -> None:
+    """_rank_files_with_pagerank 須以串流 read(head_chars) 讀取前綴，不可整份解碼。"""
+    from types import SimpleNamespace
+
+    from pocket_agent.system.constants import REPO_MAP_PAGERANK_HEAD_CHARS
+    from pocket_agent.tools.repo_map import _rank_files_with_pagerank
+
+    read_sizes: list[int | None] = []
+
+    class _SpyTextStream:
+        def __init__(self, text: str) -> None:
+            self._text = text
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+        def read(self, size: int = -1) -> str:
+            read_sizes.append(size)
+            return self._text[:size] if size >= 0 else self._text
+
+    class _SpyPath:
+        def __init__(self, real_path: Path, text: str) -> None:
+            self._real = real_path
+            self._text = text
+            self.stem = real_path.stem
+
+        def suffix_val(self) -> str:
+            return self._real.suffix
+
+        @property
+        def suffix(self) -> str:
+            return self._real.suffix
+
+        def open(self, *_args, **_kwargs):
+            return _SpyTextStream(self._text)
+
+        def read_text(self, *_args, **_kwargs):
+            raise AssertionError("不應呼叫 read_text() 解碼整份檔案")
+
+        def __hash__(self) -> int:
+            return hash(self._real)
+
+        def __eq__(self, other: object) -> bool:
+            if isinstance(other, _SpyPath):
+                return self._real == other._real
+            return self._real == other
+
+    p_a = tmp_path / "alpha.py"
+    p_b = tmp_path / "beta.py"
+    prefix_a = "import beta\n" + ("# pad\n" * 10)
+    huge_tail = "x = 1\n" * 10_000
+
+    spy_a1 = _SpyPath(p_a, prefix_a + "tail_one\n")
+    spy_a2 = _SpyPath(p_a, prefix_a + huge_tail)
+    spy_b = _SpyPath(p_b, "def target():\n    pass\n")
+
+    scores1 = _rank_files_with_pagerank([SimpleNamespace(path=spy_a1, size=100), SimpleNamespace(path=spy_b, size=50)])
+    scores2 = _rank_files_with_pagerank(
+        [SimpleNamespace(path=spy_a2, size=len(prefix_a + huge_tail)), SimpleNamespace(path=spy_b, size=50)]
+    )
+
+    assert read_sizes
+    assert all(sz == REPO_MAP_PAGERANK_HEAD_CHARS for sz in read_sizes)
+    assert scores1[spy_b] == scores2[spy_b]
+    assert scores1[spy_b] > scores1[spy_a1]

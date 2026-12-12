@@ -849,10 +849,10 @@ class CliFrontend(FrontendStrategy):
             from pocket_agent.system.config import AuthException, MissingKeyException, config
             from pocket_agent.system.constants import CLI_MAX_AUTH_RETRIES
 
-            max_retries = int(config.get("cli.max_retries", CLI_MAX_AUTH_RETRIES))
-            retry_count = 0
+            max_retries = max(1, int(config.get("cli.max_retries", CLI_MAX_AUTH_RETRIES)))
+            unlock_attempts = 0
             startup_auto_route = None
-            while retry_count < max_retries:
+            while True:
                 try:
                     client = get_provider_client()
                     active_provider = load_config().get("active_provider", "openai")
@@ -875,20 +875,22 @@ class CliFrontend(FrontendStrategy):
                     renderer.message(t("cli.missing_key_hint"))
                     return 0
                 except AuthException as e:
-                    retry_count += 1
+                    if unlock_attempts >= max_retries:
+                        renderer.message(t("cli.unlock_too_many_retries"), "red")
+                        return 1
+                    unlock_attempts += 1
                     renderer.message(t("cli.auth_locked", error=e), "yellow")
                     password = Prompt.ask(f"[bold cyan]{t('cli.master_password_prompt')}[/bold cyan]", password=True)
                     if config.unlock(password):
                         renderer.message(t("cli.unlock_success"), "green")
-                    else:
-                        renderer.message(
-                            t("cli.unlock_failed", remaining=max_retries - retry_count),
-                            "red",
-                        )
-
-                    if retry_count >= max_retries:
+                        continue
+                    renderer.message(
+                        t("cli.unlock_failed", remaining=max_retries - unlock_attempts),
+                        "red",
+                    )
+                    if unlock_attempts >= max_retries:
                         renderer.message(t("cli.unlock_too_many_retries"), "red")
-                        return 0
+                        return 1
 
             if session_id is not None:
                 from pocket_agent.core.sessions import load_session
@@ -983,8 +985,8 @@ class CliFrontend(FrontendStrategy):
                 async def _bg_auto_update() -> None:
                     try:
                         staged = await update_manager.download_and_stage()
-                        if staged is not None and state is not None:
-                            state.staged_update_version = staged.short_sha
+                        if state is not None:
+                            state.staged_update_version = staged.short_sha if staged is not None else None
                     except asyncio.CancelledError:
                         raise
                     except Exception as bg_exc:

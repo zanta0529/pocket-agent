@@ -16,6 +16,7 @@ from pocket_agent.core.agent import Agent
 from pocket_agent.core.routing import AutoRouteConfig, RoleModelConfig
 from pocket_agent.core.scheduler import (
     CronSchedule,
+    ScheduleManager,
     parse_duration_seconds,
 )
 from pocket_agent.core.tool_registry import default_tool_registry
@@ -892,3 +893,81 @@ def test_cron_dst_transitions_with_exact_utc_timestamps(monkeypatch) -> None:
         await agent.shutdown(timeout=1.0)
 
     asyncio.run(_oneshot_control())
+
+
+def test_background_job_defers_terminal_status_until_drain_and_shutdown_waits(monkeypatch) -> None:
+    """背景工作須待 job_scope.drain() 完成才發布終態，且 shutdown() 須等待清理結束。"""
+
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.background_jobs is not None
+        finished_callbacks: list[tuple[str, str]] = []
+        terminal_callbacks: list[tuple[str, str]] = []
+        agent.background_jobs.on_job_finished = lambda j: finished_callbacks.append((j.job_id, j.status))
+        agent.background_jobs._on_job_terminal = lambda j: terminal_callbacks.append((j.job_id, j.status))
+
+        drain_entered = asyncio.Event()
+        release_drain = asyncio.Event()
+
+        async def _fake_chat(_self_sub, _task: str):
+            return "", "bg result", "0s"
+
+        async def _gated_drain(_self_scope):
+            drain_entered.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(Agent, "chat", _fake_chat)
+        monkeypatch.setattr("pocket_agent.core.cancellation.CancellationScope.drain", _gated_drain)
+
+        job = agent.start_background_subagent("researcher", "drain gate")
+        await asyncio.wait_for(drain_entered.wait(), timeout=1.0)
+
+        # drain 尚未結束前不得發布終態，也不得被 clear_finished() 清掉
+        assert job.status == "running"
+        assert finished_callbacks == []
+        assert terminal_callbacks == []
+        assert agent.background_jobs.clear_finished() == 0
+
+        shutdown_task = asyncio.create_task(agent.shutdown(timeout=2.0))
+        await asyncio.sleep(0.05)
+        assert not shutdown_task.done()
+
+        release_drain.set()
+        await asyncio.wait_for(shutdown_task, timeout=1.0)
+
+        assert job.status == "completed"
+        assert finished_callbacks == [(job.job_id, "completed")]
+        assert terminal_callbacks == [(job.job_id, "completed")]
+
+    asyncio.run(_run())
+
+
+def test_schedule_immediate_cancel_enforces_max_history_without_other_runners() -> None:
+    """同一事件迴圈回合立即取消排程時，不依賴其他 runner 收尾亦須遵守 max_history 上限。"""
+
+    async def _run() -> None:
+        agent = _make_agent()
+        mgr = ScheduleManager(agent, max_active=5, max_history=3)
+
+        # 1. 透過 cancel() 立即取消，不經過 sleep 讓 _runner 啟動
+        for idx in range(7):
+            job = mgr.create(prompt=f"imm-{idx}", duration_seconds=60)
+            assert await mgr.cancel(job.schedule_id) is True
+
+        finished = [s for s in mgr.list_schedules() if s.status not in ("active", "paused")]
+        assert len(finished) <= 3
+
+        # 2. 透過 notify_background_job_finished() 同回合立即取消
+        mgr2 = ScheduleManager(agent, max_active=5, max_history=2)
+        for idx in range(5):
+            mgr2.create(prompt=f"watch-{idx}", duration_seconds=60, cancel_on_job_id=f"bg-{idx}")
+            assert mgr2.notify_background_job_finished(f"bg-{idx}") == 1
+
+        finished2 = [s for s in mgr2.list_schedules() if s.status not in ("active", "paused")]
+        assert len(finished2) <= 2
+
+        await mgr.shutdown(timeout=0.5)
+        await mgr2.shutdown(timeout=0.5)
+        await agent.shutdown(timeout=0.5)
+
+    asyncio.run(_run())

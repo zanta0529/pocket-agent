@@ -1335,3 +1335,87 @@ def test_resolve_resume_command_modes(
     if executable is not None:
         monkeypatch.setattr(sys, "executable", executable)
     assert resolve_resume_command(sid) == f"{expected_prefix}{sid}"
+
+
+@pytest.mark.parametrize(
+    ("max_retries", "passwords", "always_locked", "expected_exit", "expect_init"),
+    [
+        (1, ["good"], False, 0, True),
+        (3, ["bad1", "bad2", "good"], False, 0, True),
+        (2, ["bad1", "bad2"], False, 1, False),
+        (2, ["good", "good", "good"], True, 1, False),
+    ],
+)
+def test_cli_unlock_last_attempt_succeeds_and_failure_exits_nonzero(
+    tmp_path,
+    monkeypatch,
+    max_retries: int,
+    passwords: list[str],
+    always_locked: bool,
+    expected_exit: int,
+    expect_init: bool,
+):
+    """最後一次解鎖成功須正常進入初始化；解鎖失敗達上限須以非零退出且嚴守重試次數。"""
+    from rich.prompt import Prompt
+
+    from pocket_agent.system import config as config_mod
+    from pocket_agent.system.config import AuthException
+
+    monkeypatch.chdir(tmp_path)
+    unlocked = False
+    prompt_iter = iter(passwords)
+    prompt_calls = 0
+
+    def fake_get_client():
+        if always_locked or not unlocked:
+            raise AuthException("locked")
+        return SimpleNamespace(close=AsyncMock())
+
+    def fake_unlock(pw: str) -> bool:
+        nonlocal unlocked
+        if pw == "good":
+            unlocked = True
+            return True
+        return False
+
+    def fake_ask(*_args, **_kwargs) -> str:
+        nonlocal prompt_calls
+        prompt_calls += 1
+        return next(prompt_iter)
+
+    mcp = SimpleNamespace(
+        start=AsyncMock(return_value=MCPStartupResult(0, 0, 0, 0)),
+        stop=AsyncMock(),
+        list_tools=Mock(return_value=[]),
+    )
+    agent = SimpleNamespace(client=SimpleNamespace(close=AsyncMock()), on_stream=None, history=[])
+    renderer = Mock()
+    monkeypatch.setattr(
+        config_mod.config,
+        "get",
+        lambda key, default=None: max_retries if key == "cli.max_retries" else default,
+    )
+    monkeypatch.setattr(config_mod.config, "unlock", fake_unlock)
+    monkeypatch.setattr(Prompt, "ask", fake_ask)
+
+    with (
+        patch("pocket_agent.system.paths.user_dir", return_value=tmp_path),
+        patch("pocket_agent.system.auth.get_provider_client", side_effect=fake_get_client),
+        patch("pocket_agent.system.auth.get_model", return_value="model"),
+        patch("pocket_agent.system.auth.load_config", return_value={"active_provider": "openai"}),
+        patch("pocket_agent.system.auth.fetch_available_models", return_value=["model"]),
+        patch("pocket_agent.extensions.mcp.MCPManager", return_value=mcp),
+        patch("pocket_agent.core.agent.Agent", return_value=agent) as agent_cls,
+        patch("pocket_agent.frontend.cli.render.CliRenderer", return_value=renderer),
+        patch("pocket_agent.frontend.cli.main.conversation", new_callable=AsyncMock),
+    ):
+        exit_code = asyncio.run(CliFrontend()._run_cli("system"))
+
+    assert exit_code == expected_exit
+    assert prompt_calls <= max_retries
+    if expect_init:
+        agent_cls.assert_called_once()
+        mcp.start.assert_awaited_once()
+    else:
+        agent_cls.assert_not_called()
+        mcp.start.assert_not_awaited()

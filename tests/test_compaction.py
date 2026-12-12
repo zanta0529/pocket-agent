@@ -1,6 +1,7 @@
 """HistoryCompactor 單元測試：安全切點檢查、原子性替換與無效益降級。"""
 
 import asyncio
+from copy import deepcopy
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -771,5 +772,49 @@ def test_compaction_preserves_history_on_responses_failure_and_pre_commit_cancel
         assert status2 is CompactionStatus.CANCELLED
         assert new_hist2 is history
         assert new_hist2 == orig_snapshot
+
+    asyncio.run(_test())
+
+
+def test_compact_history_stream_idle_timeout_closes_stream_and_degrades():
+    """摘要串流於部分輸出後停止送出模型事件時，應觸發閒置逾時、關閉串流並進入降級流程。"""
+
+    class _IdleStallEngine(BaseEngine):
+        stream_idle_timeout_sec = 0.05
+
+        def __init__(self):
+            super().__init__(client=None, model="mock-idle")
+            self.stream_closed = False
+
+        async def stream_chat(self, input_items, instructions, tools, reasoning_param=None, cancel_check=None):
+            try:
+                yield EventText("尚未完成的部分摘要")
+                await asyncio.sleep(5.0)
+            finally:
+                self.stream_closed = True
+
+    async def _test():
+        history = _sample_long_history()
+        orig_snapshot = deepcopy(history)
+        engine = _IdleStallEngine()
+
+        # 1. HistoryCompactor 應逾時失敗、關閉串流且不改動原歷史
+        new_hist, status = await HistoryCompactor(engine, keep_recent_messages=2).compact_history(history)
+        assert engine.stream_closed is True
+        assert status is CompactionStatus.FAILED
+        assert new_hist is history
+        assert new_hist == orig_snapshot
+
+        # 2. ContextPipeline 應在摘要逾時後自動進入滑動視窗降級，而不提交半截摘要
+        big_history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i} " + ("內容 " * 300)} for i in range(16)
+        ]
+        engine2 = _IdleStallEngine()
+        pipeline = ContextPipeline(ContextBudget(window=4_000, reserve_output=200, safety_margin=100), engine2)
+        res = await pipeline.prepare(list(big_history), big_history, "sys", [], cancel_check=lambda: False)
+        assert engine2.stream_closed is True
+        assert res.history_mutated is True
+        assert all(not m.get("is_compaction") for m in res.input_items if isinstance(m, dict))
+        assert len(res.input_items) < 16
 
     asyncio.run(_test())

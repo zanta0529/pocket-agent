@@ -194,9 +194,13 @@ class UpdateCommand(CliCommand):
             ctx.renderer.message(t("misc_cmd.update_unsupported"), "yellow")
             return CommandResult()
 
-        staged = await update_manager.download_and_stage(
-            on_status=lambda msg: ctx.renderer.message(msg, "cyan"),
-        )
+        try:
+            staged = await update_manager.download_and_stage(
+                on_status=lambda msg: ctx.renderer.message(msg, "cyan"),
+            )
+        except Exception as exc:
+            ctx.renderer.message(t("misc_cmd.update_failed", error=exc), "red")
+            return CommandResult()
         if staged is None:
             curr = get_current_build_info()
             label = curr.commit[:7] or curr.version
