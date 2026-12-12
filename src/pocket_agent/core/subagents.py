@@ -257,6 +257,7 @@ class BackgroundJob:
     scope: CancellationScope | None = None
     _activity_merged: bool = False
     _terminal_notified: bool = False
+    _draining: bool = False
 
     def elapsed_seconds(self) -> float:
         end_ts = self.finished_at if self.finished_at is not None else time.time()
@@ -413,12 +414,8 @@ class BackgroundSubagentManager:
                             reply = f"{reply}\n\n{handoff}"
                     job.result = reply or ""
                     final_status = "completed"
-                    job.status = "completed"
-                    job.last_progress = "completed"
                 except asyncio.CancelledError:
                     final_status = "cancelled"
-                    job.status = "cancelled"
-                    job.last_progress = "cancelled"
                     if hasattr(self._parent, "_build_subagent_handoff_notice"):
                         handoff = self._parent._build_subagent_handoff_notice(
                             sub,
@@ -429,9 +426,7 @@ class BackgroundSubagentManager:
                             job.result = handoff
                 except Exception as exc:
                     final_status = "failed"
-                    job.status = "failed"
                     job.error = f"{type(exc).__name__}: {exc}"
-                    job.last_progress = "failed"
                     if hasattr(self._parent, "_build_subagent_handoff_notice"):
                         handoff = self._parent._build_subagent_handoff_notice(
                             sub,
@@ -441,11 +436,14 @@ class BackgroundSubagentManager:
                         if handoff:
                             job.error = f"{job.error}\n\n{handoff}"
                 finally:
-                    job.is_sensitive = bool(getattr(sub, "is_sensitive_session", False))
-                    job.has_untrusted_content = bool(getattr(sub, "has_untrusted_content", False))
-                    job.untrusted_content_sources = list(getattr(sub, "untrusted_content_sources", []) or [])
-                    await job_scope.drain()
-                    current_scope.reset(token)
+                    try:
+                        job._draining = True
+                        job.is_sensitive = bool(getattr(sub, "is_sensitive_session", False))
+                        job.has_untrusted_content = bool(getattr(sub, "has_untrusted_content", False))
+                        job.untrusted_content_sources = list(getattr(sub, "untrusted_content_sources", []) or [])
+                        await job_scope.drain()
+                    finally:
+                        current_scope.reset(token)
                     self._finalize_job(job, status=final_status)
 
         def _on_task_done(task: asyncio.Task[Any]) -> None:
@@ -592,9 +590,13 @@ class BackgroundSubagentManager:
                 cancelled += 1
         return cancelled
 
+    @staticmethod
+    def _is_job_active(job: BackgroundJob) -> bool:
+        return job.status == "running" or (job.asyncio_task is not None and not job.asyncio_task.done())
+
     def clear_finished(self) -> int:
-        """清除所有已結束（completed / failed / cancelled）的背景工作紀錄，保留執行中工作。"""
-        finished_ids = [jid for jid, job in self._jobs.items() if job.status != "running"]
+        """清除所有已結束（completed / failed / cancelled）且清理完畢的背景工作紀錄。"""
+        finished_ids = [jid for jid, job in self._jobs.items() if not self._is_job_active(job)]
         for jid in finished_ids:
             self._jobs.pop(jid, None)
         if finished_ids:
@@ -602,24 +604,26 @@ class BackgroundSubagentManager:
         return len(finished_ids)
 
     async def shutdown(self, timeout: float = 3.0) -> None:
-        running = [j for j in self._jobs.values() if j.status == "running"]
-        if not running:
+        pending = [j for j in self._jobs.values() if self._is_job_active(j)]
+        if not pending:
             return
-        for job in running:
+        for job in pending:
             if job.scope is not None:
                 job.scope.cancel()
             if job.sub_agent is not None:
                 job.sub_agent.request_stop()
-            if job.asyncio_task is not None and not job.asyncio_task.done():
+            if job.asyncio_task is not None and not job.asyncio_task.done() and not job._draining:
                 job.asyncio_task.cancel()
-        tasks = [j.asyncio_task for j in running if j.asyncio_task is not None]
+        tasks = [j.asyncio_task for j in pending if j.asyncio_task is not None and not j.asyncio_task.done()]
         if tasks:
             try:
                 await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout)
             except (asyncio.TimeoutError, Exception) as err:
                 log.warning("背景子代理關閉逾時或失敗 (%s 秒): %s", timeout, err)
-        for job in running:
-            if job.status == "running":
-                job.status = "cancelled"
-                job.finished_at = time.time()
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+        for job in pending:
+            if not job._terminal_notified:
+                self._finalize_job(job, status="cancelled")
         self._notify_state_change()

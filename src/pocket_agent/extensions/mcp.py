@@ -338,7 +338,6 @@ class MCPManager:
         return self._configured_specs
 
     async def _register_connected_server(self, name: str, spec: dict, session: ClientSession) -> int:
-        self._sessions.append(session)
         raw_env = spec.get("env") or {}
         self._server_envs[name] = {str(k): str(v) for k, v in raw_env.items() if v is not None}
         inject = spec.get("inject") or {}
@@ -346,8 +345,59 @@ class MCPManager:
         is_sensitive = _resolve_is_sensitive(name, spec)
         before_count = sum(1 for e in self._tools.values() if e.server_name == name)
         await self._register_tools(name, session, inject, safe_read, is_sensitive=is_sensitive)
+        self._sessions.append(session)
         after_count = sum(1 for e in self._tools.values() if e.server_name == name)
         return max(0, after_count - before_count)
+
+    async def _stop_runner(self, runner: _ServerRunner, *, log_label: str) -> None:
+        runner.stop_event.set()
+        try:
+            await asyncio.wait_for(runner.task, timeout=1.5)
+        except asyncio.TimeoutError:
+            runner.task.cancel()
+            try:
+                await asyncio.wait_for(runner.task, timeout=0.5)
+            except asyncio.CancelledError:
+                cur = asyncio.current_task()
+                if cur is not None and cur.cancelling() > 0:
+                    raise
+            except Exception:
+                pass
+        except asyncio.CancelledError:
+            cur = asyncio.current_task()
+            caller_cancelled = cur is not None and cur.cancelling() > 0
+            if not runner.task.done():
+                runner.task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(runner.task), timeout=0.5)
+                except BaseException:
+                    pass
+            if caller_cancelled:
+                raise
+        except Exception as exc:
+            logging.getLogger("pocket-agent").warning("%s: %s", log_label, exc)
+
+    async def _rollback_server_registration(
+        self,
+        server_name: str,
+        session: ClientSession | None = None,
+    ) -> None:
+        for k in [key for key, entry in self._tools.items() if entry.server_name == server_name]:
+            self._tools.pop(k, None)
+        runner = self._runners.pop(server_name, None)
+        sessions_to_remove = [s for s in (session, runner.session if runner is not None else None) if s is not None]
+        for sess in sessions_to_remove:
+            while sess in self._sessions:
+                self._sessions.remove(sess)
+        if runner is not None:
+            runner.stop_event.set()
+            if not runner.task.done():
+                runner.task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(runner.task), timeout=0.5)
+                except BaseException:
+                    pass
+        self._runtime_conn_cache.pop(server_name, None)
 
     async def start(self, *, on_start: Callable[[int], None] | None = None) -> MCPStartupResult:
         config = self._load_config()
@@ -408,7 +458,11 @@ class MCPManager:
             try:
                 await self._register_connected_server(name, spec, conn_res)
                 ready_servers += 1
+            except asyncio.CancelledError:
+                await self._rollback_server_registration(name, session=conn_res)
+                raise
             except Exception as e:
+                await self._rollback_server_registration(name, session=conn_res)
                 failed_servers += 1
                 print(f"[MCP] ⚠ 無法連線 {name!r}: {e}")
         return MCPStartupResult(
@@ -450,17 +504,16 @@ class MCPManager:
                 return True, matched, existing_count
             raw_env = spec.get("env") or {}
             self._server_envs[matched] = {str(k): str(v) for k, v in raw_env.items() if v is not None}
+            session: ClientSession | None = None
             try:
                 session = await self._connect(matched, spec)
                 count = await self._register_connected_server(matched, spec, session)
                 return True, matched, count
+            except asyncio.CancelledError:
+                await self._rollback_server_registration(matched, session=session)
+                raise
             except Exception as exc:
-                for k in [key for key, entry in self._tools.items() if entry.server_name == matched]:
-                    self._tools.pop(k, None)
-                runner = self._runners.pop(matched, None)
-                if runner is not None:
-                    runner.stop_event.set()
-                    runner.task.cancel()
+                await self._rollback_server_registration(matched, session=session)
                 return False, f"無法連線 MCP 服務 '{matched}': {exc}", 0
 
     async def disable_server(self, server_name: str) -> tuple[bool, str, int]:
@@ -479,22 +532,14 @@ class MCPManager:
                 self._tools.pop(key, None)
 
             runner = self._runners.pop(matched, None)
-            if runner is not None:
-                runner.stop_event.set()
-                try:
-                    await asyncio.wait_for(runner.task, timeout=1.5)
-                except asyncio.TimeoutError, asyncio.CancelledError:
-                    runner.task.cancel()
-                    try:
-                        await asyncio.wait_for(runner.task, timeout=0.5)
-                    except Exception:
-                        pass
-                except Exception as exc:
-                    logging.getLogger("pocket-agent").warning("MCP disable failed for %s: %s", matched, exc)
-                if runner.session is not None and runner.session in self._sessions:
-                    self._sessions.remove(runner.session)
-
-            self._runtime_conn_cache.pop(matched, None)
+            try:
+                if runner is not None:
+                    await self._stop_runner(runner, log_label=f"MCP disable failed for {matched}")
+            finally:
+                if runner is not None and runner.session is not None:
+                    while runner.session in self._sessions:
+                        self._sessions.remove(runner.session)
+                self._runtime_conn_cache.pop(matched, None)
             if runner is None and not removed_keys:
                 return False, matched, 0
             return True, matched, len(removed_keys)
@@ -551,17 +596,7 @@ class MCPManager:
         self._exit_stack_closers.clear()
 
         async def _close_runner(r: _ServerRunner) -> None:
-            r.stop_event.set()
-            try:
-                await asyncio.wait_for(r.task, timeout=1.5)
-            except asyncio.TimeoutError, asyncio.CancelledError:
-                r.task.cancel()
-                try:
-                    await asyncio.wait_for(r.task, timeout=0.5)
-                except Exception:
-                    pass
-            except Exception as e:
-                logging.getLogger("pocket-agent").warning("MCP runner failed for %s: %s", r.name, e)
+            await self._stop_runner(r, log_label=f"MCP runner failed for {r.name}")
 
         async def _close_legacy(closer: Any) -> None:
             try:

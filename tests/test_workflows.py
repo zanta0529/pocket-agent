@@ -128,6 +128,123 @@ def test_hook_env_truncation_keeps_valid_json(monkeypatch):
         assert parsed["path"] == "a.py"
 
 
+def test_hook_subprocess_bounded_pipe_drain_and_mid_run_cancel(tmp_path: Path, monkeypatch):
+    """Hook 雙管線大量輸出須並行排空且受長度預算限制；執行中取消須終止回收並拋出 OperationCancelled。"""
+    import io
+    import threading
+
+    from pocket_agent.core.cancellation import CancellationScope, OperationCancelled, current_scope
+
+    hooks_file = tmp_path / "hooks.json"
+    monkeypatch.setattr(hooks_mod, "HOOKS_PATH", hooks_file)
+    monkeypatch.setattr(hooks_mod, "HOOK_PIPE_CAPTURE_MAX_BYTES", 256)
+    monkeypatch.setattr(hooks_mod, "HOOK_OUTPUT_MAX_CHARS", 120)
+    monkeypatch.chdir(tmp_path)
+
+    hooks_file.write_text(
+        json.dumps(
+            [
+                {
+                    "name": "noisy-veto",
+                    "event": "before_tool",
+                    "blocking": True,
+                    "command": "noisy-cmd",
+                },
+                {
+                    "name": "noisy-inject",
+                    "event": "after_tool",
+                    "inject_output": True,
+                    "command": "noisy-cmd",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. 雙管線大量輸出：驗證兩管線皆完全排空且 block_reason 與 injected_outputs 嚴格受限
+    class _FakeLargePopen:
+        def __init__(self, *_args, **_kwargs):
+            self.pid = 4242
+            self.returncode = 1
+            self.stdout = io.BytesIO(b"A" * 2048)
+            self.stderr = io.BytesIO(b"B" * 2048)
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(hooks_mod.subprocess, "Popen", _FakeLargePopen)
+
+    res_veto = hooks_mod.run_hooks_with_result("before_tool", {"tool_name": "read_file"})
+    assert res_veto.blocked is True
+    assert len(res_veto.block_reason) <= 120
+
+    res_inject = hooks_mod.run_hooks_with_result("after_tool", {"tool_name": "read_file", "tool_result": "ok"})
+    assert len(res_inject.injected_outputs) == 1
+    assert len(res_inject.injected_outputs[0]) <= 120
+
+    # 2. 執行中取消：驗證終止程序樹、回收 wait() 並立即傳播 OperationCancelled
+    class _BlockingStream:
+        def __init__(self):
+            self.closed = threading.Event()
+
+        def read(self, _n):
+            self.closed.wait(timeout=2.0)
+            return b""
+
+        def close(self):
+            self.closed.set()
+
+    killed_pids: list[int] = []
+    waited_calls: list[bool] = []
+
+    class _FakeHangingPopen:
+        def __init__(self, *_args, **_kwargs):
+            self.pid = 9999
+            self.returncode = None
+            self.stdout = _BlockingStream()
+            self.stderr = _BlockingStream()
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            waited_calls.append(True)
+            self.returncode = -9
+            return -9
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(hooks_mod.subprocess, "Popen", _FakeHangingPopen)
+    monkeypatch.setattr(hooks_mod, "_kill_process_tree", lambda p: killed_pids.append(p.pid))
+
+    scope = CancellationScope()
+    token = current_scope.set(scope)
+    try:
+        timer = threading.Timer(0.08, scope.cancel)
+        timer.start()
+        try:
+            try:
+                hooks_mod.run_hooks_with_result("before_tool", {"tool_name": "read_file"})
+            except OperationCancelled:
+                pass
+            else:
+                raise AssertionError("Expected OperationCancelled during hook execution")
+        finally:
+            timer.cancel()
+    finally:
+        current_scope.reset(token)
+
+    assert killed_pids == [9999]
+    assert waited_calls == [True]
+
+
 def test_agent_before_send_and_before_tool_blocking(monkeypatch):
     def _block_hook(event: str, context: dict):
         if event == "before_send" and "forbidden" in context.get("user_input", ""):

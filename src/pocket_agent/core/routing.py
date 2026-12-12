@@ -1303,16 +1303,33 @@ class AutoRouteStrategy(TurnExecutionStrategy):
         )
 
     @staticmethod
+    def _resolve_phase_tool_items(
+        agent: "Agent",
+        working_items: list,
+        fallback_start_idx: int,
+    ) -> list:
+        captured = getattr(agent, "_last_loop_tool_items", None)
+        if isinstance(captured, list) and captured:
+            return list(captured)
+        safe_start = min(max(0, fallback_start_idx), len(working_items))
+        return list(working_items[safe_start:])
+
+    @staticmethod
     def _build_replan_items(
         agent: "Agent",
         exec_working_items: list,
         base_history_len: int,
         exec_signal: ReplanSignal,
         replan_count: int,
+        exec_phase_items: list | None = None,
     ) -> list:
         from pocket_agent.core.compaction import build_operation_ledger
 
-        turn_exec_items = exec_working_items[base_history_len:]
+        turn_exec_items = (
+            list(exec_phase_items)
+            if exec_phase_items is not None
+            else exec_working_items[min(base_history_len, len(exec_working_items)) :]
+        )
         ledger = build_operation_ledger(turn_exec_items, activity=None)
         auto_evidence = extract_recent_failure_evidence(turn_exec_items)
         combined_evidence = exec_signal.evidence
@@ -1341,6 +1358,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
         base_history_len: int,
         tracker: PlanStepTracker | None,
         original_user_query: str,
+        exec_phase_items: list | None = None,
     ) -> tuple[str, str, list]:
         from pocket_agent.core.compaction import build_operation_ledger
 
@@ -1359,7 +1377,11 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 "max_reviews": cfg.max_reviews,
             },
         )
-        turn_exec_items = exec_working_items[base_history_len:]
+        turn_exec_items = (
+            list(exec_phase_items)
+            if exec_phase_items is not None
+            else exec_working_items[min(base_history_len, len(exec_working_items)) :]
+        )
         exec_ledger = build_operation_ledger(turn_exec_items, activity=None)
         review_items: list = list(agent.history)
         review_items.append(
@@ -1391,7 +1413,8 @@ class AutoRouteStrategy(TurnExecutionStrategy):
             skill_query_override=original_user_query,
         )
         r_thinking, r_reply = await agent._run_loop(options=review_opts)
-        return r_thinking, r_reply, review_items
+        review_phase_items = self._resolve_phase_tool_items(agent, review_items, len(agent.history))
+        return r_thinking, r_reply, review_phase_items
 
     @staticmethod
     def _combine_final_review_reply(exec_reply: str, review_reply: str) -> str:
@@ -1413,7 +1436,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
         used_executor = False
         all_thinking: list[str] = []
         pending_handoff: HandoffSignal | None = None
-        pending_readonly_items: list = planner_items
+        pending_readonly_items: list = []
         pending_fetched_before: dict[str, int] = {}
         pending_notes_before: set[str] = set()
 
@@ -1434,7 +1457,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
             while True:
                 if pending_handoff is not None:
                     signal: PhaseSignal | None = pending_handoff
-                    readonly_items = pending_readonly_items
+                    readonly_phase_items = pending_readonly_items
                     pre_planner_fetched = pending_fetched_before
                     pre_planner_notes = pending_notes_before
                     pending_handoff = None
@@ -1497,7 +1520,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                                 planner_limit=hit_limit,
                             )
                         return "\n".join(all_thinking), p_reply
-                    readonly_items = planner_items
+                    readonly_phase_items = self._resolve_phase_tool_items(agent, planner_items, base_history_len)
 
                 used_executor = True
                 can_replan = replan_count < cfg.max_replans
@@ -1524,11 +1547,11 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 # 潔淨交棒：僅攜帶已定案藍圖與本輪 Planner 唯讀紀錄，避免計畫重複 3 次與探索雜訊
                 turn_fetched_urls = agent.activity.get_fetched_urls_since(pre_planner_fetched)
                 planner_ledger = build_operation_ledger(
-                    readonly_items[base_history_len:],
+                    readonly_phase_items,
                     activity=None,
                     extra_fetched_urls=turn_fetched_urls,
                 )
-                completed_subagents = extract_completed_subagent_runs(readonly_items[base_history_len:])
+                completed_subagents = extract_completed_subagent_runs(readonly_phase_items)
                 turn_scratch_notes = [
                     p for p in (getattr(agent, "scratch_note_paths", ()) or ()) if p not in pre_planner_notes
                 ]
@@ -1589,6 +1612,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     excluded_tools=PLANNER_SUBAGENT_TOOL_NAMES,
                 )
                 e_thinking, e_reply = await agent._run_loop(options=exec_opts)
+                exec_phase_items = self._resolve_phase_tool_items(agent, exec_working_items, base_history_len)
                 if e_thinking:
                     all_thinking.append(e_thinking)
 
@@ -1621,6 +1645,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                         base_history_len,
                         exec_signal,
                         replan_count,
+                        exec_phase_items=exec_phase_items,
                     )
                     continue
 
@@ -1648,7 +1673,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     review_count += 1
                     pre_review_fetched = agent.activity.get_fetched_url_counts()
                     pre_review_notes = set(getattr(agent, "scratch_note_paths", ()) or ())
-                    r_thinking, r_reply, review_items = await self._run_review_phase(
+                    r_thinking, r_reply, review_phase_items = await self._run_review_phase(
                         agent,
                         signal=signal,
                         review_signal=review_signal,
@@ -1657,6 +1682,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                         base_history_len=base_history_len,
                         tracker=tracker,
                         original_user_query=original_user_query,
+                        exec_phase_items=exec_phase_items,
                     )
                     if r_thinking:
                         all_thinking.append(r_thinking)
@@ -1672,7 +1698,7 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                     review_next = agent._phase_signal
                     if isinstance(review_next, HandoffSignal):
                         pending_handoff = review_next
-                        pending_readonly_items = review_items
+                        pending_readonly_items = review_phase_items
                         pending_fetched_before = pre_review_fetched
                         pending_notes_before = pre_review_notes
                         continue

@@ -311,6 +311,7 @@
     "update_unsupported": "Online update only supports Modern Portable builds; in dev mode use git pull.",
     "update_latest": "✓ Already on the latest version ({label}).",
     "update_ready": "✓ Update ({sha}) ready, auto-saving session and restarting...",
+    "update_failed": "✗ Failed to check or download update: {error}",
     "file_not_found": "File not found: {path}",
     "file_not_regular": "Not a regular file: {path}",
     "file_outside_ws": "File is outside current workspace:\n  📄 {path}",

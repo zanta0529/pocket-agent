@@ -306,6 +306,7 @@ class ScheduledJob:
     _pause_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     _remaining_sec: float | None = field(default=None, repr=False)
     _target_dt: datetime | None = field(default=None, repr=False)
+    _finalized: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         self._pause_event.set()
@@ -441,6 +442,29 @@ class ScheduleManager:
         for old in finished[: len(finished) - self._max_history]:
             self._schedules.pop(old.schedule_id, None)
 
+    def _finalize_schedule(
+        self,
+        job: ScheduledJob,
+        *,
+        status: str | None = None,
+        notify: bool = True,
+    ) -> bool:
+        """將排程冪等轉移至終態並裁剪歷史，確保立即取消時亦遵守上限。"""
+        if status is not None and job.status in ("active", "paused"):
+            job.status = status
+        if job.status in ("active", "paused"):
+            return False
+        if job.finished_at is None:
+            job.finished_at = time.time()
+        job.next_run_at = None
+        if job._finalized:
+            return False
+        job._finalized = True
+        self._prune_history()
+        if notify:
+            self._notify_state_change()
+        return True
+
     def _compute_next_cron_delay(self, job: ScheduledJob) -> float:
         assert job._cron is not None
         now_utc = self._current_utc_now()
@@ -559,6 +583,12 @@ class ScheduleManager:
 
         self._schedules[schedule_id] = job
         job.asyncio_task = loop.create_task(self._runner(job))
+        job.asyncio_task.add_done_callback(
+            lambda task, target=job: self._finalize_schedule(
+                target,
+                status="cancelled" if task.cancelled() else "completed",
+            )
+        )
         self._notify_state_change()
         log.info("SCHEDULE created id=%s kind=%s mode=%s", schedule_id, kind, clean_mode)
         return job
@@ -644,8 +674,7 @@ class ScheduleManager:
                 await job.scope.drain()
             if token is not None:
                 current_scope.reset(token)
-            self._prune_history()
-            self._notify_state_change()
+            self._finalize_schedule(job)
 
     def list_schedules(self) -> list[ScheduledJob]:
         return list(self._schedules.values())
@@ -730,7 +759,7 @@ class ScheduleManager:
                     await self._parent.cancel_background_job(job.last_job_id)
                 except Exception:
                     log.debug("取消排程關聯背景子代理失敗：%s", job.last_job_id, exc_info=True)
-        self._notify_state_change()
+        self._finalize_schedule(job, status="cancelled")
         return True
 
     async def cancel_all(self) -> int:
@@ -757,15 +786,13 @@ class ScheduleManager:
         cancelled = 0
         for job in list(self._schedules.values()):
             if job.kind == "once" and job.status in ("active", "paused") and job.cancel_on_job_id == clean_id:
-                job.status = "cancelled"
-                job.finished_at = time.time()
-                job.next_run_at = None
                 job._pause_event.set()
                 job._wake_event.set()
                 if job.scope is not None:
                     job.scope.cancel()
                 if job.asyncio_task is not None and not job.asyncio_task.done():
                     job.asyncio_task.cancel()
+                self._finalize_schedule(job, status="cancelled", notify=False)
                 cancelled += 1
         if cancelled:
             self._notify_state_change()
@@ -785,12 +812,14 @@ class ScheduleManager:
                 job.scope.cancel()
             if job.asyncio_task is not None and not job.asyncio_task.done():
                 job.asyncio_task.cancel()
-        tasks = [s.asyncio_task for s in running if s.asyncio_task is not None]
+        tasks = [s.asyncio_task for s in running if s.asyncio_task is not None and not s.asyncio_task.done()]
         if tasks:
             try:
                 await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout)
             except (asyncio.TimeoutError, Exception) as err:
                 log.warning("背景排程關閉逾時或失敗 (%s 秒): %s", timeout, err)
+        for job in running:
+            self._finalize_schedule(job, status="cancelled", notify=False)
         self._notify_state_change()
 
 

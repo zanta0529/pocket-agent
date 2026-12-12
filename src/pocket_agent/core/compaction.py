@@ -11,7 +11,7 @@ from typing import Any
 
 from pocket_agent.core.activity import SessionActivityTracker
 from pocket_agent.core.context_budget import estimate_tokens
-from pocket_agent.engines.base import BaseEngine, EventIncomplete, EventText
+from pocket_agent.engines.base import BaseEngine, EventIncomplete, EventText, iter_stream_with_idle_timeout
 from pocket_agent.system.constants import (
     COMPACTION_LEDGER_MAX_CHARS,
     COMPACTION_LEDGER_MAX_URLS,
@@ -206,6 +206,9 @@ class HistoryCompactor:
                 reasoning_param=None,
                 cancel_check=cancel_check,
             )
+            idle_timeout = getattr(self.engine, "stream_idle_timeout_sec", None)
+            if isinstance(idle_timeout, (int, float)) and not isinstance(idle_timeout, bool) and idle_timeout > 0:
+                stream = iter_stream_with_idle_timeout(stream, float(idle_timeout))
             from contextlib import aclosing
 
             async with aclosing(stream):

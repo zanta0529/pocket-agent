@@ -3075,3 +3075,111 @@ def test_build_review_report_message_flags_out_of_scope_mutated_files():
     )
     report_clean = build_review_report_message(signal, clean_review, review_attempt=1)
     assert "Out-of-Scope Mutated Files" not in report_clean
+
+
+def test_auto_route_preserves_phase_evidence_when_compaction_shortens_history(tmp_path, monkeypatch):
+    """歷程壓縮實際縮短清單後，Planner 交棒與 Executor 重規劃仍須保留本輪工具與子代理證據。"""
+    from pocket_agent.core.compaction import CompactionStatus, HistoryCompactor
+    from pocket_agent.core.context_budget import ContextBudget
+
+    target = tmp_path / "module.py"
+    target.write_text("value = 1\n", encoding="utf-8")
+
+    read_args = json.dumps({"path": str(target)})
+    sub_args = json.dumps({"name": "researcher", "task": "確認 module.py 結構"})
+    handoff_1 = json.dumps(
+        {
+            "plan": f"1. Update {target}.",
+            "target_files": [str(target)],
+            "steps": [f"Update {target}"],
+        }
+    )
+    bad_edit_args = json.dumps({"path": str(tmp_path / "missing.py"), "target_content": "a", "replacement": "b"})
+    replan_args = json.dumps({"issue": "Target missing.", "completed_steps": "none"})
+    handoff_2 = json.dumps(
+        {
+            "plan": "1. Finish cleanly.",
+            "target_files": [],
+            "steps": ["Finish cleanly"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p_read", "read_file"),
+                EventToolCallDone("p_read", "read_file", read_args),
+                EventToolCallStart("p_sub", "run_subagent"),
+                EventToolCallDone("p_sub", "run_subagent", sub_args),
+            ],
+            [
+                EventToolCallStart("p_handoff_1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p_handoff_1", AUTO_ROUTE_HANDOFF_TOOL, handoff_1),
+            ],
+            [
+                EventToolCallStart("p_handoff_2", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p_handoff_2", AUTO_ROUTE_HANDOFF_TOOL, handoff_2),
+            ],
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e_fail", "replace_file_content"),
+                EventToolCallDone("e_fail", "replace_file_content", bad_edit_args),
+            ],
+            [
+                EventToolCallStart("e_replan", AUTO_ROUTE_REPORT_TOOL),
+                EventToolCallDone("e_replan", AUTO_ROUTE_REPORT_TOOL, replan_args),
+            ],
+            [EventText("已完成修正。")],
+        ],
+    )
+
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    # 預先塞入足夠長度的歷史（16 則），觸發壓縮後將實際縮短為 4 則
+    big_filler = "歷史背景資料 " * 400
+    agent.history = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i} {big_filler}"} for i in range(16)
+    ]
+
+    monkeypatch.setattr(
+        agent,
+        "_resolve_budget",
+        lambda engine_override=None: ContextBudget(window=12_000, reserve_output=200, safety_margin=100),
+    )
+
+    compact_calls = 0
+
+    async def _fake_compact(self, history, cancel_check=None, *, activity=None):
+        nonlocal compact_calls
+        compact_calls += 1
+        shortened = [{"role": "user", "content": "[系統紀錄：壓縮後摘要]", "is_compaction": True}, history[-1]]
+        return shortened, CompactionStatus.SUCCESS
+
+    monkeypatch.setattr(HistoryCompactor, "compact_history", _fake_compact)
+    monkeypatch.setattr(
+        agent,
+        "_run_subagent",
+        AsyncMock(return_value="研究員完成結構確認。"),
+    )
+
+    _, reply, _ = asyncio.run(agent.chat("請修改 module.py"))
+    assert "已完成修正" in reply
+    assert compact_calls >= 1
+
+    # 1. Executor 收到的交棒訊息須包含 Planner 本輪 read_file 與 run_subagent 紀錄
+    handoff_msg = "\n".join(str(m.get("content", "")) for m in executor_eng.calls[0]["input_items"])
+    assert "Planner Read-Only Context So Far:" in handoff_msg
+    assert "module.py" in handoff_msg
+    assert "Completed Planner Subagents (Already Finished — DO NOT Re-run):" in handoff_msg
+    assert "researcher: 確認 module.py 結構" in handoff_msg
+
+    # 2. Re-plan 時 Planner 收到的報告須包含 Executor 本輪的失敗操作紀錄與證據
+    replan_msg = "\n".join(str(m.get("content", "")) for m in planner_eng.calls[2]["input_items"])
+    assert "[Auto-Route Replan Report #1]" in replan_msg
+    assert "Workspace Operations So Far:" in replan_msg
+    assert "missing.py" in replan_msg

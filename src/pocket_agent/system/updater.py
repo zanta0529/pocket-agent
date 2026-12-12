@@ -149,41 +149,73 @@ if not defined PA_CWD set "PA_CWD=%CD%"
 if not defined PA_SHOW_PROGRESS set "PA_SHOW_PROGRESS=%PA_RESTART%"
 if not defined PA_SPAWN_RESUME set "PA_SPAWN_RESUME=%PA_RESTART%"
 if not defined PA_PAUSE_ON_ABORT set "PA_PAUSE_ON_ABORT=%PA_RESTART%"
+if not defined PA_PYTHON_BIN set "PA_PYTHON_BIN=python.exe"
 
 if "%PA_SHOW_PROGRESS%"=="1" echo [Pocket Agent] Applying update (%PA_VERSION%) ...
 
 set /a RETRIES=0
 :WAIT_LOOP
 tasklist /FI "PID eq %PA_PID%" 2>nul | find "%PA_PID%" >nul
-if errorlevel 1 goto SWAP_LOOP_INIT
+if errorlevel 1 goto PREP_DEPS
 set /a RETRIES+=1
 if %RETRIES% GEQ 15 goto ABORT
 ping -n 2 127.0.0.1 >nul
 goto WAIT_LOOP
 
-:SWAP_LOOP_INIT
-set /a SWAP_RETRIES=0
-:DO_SWAP
-if exist "%PA_ROOT%\app.bak" rmdir /s /q "%PA_ROOT%\app.bak" >nul 2>&1
-move "%PA_ROOT%\app" "%PA_ROOT%\app.bak" >nul 2>&1
-if not errorlevel 1 goto MOVE_NEW_APP
-set /a SWAP_RETRIES+=1
-if %SWAP_RETRIES% GEQ 5 goto ABORT
-ping -n 2 127.0.0.1 >nul
-goto DO_SWAP
+:PREP_DEPS
+set "PA_SWAP_PYTHON=0"
+if not "%PA_INSTALL_DEPS%"=="1" goto SWAP_LOOP_INIT
+if "%PA_SHOW_PROGRESS%"=="1" echo [Pocket Agent] Preparing updated Python environment ...
+if exist "%PA_STAGING%\python_next" rmdir /s /q "%PA_STAGING%\python_next" >nul 2>&1
+robocopy "%PA_ROOT%\python" "%PA_STAGING%\python_next" /E /NFL /NDL /NJH /NJS /NP >nul 2>&1
+if errorlevel 8 goto PREP_DEPS_FAILED
 
-:MOVE_NEW_APP
-move "%PA_PAYLOAD%\app" "%PA_ROOT%\app" >nul 2>&1
-if errorlevel 1 goto ROLLBACK_SWAP
-
-if not "%PA_INSTALL_DEPS%"=="1" goto MAYBE_UPGRADE_LAUNCHER
 if "%PA_SHOW_PROGRESS%"=="1" echo [Pocket Agent] Updating Python packages ...
 set "PYTHONNOUSERSITE=1"
 set "PIP_DISABLE_PIP_VERSION_CHECK=1"
 set "PYTHONPATH="
 set "PYTHONHOME="
-"%PA_ROOT%\python\python.exe" -m pip install --no-warn-script-location -q -r "%PA_ROOT%\app\requirements.txt"
-if errorlevel 1 goto ROLLBACK_DEPS
+set "PA_NEXT_PY=%PA_STAGING%\python_next\%PA_PYTHON_BIN%"
+set "PA_NEW_REQ=%PA_PAYLOAD%\app\requirements.txt"
+call "%PA_NEXT_PY%" -m pip install --no-warn-script-location -q -r "%PA_NEW_REQ%"
+if errorlevel 1 goto PREP_DEPS_FAILED
+
+set "PYTHONPATH=%PA_PAYLOAD%\app\src"
+call "%PA_NEXT_PY%" -c "import pocket_agent" >nul 2>&1
+if errorlevel 1 goto PREP_DEPS_FAILED
+set "PYTHONPATH="
+set "PA_SWAP_PYTHON=1"
+
+:SWAP_LOOP_INIT
+set /a SWAP_RETRIES=0
+:DO_SWAP_APP
+if exist "%PA_ROOT%\app.bak" rmdir /s /q "%PA_ROOT%\app.bak" >nul 2>&1
+move "%PA_ROOT%\app" "%PA_ROOT%\app.bak" >nul 2>&1
+if not errorlevel 1 goto MAYBE_BACKUP_PYTHON
+set /a SWAP_RETRIES+=1
+if %SWAP_RETRIES% GEQ 5 goto ABORT
+ping -n 2 127.0.0.1 >nul
+goto DO_SWAP_APP
+
+:MAYBE_BACKUP_PYTHON
+if not "%PA_SWAP_PYTHON%"=="1" goto MOVE_NEW_APP
+set /a PY_SWAP_RETRIES=0
+:DO_SWAP_PY
+if exist "%PA_ROOT%\python.bak" rmdir /s /q "%PA_ROOT%\python.bak" >nul 2>&1
+move "%PA_ROOT%\python" "%PA_ROOT%\python.bak" >nul 2>&1
+if not errorlevel 1 goto MOVE_NEW_APP
+set /a PY_SWAP_RETRIES+=1
+if %PY_SWAP_RETRIES% GEQ 5 goto ROLLBACK_PAIR
+ping -n 2 127.0.0.1 >nul
+goto DO_SWAP_PY
+
+:MOVE_NEW_APP
+move "%PA_PAYLOAD%\app" "%PA_ROOT%\app" >nul 2>&1
+if errorlevel 1 goto ROLLBACK_PAIR
+
+if not "%PA_SWAP_PYTHON%"=="1" goto MAYBE_UPGRADE_LAUNCHER
+move "%PA_STAGING%\python_next" "%PA_ROOT%\python" >nul 2>&1
+if errorlevel 1 goto ROLLBACK_PAIR
 
 :MAYBE_UPGRADE_LAUNCHER
 if not "%PA_UPGRADE_LAUNCHER%"=="1" goto ENSURE_SHORT_ALIAS
@@ -201,6 +233,7 @@ copy /y "%PA_ROOT%\bin\pocket-agent.cmd" "%PA_ROOT%\bin\pocket.cmd" >nul 2>&1
 
 :CLEANUP
 if exist "%PA_ROOT%\app.bak" rmdir /s /q "%PA_ROOT%\app.bak" >nul 2>&1
+if exist "%PA_ROOT%\python.bak" rmdir /s /q "%PA_ROOT%\python.bak" >nul 2>&1
 if exist "%PA_STAGING%" rmdir /s /q "%PA_STAGING%" >nul 2>&1
 
 if not "%PA_SPAWN_RESUME%"=="1" goto DONE
@@ -208,7 +241,7 @@ cd /d "%PA_CWD%"
 set "PYTHONNOUSERSITE=1"
 set "PYTHONPATH=%PA_ROOT%\app\src"
 set "PYTHONHOME="
-"%PA_ROOT%\python\python.exe" -m pocket_agent --resume
+"%PA_ROOT%\python\%PA_PYTHON_BIN%" -m pocket_agent --resume
 goto EXIT_OK
 
 :DONE
@@ -218,10 +251,19 @@ if "%PA_SHOW_PROGRESS%"=="1" if "%PA_ANNOUNCE_COMPLETE%"=="1" echo [Pocket Agent
 endlocal
 exit /b 0
 
-:ROLLBACK_DEPS
-rmdir /s /q "%PA_ROOT%\app" >nul 2>&1
-:ROLLBACK_SWAP
-move "%PA_ROOT%\app.bak" "%PA_ROOT%\app" >nul 2>&1
+:PREP_DEPS_FAILED
+if exist "%PA_STAGING%\python_next" rmdir /s /q "%PA_STAGING%\python_next" >nul 2>&1
+goto ABORT
+
+:ROLLBACK_PAIR
+if exist "%PA_ROOT%\python.bak" (
+    if exist "%PA_ROOT%\python" rmdir /s /q "%PA_ROOT%\python" >nul 2>&1
+    move "%PA_ROOT%\python.bak" "%PA_ROOT%\python" >nul 2>&1
+)
+if exist "%PA_ROOT%\app.bak" (
+    if exist "%PA_ROOT%\app" rmdir /s /q "%PA_ROOT%\app" >nul 2>&1
+    move "%PA_ROOT%\app.bak" "%PA_ROOT%\app" >nul 2>&1
+)
 goto ABORT
 
 :ABORT
@@ -252,6 +294,10 @@ class CommitUpdateInfo:
     zip_url: str
 
 
+class UpdateLookupError(RuntimeError):
+    """遠端更新來源查詢失敗（例如 HTTP 404）。"""
+
+
 @dataclass(frozen=True)
 class StagedUpdate:
     commit: str
@@ -259,6 +305,8 @@ class StagedUpdate:
     message: str
     install_deps: bool
     payload_dir: Path
+    repo: str = ""
+    branch: str = ""
 
 
 def _ssl_verify() -> bool | str:
@@ -459,6 +507,13 @@ class UpdateManager:
             raise ValueError(f"更新分支名稱格式無效：{branch}")
         return branch
 
+    def clear_staged_update(self) -> None:
+        """清除已無效或過期的預備更新區。"""
+        root = portable_root()
+        if root is None:
+            return
+        shutil.rmtree(root / ".update_staging", ignore_errors=True)
+
     def get_staged_update(self) -> StagedUpdate | None:
         root = portable_root()
         if root is None:
@@ -478,6 +533,8 @@ class UpdateManager:
                 message=str(data.get("message") or ""),
                 install_deps=bool(data.get("install_deps", False)),
                 payload_dir=payload_dir,
+                repo=str(data.get("repo") or "").strip(),
+                branch=str(data.get("branch") or "").strip(),
             )
         except Exception:
             return None
@@ -500,7 +557,7 @@ class UpdateManager:
         ) as client:
             resp = await client.get(api_url, headers=headers)
             if resp.status_code == 404:
-                return None
+                raise UpdateLookupError(f"找不到遠端更新來源 ({repo}@{branch}，HTTP 404)")
             resp.raise_for_status()
             data = resp.json()
 
@@ -595,21 +652,25 @@ class UpdateManager:
 
         async with self._lock:
             current = get_current_build_info()
+            repo = self._resolve_repo(current)
+            branch = self._resolve_branch(current)
             existing = self.get_staged_update()
             remote = await self.check_for_update()
             if remote is None:
-                if existing and not is_same_commit(current.commit, existing.commit):
-                    return existing
+                if existing is not None:
+                    self.clear_staged_update()
                 return None
-            if existing and existing.commit == remote.sha:
+            if (
+                existing is not None
+                and existing.commit == remote.sha
+                and existing.repo == repo
+                and existing.branch == branch
+            ):
                 return existing
 
             root = portable_root()
             if root is None:
                 return None
-
-            repo = self._resolve_repo(current)
-            branch = self._resolve_branch(current)
 
             staging_dir = root / ".update_staging"
             staging_dir.mkdir(parents=True, exist_ok=True)
@@ -660,6 +721,8 @@ class UpdateManager:
                 "message": remote.message,
                 "install_deps": install_deps,
                 "payload_dir": str(payload_dir),
+                "repo": repo,
+                "branch": branch,
             }
             (staging_dir / "READY.json").write_text(json.dumps(ready_data, ensure_ascii=False), encoding="utf-8")
             return StagedUpdate(
@@ -668,6 +731,8 @@ class UpdateManager:
                 message=remote.message,
                 install_deps=install_deps,
                 payload_dir=payload_dir,
+                repo=repo,
+                branch=branch,
             )
 
     def apply_staged_update_for_cli(

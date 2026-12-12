@@ -26,16 +26,20 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pocket_agent.core.cancellation import OperationCancelled, check_cancelled
+from pocket_agent.core.cancellation import OperationCancelled, check_cancelled, current_scope
 from pocket_agent.system.constants import (
     DEFAULT_HOOK_TIMEOUT_SEC,
+    DEFAULT_PROCESS_READ_CHUNK_BYTES,
     HOOK_ENV_LIMIT_POSIX,
     HOOK_ENV_LIMIT_WINDOWS,
     HOOK_OUTPUT_MAX_CHARS,
+    HOOK_PIPE_CAPTURE_MAX_BYTES,
 )
 
 log = logging.getLogger("pocket-agent")
@@ -232,6 +236,56 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
         pass
 
 
+def _truncate_hook_text(text: str, max_chars: int | None = None) -> str:
+    limit = HOOK_OUTPUT_MAX_CHARS if max_chars is None else max_chars
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    suffix = "\n... [hook output truncated]"
+    if limit <= len(suffix):
+        return text[:limit]
+    return text[: limit - len(suffix)] + suffix
+
+
+def _drain_hook_pipe(pipe: Any, buf: bytearray, max_bytes: int, truncated_flag: list[bool]) -> None:
+    if pipe is None:
+        return
+    while True:
+        try:
+            chunk = pipe.read(DEFAULT_PROCESS_READ_CHUNK_BYTES)
+        except ValueError, OSError:
+            break
+        if not chunk:
+            break
+        raw = chunk.encode("utf-8", "replace") if isinstance(chunk, str) else bytes(chunk)
+        remaining = max_bytes - len(buf)
+        if remaining > 0:
+            buf.extend(raw[:remaining])
+        if len(raw) > max(0, remaining):
+            truncated_flag[0] = True
+
+
+def _cleanup_hook_proc(
+    proc: Any,
+    threads: tuple[threading.Thread, ...],
+) -> None:
+    _kill_process_tree(proc)
+    for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+    for th in threads:
+        if th.is_alive():
+            th.join(timeout=0.5)
+    try:
+        proc.wait(timeout=1.0)
+    except Exception:
+        pass
+
+
 def _run_hook_subprocess(command: str, env: dict[str, str], timeout: float) -> tuple[int, str, str]:
     if subprocess.run is not _ORIG_SUBPROCESS_RUN:
         proc_res = subprocess.run(
@@ -258,9 +312,6 @@ def _run_hook_subprocess(command: str, env: dict[str, str], timeout: float) -> t
         "env": env,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
     }
     if sys.platform == "win32":
         popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -268,16 +319,54 @@ def _run_hook_subprocess(command: str, env: dict[str, str], timeout: float) -> t
         popen_kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(command, **popen_kwargs)
+    out_buf = bytearray()
+    err_buf = bytearray()
+    out_trunc = [False]
+    err_trunc = [False]
+    t_out = threading.Thread(
+        target=_drain_hook_pipe,
+        args=(proc.stdout, out_buf, HOOK_PIPE_CAPTURE_MAX_BYTES, out_trunc),
+        daemon=True,
+    )
+    t_err = threading.Thread(
+        target=_drain_hook_pipe,
+        args=(proc.stderr, err_buf, HOOK_PIPE_CAPTURE_MAX_BYTES, err_trunc),
+        daemon=True,
+    )
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + max(0.05, float(timeout))
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        return proc.returncode or 0, stdout or "", stderr or ""
-    except subprocess.TimeoutExpired:
-        _kill_process_tree(proc)
-        try:
-            proc.communicate(timeout=2)
-        except Exception:
-            pass
-        raise
+        while True:
+            scope = current_scope.get()
+            if scope is not None and scope.cancelled.is_set():
+                _cleanup_hook_proc(proc, (t_out, t_err))
+                raise OperationCancelled("Hook 執行中已取消")
+            if proc.poll() is not None:
+                break
+            if time.monotonic() >= deadline:
+                _cleanup_hook_proc(proc, (t_out, t_err))
+                raise subprocess.TimeoutExpired(command, timeout)
+            time.sleep(0.05)
+
+        t_out.join(timeout=1.0)
+        t_err.join(timeout=1.0)
+    finally:
+        for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+
+    stdout_text = bytes(out_buf).decode("utf-8", "replace")
+    stderr_text = bytes(err_buf).decode("utf-8", "replace")
+    if out_trunc[0]:
+        stdout_text += "\n... [hook stdout truncated]"
+    if err_trunc[0]:
+        stderr_text += "\n... [hook stderr truncated]"
+    return proc.returncode or 0, stdout_text, stderr_text
 
 
 def run_hooks_with_result(event: str, context: dict[str, Any] | None = None) -> HookExecutionResult:
@@ -305,7 +394,7 @@ def run_hooks_with_result(event: str, context: dict[str, Any] | None = None) -> 
             rc, stdout, stderr = _run_hook_subprocess(str(hook["command"]), env, timeout)
             log.info("hook 執行：%s [%s] rc=%d", name, event, rc)
             if rc != 0 and is_blocking:
-                reason = stdout.strip() or stderr.strip() or f"Hook exited with code {rc}"
+                reason = _truncate_hook_text(stdout.strip() or stderr.strip() or f"Hook exited with code {rc}")
                 return HookExecutionResult(
                     blocked=True,
                     block_reason=reason,
@@ -316,7 +405,10 @@ def run_hooks_with_result(event: str, context: dict[str, Any] | None = None) -> 
                 combined = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
                 if combined:
                     prefix = f"[{name} exit={rc}]\n" if rc != 0 else f"[{name}]\n"
-                    injected.append(prefix + combined)
+                    remaining_budget = HOOK_OUTPUT_MAX_CHARS - sum(len(item) for item in injected)
+                    bounded = _truncate_hook_text(prefix + combined, max_chars=remaining_budget)
+                    if bounded:
+                        injected.append(bounded)
         except OperationCancelled:
             raise
         except Exception as e:
@@ -324,7 +416,7 @@ def run_hooks_with_result(event: str, context: dict[str, Any] | None = None) -> 
             if is_blocking:
                 return HookExecutionResult(
                     blocked=True,
-                    block_reason=f"Hook execution failed: {e}",
+                    block_reason=_truncate_hook_text(f"Hook execution failed: {e}"),
                     blocked_by=name,
                     injected_outputs=tuple(injected),
                 )

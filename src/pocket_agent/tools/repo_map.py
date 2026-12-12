@@ -22,6 +22,7 @@ from pocket_agent.system.constants import (
     MAX_FILE_SEARCH_SIZE_BYTES,
     REPO_MAP_MAX_SCAN_FILES,
     REPO_MAP_PAGERANK_DAMPING,
+    REPO_MAP_PAGERANK_HEAD_CHARS,
     REPO_MAP_PAGERANK_ITERATIONS,
     REPO_MAP_PAGERANK_MAX_FILES,
 )
@@ -266,7 +267,8 @@ def _rank_files_with_pagerank(scanned_files: list[Any]) -> dict[Path, float]:
         try:
             if sf.size > MAX_FILE_SEARCH_SIZE_BYTES:
                 continue
-            head_text = sf.path.read_text(encoding="utf-8", errors="replace")[:16_384]
+            with sf.path.open("r", encoding="utf-8", errors="replace") as fh:
+                head_text = fh.read(REPO_MAP_PAGERANK_HEAD_CHARS)
         except OSError:
             continue
         refs = _extract_import_refs(head_text, sf.path.suffix.lower())
