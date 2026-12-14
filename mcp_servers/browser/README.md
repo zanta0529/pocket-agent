@@ -127,3 +127,13 @@ servers:
 2. **前置 URL 守衛與 SSRF／CDP 端點隔離**：所有讀寫與互動工具在執行動作或 JS 評估**前**皆會先驗證當前頁面網址（非僅在事後檢查），並於 `context.route` 層級攔截跨站子資源請求；嚴格限制 `http`／`https`、封鎖含 Userinfo 混淆網址（包含 `https://@host`）、永久阻擋雲端 Metadata／Link-Local 位址與使用中之 CDP 除錯埠，違規頁面會立即重置為 `about:blank`。
 3. **機密遮罩、零工作區污染與集中稽核**：`browser_snapshot` 與 `browser_fill` 會自動偵測 `password`、`otp`/`totp`、`api_key` 等敏感欄位並以 `********` 遮罩；頁面文字、標題、網址與對話框訊息皆透過 `DefaultRedactionPolicy` 與 `safe_cut_index` 保護，截圖統一存於 `~/.pocket-agent/artifacts/browser_shots/`，所有操作與攔截事件均寫入 `agent.log` 的 `[AUDIT] [MCP:browser]` 紀錄。
 4. **跨平台人工確認與刻意不提供的能力**：`browser_wait_for_user` 在 Windows、macOS 與 Linux／無 GUI 環境分別使用原生效用對話框或底層 TTY 互動提示；基於安全設計，本伺服器**不提供**任意 `browser_evaluate` 工具，亦**不支援**自動繞過 CAPTCHA 或反機器人驗證。
+
+### 登入網站與防範間接外洩提醒
+
+遇需輸入帳號密碼的網站時，請務必透過 `browser_wait_for_user`（於真實瀏覽器視窗親自輸入，須設 `BROWSER_HEADLESS=0`）或 `BROWSER_CDP_URL`（連接已登入的本機瀏覽器）完成登入，確保帳密**不會**寫入 `agent.log`、對話紀錄或傳送至 LLM 供應商。**切勿**直接於 PocketAgent 聊天輸入框貼上真實密碼（即使 `browser_fill` 會阻斷敏感欄位，使用者訊息在送出推論時即已傳送給 LLM API 並進入對話歷史）。
+
+此外，請留意以下三點實務細節以防範間接外洩：
+
+1. **登入後的頁面內容仍會送給 LLM**：使用 `browser_wait_for_user` 登入後，後續呼叫 `browser_get_text` 或 `browser_snapshot` 時，網頁畫面上直接顯示的文字（如右上角帳號／Email、個人資料或內部系統報表）仍會回傳給 LLM 並寫入對話紀錄；`DefaultRedactionPolicy` 僅自動遮罩私鑰、常見 Token 格式與 `password=...` 等鍵值對，不會遮罩一般純文字帳號名稱或非標準格式的機密。
+2. **截圖不會自動打馬賽克**：`browser_screenshot` 會以原始 PNG 存放在 `~/.pocket-agent/artifacts/browser_shots/`（僅存本機，預設不上傳至 LLM）；若手動透過 `/file` 或 `@` 將截圖貼入對話，圖片內容即會傳送給多模態模型。
+3. **機密內網後台建議啟用零落盤保護**：若常使用 `browser` 瀏覽機密內網系統，建議在 `mcp_config.yaml` 的 `servers.browser` 區塊加入 `is_sensitive: true`；啟用後該次對話將標記為敏感會話，結束時不寫入 `~/.pocket-agent/sessions/*.json`。

@@ -289,6 +289,7 @@ servers:
   #   transport: stdio
   #   command: python
   #   args: ["mcp_servers/browser_mcp.py"]
+  #   is_sensitive: true
   #   safe_read_tools:
   #     - browser_snapshot
   #     - browser_get_text
