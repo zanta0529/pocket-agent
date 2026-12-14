@@ -171,6 +171,7 @@ class _FakeScriptedEngine:
         self.calls.append(
             {
                 "tool_names": [tool.get("name") for tool in tools],
+                "tool_descriptions": {tool.get("name"): tool.get("description", "") for tool in tools},
                 "instructions": instructions,
                 "input_items": list(input_items),
             }
@@ -352,8 +353,11 @@ def test_auto_route_planner_activates_write_only_lazy_mcp_guides_handoff(tmp_pat
             ]
             assert len(activate_outputs) == 1
             assert "沒有可直接呼叫的唯讀工具" in activate_outputs[0]
+            assert "mcp__writer_mcp__write_item" in activate_outputs[0]
             assert AUTO_ROUTE_HANDOFF_TOOL in activate_outputs[0]
             assert "mcp__writer_mcp__write_item" not in planner_eng.calls[1]["tool_names"]
+            assert "已連線但僅限 Executor 執行的 MCP 工具" in planner_eng.calls[1]["instructions"]
+            assert "mcp__writer_mcp__write_item" in planner_eng.calls[1]["instructions"]
             await mgr.stop()
 
     asyncio.run(_run())
@@ -667,5 +671,210 @@ def test_mcp_disable_server_distinguishes_caller_cancel_and_runner_cancel(tmp_pa
         assert (ok, srv, cnt) == (True, "mysql", 1)
         assert sess2 not in mgr2._sessions
         assert "mysql" not in mgr2._runtime_conn_cache
+
+    asyncio.run(_run())
+
+
+def test_auto_route_planner_receives_real_win_rdp_tool_names_for_handoff(tmp_path):
+    """驗證 win_rdp 等有狀態 MCP 於 Planner 啟用後，會獲得真實工具名稱供交棒（不可直接呼叫亦不可編造名稱）。"""
+    from pocket_agent.core.routing import build_executor_instructions
+
+    cfg = tmp_path / "mcp_config.yaml"
+    cfg.write_text(
+        "\n".join(
+            [
+                "servers:",
+                "  win_rdp:",
+                "    enabled: lazy",
+                "    description: Windows RDP visual & inspection",
+                "    transport: stdio",
+                "    command: python",
+                "    args: [win_rdp_mcp.py]",
+                "    safe_read_tools: [win_system_overview, win_storage_and_fs, win_network_status]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    mgr = MCPManager(config_path=cfg)
+    sess = _fake_session(
+        [
+            _make_tool("win_system_overview"),
+            _make_tool("win_storage_and_fs"),
+            _make_tool("win_network_status"),
+        ]
+    )
+
+    async def _fake_connect(name: str, _spec: dict):
+        stop_ev = asyncio.Event()
+        task = asyncio.create_task(stop_ev.wait())
+        mgr._runners[name] = SimpleNamespace(name=name, task=task, stop_event=stop_ev, session=sess)
+        return sess
+
+    planner_eng = _FakeScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", MCP_ACTIVATE_TOOL),
+                EventToolCallDone("p1", MCP_ACTIVATE_TOOL, '{"server_name": "win_rdp"}'),
+            ],
+            [EventText("已取得真實工具名稱並準備交棒。")],
+        ],
+    )
+    executor_eng = _FakeScriptedEngine("gemini-4-hydrogen", [])
+
+    async def _run():
+        with patch.object(mgr, "_connect", side_effect=_fake_connect):
+            await mgr.start()
+            agent = Agent(client=MagicMock(), mcp=mgr, model="gemini-4-neon", provider=PROVIDER_GEMINI)
+            agent.auto_route = AutoRouteConfig(
+                provider=PROVIDER_GEMINI,
+                planner=RoleModelConfig("gemini-4-neon", "high"),
+                executor=RoleModelConfig("gemini-4-hydrogen", "medium"),
+            )
+            engines = {"gemini-4-neon": planner_eng, "gemini-4-hydrogen": executor_eng}
+            agent.get_engine_for_model = lambda model=None: engines[model or agent.model]  # type: ignore[method-assign]
+
+            await agent.chat("透過 Windows RDP 檢查系統概況、磁碟空間與網路狀態")
+            activate_outputs = [
+                str(item.get("output", ""))
+                for item in planner_eng.calls[1]["input_items"]
+                if isinstance(item, dict) and item.get("type") == "function_call_output"
+            ]
+            assert len(activate_outputs) == 1
+            for real_name in (
+                "mcp__win_rdp__win_system_overview",
+                "mcp__win_rdp__win_storage_and_fs",
+                "mcp__win_rdp__win_network_status",
+            ):
+                assert real_name in activate_outputs[0]
+                assert real_name in planner_eng.calls[1]["instructions"]
+                assert real_name not in planner_eng.calls[1]["tool_names"]
+            await mgr.stop()
+
+    asyncio.run(_run())
+    exec_inst = build_executor_instructions(plan="Use win_system_overview")
+    assert "[Runtime Connection Prompt: ...]" in exec_inst
+
+
+def test_single_model_mode_activates_lazy_win_rdp_and_triggers_runtime_conn_prompt(tmp_path):
+    """驗證單模型模式啟用 lazy win_rdp 後，直接取得真實工具、Schema 註記與執行期連線詢問。"""
+    cfg = tmp_path / "mcp_config.yaml"
+    cfg.write_text(
+        "\n".join(
+            [
+                "servers:",
+                "  win_rdp:",
+                "    enabled: lazy",
+                "    description: Windows RDP visual & inspection",
+                "    transport: stdio",
+                "    command: python",
+                "    args: [win_rdp_mcp.py]",
+                "    safe_read_tools: [win_system_overview, win_rdp_disconnect]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    mgr = MCPManager(config_path=cfg)
+    tools = [
+        SimpleNamespace(
+            name="win_system_overview",
+            description="System overview",
+            inputSchema={
+                "type": "object",
+                "properties": {"rdp_host": {"type": "string"}, "rdp_password": {"type": "string"}},
+            },
+        ),
+        SimpleNamespace(
+            name="win_rdp_mouse_action",
+            description="Mouse action",
+            inputSchema={
+                "type": "object",
+                "properties": {"action": {"type": "string"}, "rdp_host": {"type": "string"}},
+            },
+        ),
+        SimpleNamespace(
+            name="win_rdp_disconnect",
+            description="Disconnect session",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+    ]
+    sess = SimpleNamespace(
+        list_tools=AsyncMock(return_value=SimpleNamespace(tools=tools)),
+        call_tool=AsyncMock(return_value=MagicMock(content=[MagicMock(text="Windows Server 2022")])),
+    )
+
+    async def _fake_connect(name: str, _spec: dict):
+        stop_ev = asyncio.Event()
+        task = asyncio.create_task(stop_ev.wait())
+        mgr._runners[name] = SimpleNamespace(name=name, task=task, stop_event=stop_ev, session=sess)
+        return sess
+
+    prompt_calls: list[tuple[str, list[str]]] = []
+
+    def _fake_prompt(server_name: str, missing_keys: list[str]) -> dict[str, str]:
+        prompt_calls.append((server_name, list(missing_keys)))
+        return {"WIN_HOST": "10.1.2.3", "WIN_RDP_PASSWORD": "Secret!"}
+
+    mgr.on_prompt_conn = _fake_prompt
+
+    engine = _FakeScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("c1", MCP_ACTIVATE_TOOL),
+                EventToolCallDone("c1", MCP_ACTIVATE_TOOL, '{"server_name": "win_rdp"}'),
+            ],
+            [
+                EventToolCallStart("c2", "mcp__win_rdp__win_system_overview"),
+                EventToolCallDone("c2", "mcp__win_rdp__win_system_overview", "{}"),
+            ],
+            [EventText("已完成 Windows RDP 系統概況巡檢。")],
+        ],
+    )
+
+    async def _run():
+        with patch.object(mgr, "_connect", side_effect=_fake_connect):
+            await mgr.start()
+            agent = Agent(client=MagicMock(), mcp=mgr, model="gemini-4-neon", provider=PROVIDER_GEMINI)
+            assert agent.auto_route is None
+            agent.get_engine_for_model = lambda model=None: engine  # type: ignore[method-assign]
+
+            _, reply, _ = await agent.chat("透過 Windows RDP 檢查系統概況")
+            assert "已完成 Windows RDP 系統概況巡檢" in reply
+            assert len(engine.calls) == 3
+
+            round2 = engine.calls[1]
+            for real_name in (
+                "mcp__win_rdp__win_system_overview",
+                "mcp__win_rdp__win_rdp_mouse_action",
+                "mcp__win_rdp__win_rdp_disconnect",
+            ):
+                assert real_name in round2["tool_names"]
+
+            descs = round2["tool_descriptions"]
+            assert "[Runtime Connection Prompt:" in descs["mcp__win_rdp__win_system_overview"]
+            assert "[Runtime Confirmation Gate:" not in descs["mcp__win_rdp__win_system_overview"]
+            assert "[Runtime Confirmation Gate:" in descs["mcp__win_rdp__win_rdp_mouse_action"]
+            assert "[Runtime Connection Prompt:" in descs["mcp__win_rdp__win_rdp_mouse_action"]
+            assert "[Runtime Connection Prompt:" not in descs["mcp__win_rdp__win_rdp_disconnect"]
+
+            assert "[執行期連線憑證機制]" in round2["instructions"]
+            assert "[已連線但僅限 Executor 執行的 MCP 工具" not in round2["instructions"]
+
+            activate_outputs = [
+                str(item.get("output", ""))
+                for item in round2["input_items"]
+                if isinstance(item, dict) and item.get("type") == "function_call_output"
+            ]
+            assert len(activate_outputs) == 1
+            assert "切勿向使用者索取帳密" in activate_outputs[0]
+            assert AUTO_ROUTE_HANDOFF_TOOL not in activate_outputs[0]
+
+            assert prompt_calls == [("win_rdp", ["WIN_HOST", "WIN_RDP_PASSWORD"])]
+            sess.call_tool.assert_awaited_once_with(
+                "win_system_overview",
+                {"rdp_host": "10.1.2.3", "rdp_password": "Secret!"},
+            )
+            await mgr.stop()
 
     asyncio.run(_run())

@@ -114,6 +114,12 @@ _RUNTIME_CONFIRM_GATE_NOTE = (
     "requires explicit user approval before sending any external request; it never "
     "executes or merges automatically.]"
 )
+_RUNTIME_CONN_PROMPT_NOTE = (
+    "[Runtime Connection Prompt: Connection parameters (host/port/username/password/token/DB path "
+    "or injected secrets) are managed by PocketAgent at runtime from config, memory cache, or a "
+    "secure interactive terminal prompt when missing. Call this tool directly without asking the "
+    "user for hosts, usernames, passwords, tokens, or SSH keys in chat.]"
+)
 
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 
@@ -1294,6 +1300,7 @@ class Agent:
             tools = [t for t in tools if t.get("name") not in excluded_tools]
 
         self._safe_read_tools = set()
+        has_conn_fn = getattr(self.mcp, "has_runtime_conn_params", None)
         cleaned_tools = []
         for t in tools:
             tc = dict(t)
@@ -1305,6 +1312,10 @@ class Agent:
                 desc = str(tc.get("description") or "").strip()
                 if "[Runtime Confirmation Gate:" not in desc:
                     tc["description"] = f"{desc}\n{_RUNTIME_CONFIRM_GATE_NOTE}" if desc else _RUNTIME_CONFIRM_GATE_NOTE
+            if callable(has_conn_fn) and has_conn_fn(t_name) is True:
+                desc = str(tc.get("description") or "").strip()
+                if "[Runtime Connection Prompt:" not in desc:
+                    tc["description"] = f"{desc}\n{_RUNTIME_CONN_PROMPT_NOTE}" if desc else _RUNTIME_CONN_PROMPT_NOTE
             cleaned_tools.append(tc)
 
         return cleaned_tools
@@ -1359,6 +1370,26 @@ class Agent:
         )
         effective_allowed = allowed_tools_override if allowed_tools_override is not None else self.allowed_tools
 
+        from pocket_agent.core.routing import is_planner_readonly_phase
+
+        executor_only_mcp_tools: dict[str, list[str]] | None = None
+        if is_planner_readonly_phase(getattr(self, "_active_phase", None)) and effective_allowed is not None:
+            get_grouped = getattr(self.mcp, "get_grouped_tools", None)
+            grouped = get_grouped() if callable(get_grouped) else None
+            if isinstance(grouped, dict):
+                allowed_set = set(effective_allowed)
+                collected: dict[str, list[str]] = {}
+                for srv_name, entries in grouped.items():
+                    if not isinstance(entries, list):
+                        continue
+                    names = [
+                        str(item.get("name") or "") for item in entries if isinstance(item, dict) and item.get("name")
+                    ]
+                    if names and not any(n in allowed_set for n in names):
+                        collected[str(srv_name)] = names[:15]
+                if collected:
+                    executor_only_mcp_tools = collected
+
         return build_agent_instructions(
             system_prompt=self.system_prompt,
             session_id=self.session_id,
@@ -1370,6 +1401,7 @@ class Agent:
             repo_map_str=repo_map_str,
             skills_prompt=skills_prompt,
             lazy_mcp_servers=self._lazy_mcp_servers(),
+            executor_only_mcp_tools=executor_only_mcp_tools,
             phase_instructions=phase_instructions,
             git_snapshot=effective_git,
         )

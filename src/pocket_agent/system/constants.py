@@ -127,6 +127,19 @@ RHEL_MAX_CMD_TIMEOUT_SEC = 120  # 遠端診斷指令最大執行逾時秒數
 RHEL_MAX_BATCH_SERVICES = 10  # rhel_service_status 單次批次查詢服務數量上限
 RHEL_MAX_CERT_FILES = 30  # rhel_cert_expiry 單次憑證到期巡檢最多掃描檔案數
 
+# 遠端 Windows RDP 視覺與巡檢 MCP (win_rdp) 快取、逾時、解析度與驗證常數
+WIN_RDP_CREDS_CACHE_TTL_SEC = 600.0  # 執行期記憶體憑證快取閒置 TTL 秒數 (10 分鐘)
+WIN_RDP_DEFAULT_TIMEOUT_SEC = 60  # RDP 視窗連線與剪貼簿通道預設逾時秒數
+WIN_RDP_MIN_TIMEOUT_SEC = 5  # RDP 逾時最小允許秒數
+WIN_RDP_MAX_TIMEOUT_SEC = 60  # RDP 逾時最大允許秒數
+WIN_RDP_DEFAULT_WIDTH = 1280  # 遠端桌面視窗預設寬度
+WIN_RDP_DEFAULT_HEIGHT = 800  # 遠端桌面視窗預設高度
+WIN_RDP_MIN_WIDTH = 640  # 遠端桌面視窗最小寬度
+WIN_RDP_MAX_WIDTH = 3840  # 遠端桌面視窗最大寬度
+WIN_RDP_MIN_HEIGHT = 480  # 遠端桌面視窗最小高度
+WIN_RDP_MAX_HEIGHT = 2160  # 遠端桌面視窗最大高度
+WIN_RDP_DEFAULT_AUTH_LEVEL = 2  # 預設啟用 RDP 伺服器憑證驗證警告（0=忽略驗證, 1=嚴格拒絕, 2=警示）
+
 # 瀏覽器自動化 MCP (browser) 逾時、捲動與安全限制常數
 BROWSER_DEFAULT_TIMEOUT_MS = 15_000  # Playwright 頁面與定位器預設操作逾時 (毫秒)
 BROWSER_MIN_TIMEOUT_MS = 3_000  # 瀏覽器操作逾時最小允許值 (毫秒)

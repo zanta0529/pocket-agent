@@ -105,3 +105,10 @@ def test_mcp_servers_output_chars_aligned():
     assert CONSTANTS.db_autoinc_warn_ratio == constants.DB_AUTOINC_WARN_RATIO
     assert CONSTANTS.memory_max_tracked_files == constants.MEMORY_MAX_TRACKED_FILES
     assert CONSTANTS.memory_tracked_file_max_bytes == constants.MEMORY_TRACKED_FILE_MAX_BYTES
+    assert CONSTANTS.win_rdp_creds_cache_ttl_sec == constants.WIN_RDP_CREDS_CACHE_TTL_SEC
+    assert CONSTANTS.win_rdp_default_timeout_sec == constants.WIN_RDP_DEFAULT_TIMEOUT_SEC
+    assert CONSTANTS.win_rdp_min_timeout_sec == constants.WIN_RDP_MIN_TIMEOUT_SEC
+    assert CONSTANTS.win_rdp_max_timeout_sec == constants.WIN_RDP_MAX_TIMEOUT_SEC
+    assert CONSTANTS.win_rdp_default_width == constants.WIN_RDP_DEFAULT_WIDTH
+    assert CONSTANTS.win_rdp_default_height == constants.WIN_RDP_DEFAULT_HEIGHT
+    assert CONSTANTS.win_rdp_default_auth_level == constants.WIN_RDP_DEFAULT_AUTH_LEVEL

@@ -265,6 +265,7 @@ def build_agent_instructions(
     repo_map_str: str = "",
     skills_prompt: str = "",
     lazy_mcp_servers: list[Any] | None = None,
+    executor_only_mcp_tools: dict[str, list[str]] | None = None,
     phase_instructions: str | None = None,
     git_snapshot: str = "",
     cwd: Path | None = None,
@@ -295,6 +296,14 @@ def build_agent_instructions(
             "執行期必定強制暫停並於終端機顯示完整預覽畫面，待使用者明確核准後才會實際送出"
             "外部請求（且絕不自動合併）。當使用者明確指示執行該動作時，請直接呼叫工具觸發系統"
             "預覽確認畫面，切勿因擔心未確認送出而自行中止或要求重複口頭核准。"
+        ),
+        (
+            "[執行期連線憑證機制] 凡工具描述附帶 `[Runtime Connection Prompt: ...]` 或需遠端主機／"
+            "資料庫／API 連線資訊之 MCP 工具（例如 `rhel_*`、`win_*`、`mysql_*`、`mssql_*`、"
+            "`sqlite_*`、`github_*`），其主機、連接埠、帳號、密碼、Token 與資料庫路徑均已自 Tool "
+            "Schema 隱藏，由 PocketAgent 於實際呼叫工具當下自動讀取設定檔、記憶體快取，或於終端機"
+            "彈出安全隱藏輸入框詢問使用者。請直接呼叫工具（或於 Planner 階段直接交棒給 Executor 呼叫），"
+            "**嚴禁**在對話中向使用者索取 IP、帳號、密碼、Token 或 SSH 私鑰內容。"
         ),
     ]
 
@@ -391,6 +400,16 @@ def build_agent_instructions(
             desc = str(getattr(srv, "description", "") or "").strip()
             lazy_lines.append(f"- {srv.name}: {desc}" if desc else f"- {srv.name}")
         dynamic_parts.append("\n".join(lazy_lines))
+
+    if is_planner_mode and executor_only_mcp_tools:
+        exec_mcp_lines = [
+            "[已連線但僅限 Executor 執行的 MCP 工具（Planner 階段禁止呼叫，交棒時請指名實際工具名稱，切勿猜測或編造）]"
+        ]
+        for srv_name, tool_list in executor_only_mcp_tools.items():
+            if tool_list:
+                exec_mcp_lines.append(f"- {srv_name}: {', '.join(tool_list)}")
+        if len(exec_mcp_lines) > 1:
+            dynamic_parts.append("\n".join(exec_mcp_lines))
 
     if phase_instructions:
         dynamic_parts.append(phase_instructions)

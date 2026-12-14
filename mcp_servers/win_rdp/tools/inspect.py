@@ -3,6 +3,7 @@
 import base64
 from typing import Any
 
+from mcp_servers._shared import t
 from mcp_servers.win_rdp import security, session
 
 
@@ -13,12 +14,20 @@ def win_system_overview(
     rdp_password: str = "",
 ) -> str:
     """取得遠端 Windows 主機的系統概況：OS 版本、Uptime、Hotfix、CPU 負載與記憶體狀態（唯讀）。"""
-    cmd = (
-        "echo === HOSTNAME & hostname & "
-        "echo === SYSTEMINFO & systeminfo & "
-        "echo === CPU & wmic cpu get Name,NumberOfCores,LoadPercentage /value"
+    cpu_cmd = (
+        "where wmic >nul 2>&1 && (wmic cpu get Name,NumberOfCores,LoadPercentage /value) || "
+        '(powershell -NoProfile -NonInteractive -Command "'
+        'Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,LoadPercentage | Format-List")'
     )
-    return session.run_rdp_clip_command(cmd, rdp_host, rdp_port, rdp_user, rdp_password)
+    cmd = f"echo === HOSTNAME & hostname & echo === SYSTEMINFO & systeminfo & echo === CPU & {cpu_cmd}"
+    return session.run_rdp_clip_command(
+        cmd,
+        rdp_host,
+        rdp_port,
+        rdp_user,
+        rdp_password,
+        tool_name="win_system_overview",
+    )
 
 
 def win_storage_and_fs(
@@ -28,13 +37,28 @@ def win_storage_and_fs(
     rdp_password: str = "",
 ) -> str:
     """取得遠端 Windows 主機的儲存與磁碟空間資訊：邏輯磁碟區容量、剩餘空間、檔案系統與標籤（唯讀）。"""
-    cmd = (
-        "echo === LOGICAL_DISKS & "
+    disk_cmd = (
+        "where wmic >nul 2>&1 && ("
         "wmic logicaldisk get Caption,DriveType,FileSystem,FreeSpace,Size,VolumeName /format:list & "
         "echo === VOLUMES & "
         "wmic volume get DriveLetter,Label,FileSystem,Capacity,FreeSpace /format:list"
+        ") || ("
+        'powershell -NoProfile -NonInteractive -Command "'
+        "Get-CimInstance Win32_LogicalDisk | "
+        "Select-Object DeviceID,DriveType,FileSystem,FreeSpace,Size,VolumeName | Format-List; "
+        "Write-Output '=== VOLUMES'; "
+        "Get-CimInstance Win32_Volume | "
+        'Select-Object DriveLetter,Label,FileSystem,Capacity,FreeSpace | Format-List")'
     )
-    return session.run_rdp_clip_command(cmd, rdp_host, rdp_port, rdp_user, rdp_password)
+    cmd = f"echo === LOGICAL_DISKS & {disk_cmd}"
+    return session.run_rdp_clip_command(
+        cmd,
+        rdp_host,
+        rdp_port,
+        rdp_user,
+        rdp_password,
+        tool_name="win_storage_and_fs",
+    )
 
 
 def win_network_status(
@@ -49,7 +73,14 @@ def win_network_status(
         "echo === ROUTES & route print -4 & "
         "echo === LISTENING_PORTS & netstat -ano | findstr LISTENING"
     )
-    return session.run_rdp_clip_command(cmd, rdp_host, rdp_port, rdp_user, rdp_password)
+    return session.run_rdp_clip_command(
+        cmd,
+        rdp_host,
+        rdp_port,
+        rdp_user,
+        rdp_password,
+        tool_name="win_network_status",
+    )
 
 
 def win_service_status(
@@ -63,10 +94,18 @@ def win_service_status(
     try:
         clean_svc = security.validate_service_name(service_name)
     except ValueError as exc:
+        security.AUDIT.log("win_service_status", service_name, status="BLOCKED", detail=str(exc))
         return f"[ERROR] {exc}"
 
     cmd = f'echo === SC_QUERYEX & sc.exe queryex "{clean_svc}" & echo === SC_QC & sc.exe qc "{clean_svc}"'
-    return session.run_rdp_clip_command(cmd, rdp_host, rdp_port, rdp_user, rdp_password)
+    return session.run_rdp_clip_command(
+        cmd,
+        rdp_host,
+        rdp_port,
+        rdp_user,
+        rdp_password,
+        tool_name="win_service_status",
+    )
 
 
 def win_query_eventlog(
@@ -82,15 +121,22 @@ def win_query_eventlog(
     clean_log = security.VALID_EVENT_LOGS.get(log_name.strip().lower())
     if not clean_log:
         allowed = ", ".join(security.VALID_EVENT_LOGS.values())
-        return f"[ERROR] 非法的 log_name 參數：{log_name!r}（僅允許 {allowed}）"
+        return f"[ERROR] {t('win_rdp_mcp.invalid_event_log', log_name=repr(log_name), allowed=allowed)}"
 
     clean_lvl = security.VALID_EVENT_LEVELS.get(level.strip().lower())
     if not clean_lvl:
-        return f"[ERROR] 非法的 level 參數：{level!r}（僅允許 critical, error, warning, info 或 1~4）"
+        return f"[ERROR] {t('win_rdp_mcp.invalid_event_level', level=repr(level))}"
 
     safe_lines = max(1, min(int(lines), 100))
     cmd = f'wevtutil.exe qe "{clean_log}" "/q:*[System[(Level={clean_lvl})]]" /c:{safe_lines} /rd:true /f:text'
-    return session.run_rdp_clip_command(cmd, rdp_host, rdp_port, rdp_user, rdp_password)
+    return session.run_rdp_clip_command(
+        cmd,
+        rdp_host,
+        rdp_port,
+        rdp_user,
+        rdp_password,
+        tool_name="win_query_eventlog",
+    )
 
 
 def win_security_status(
@@ -105,7 +151,14 @@ def win_security_status(
         "echo === PRIVILEGES & whoami /priv & "
         'echo === FAILED_LOGONS & wevtutil.exe qe Security "/q:*[System[(EventID=4625)]]" /c:15 /rd:true /f:text'
     )
-    return session.run_rdp_clip_command(cmd, rdp_host, rdp_port, rdp_user, rdp_password)
+    return session.run_rdp_clip_command(
+        cmd,
+        rdp_host,
+        rdp_port,
+        rdp_user,
+        rdp_password,
+        tool_name="win_security_status",
+    )
 
 
 def win_read_config(
@@ -116,20 +169,32 @@ def win_read_config(
     rdp_user: str = "",
     rdp_password: str = "",
 ) -> str:
-    """安全讀取遠端 Windows 主機白名單目錄內之設定檔（自動阻擋敏感路徑並遮罩密碼與 Token，唯讀）。"""
+    """安全讀取遠端 Windows 主機白名單目錄內之設定檔（阻擋符號連結、ADS、8.3 短檔名並遮罩密碼與 Token）。"""
     try:
         clean_path = security.validate_win_config_path(file_path)
     except ValueError as exc:
+        security.AUDIT.log("win_read_config", file_path, status="BLOCKED", detail=str(exc))
         return f"[ERROR] {exc}"
 
     safe_lines = max(1, min(int(max_lines), 500))
     b64_path = base64.b64encode(clean_path.encode("utf-16le")).decode("ascii")
-    cmd = (
-        "powershell -NoProfile -NonInteractive -Command "
-        f"\"$p = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('{b64_path}')); "
-        f'Get-Content -LiteralPath $p -TotalCount {safe_lines}"'
+    ps_script = (
+        f"$p = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('{b64_path}')); "
+        "$i = Get-Item -LiteralPath $p -Force -EA Stop; "
+        "if ($i.PSIsContainer -or ($i.Attributes -band 1024)) { throw 'Blocked reparse/dir' }; "
+        "$d = $i.Directory; "
+        "while ($d) { if ($d.Attributes -band 1024) { throw 'Blocked parent reparse' }; $d = $d.Parent }; "
+        f"Get-Content -LiteralPath $i.FullName -TotalCount {safe_lines}"
     )
-    return session.run_rdp_clip_command(cmd, rdp_host, rdp_port, rdp_user, rdp_password)
+    cmd = f'powershell -NoProfile -NonInteractive -Command "{ps_script}"'
+    return session.run_rdp_clip_command(
+        cmd,
+        rdp_host,
+        rdp_port,
+        rdp_user,
+        rdp_password,
+        tool_name="win_read_config",
+    )
 
 
 def register(mcp: Any) -> None:

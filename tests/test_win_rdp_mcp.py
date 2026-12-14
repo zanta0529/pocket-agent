@@ -22,6 +22,7 @@ def _clean_win_env_and_cache(monkeypatch):
         "WIN_RDP_PASSWORD",
         "WIN_RDP_TIMEOUT",
         "WIN_RDP_RESOLUTION",
+        "WIN_RDP_AUTH_LEVEL",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -252,15 +253,17 @@ def test_tty_prompt_non_interactive_raises_value_error():
 
 
 def test_run_rdp_clip_command_preserves_and_restores_user_clipboard():
-    """驗證執行 RDP 剪貼簿巡檢前備份本機剪貼簿，且執行完畢後立即還原使用者原資料。"""
+    """驗證兩階段 Win+R -> cmd.exe 執行巡檢時備份本機剪貼簿，且執行完畢後立即還原。"""
     user_private_data = "MyPersonalPasswordOrPrivateMessage123"
     clipboard_state = [user_private_data]
+    sent_texts: list[str] = []
 
     def fake_get():
         return clipboard_state[0]
 
     def fake_set(val):
         clipboard_state[0] = val
+        return True
 
     with (
         patch("mcp_servers.win_rdp.session.ensure_rdp_session", return_value=(999, "10.20.30.40")),
@@ -268,13 +271,12 @@ def test_run_rdp_clip_command_preserves_and_restores_user_clipboard():
         patch("mcp_servers.win_rdp.win32_api.get_clipboard_text", side_effect=fake_get),
         patch("mcp_servers.win_rdp.win32_api.set_clipboard_text", side_effect=fake_set),
     ):
-        # 模擬遠端執行產出專屬簽章包裹內容
-        def remote_exec_simulator(*args, **kwargs):
-            # 取出送進去的 wrapped_cmd
-            cmd = args[1]
-            import re
+        import re
 
-            m = re.search(r"echo (__PKT_CLIP_START_[a-f0-9]+__) & .* & echo (__PKT_CLIP_END_[a-f0-9]+__)", cmd)
+        def remote_exec_simulator(*args, **kwargs):
+            cmd = args[1]
+            sent_texts.append(cmd)
+            m = re.search(r"\(echo (__PKT_CLIP_START_[a-f0-9]+__) & .* & echo (__PKT_CLIP_END_[a-f0-9]+__)\)", cmd)
             if m:
                 s_tag, e_tag = m.group(1), m.group(2)
                 clipboard_state[0] = f"{s_tag}\nRemote Execution OK Result\n{e_tag}"
@@ -282,7 +284,9 @@ def test_run_rdp_clip_command_preserves_and_restores_user_clipboard():
         with patch("mcp_servers.win_rdp.session.send_unicode_text", side_effect=remote_exec_simulator):
             out = rdp_session.run_rdp_clip_command("hostname", rdp_host="10.20.30.40", rdp_password="pw")
             assert "Remote Execution OK Result" in out
-            # 驗證本機原剪貼簿完好無損地被還原
+            assert sent_texts[0] == "cmd.exe"
+            assert "& exit" in sent_texts[1]
+            assert "^&" not in sent_texts[1]
             assert clipboard_state[0] == user_private_data
 
 
@@ -415,16 +419,232 @@ def test_win_rdp_screenshot_aborts_on_focus_failure_and_uses_window_capture(monk
         assert "無法將遠端桌面視窗置於前景" in out_fail
         mock_grab.assert_not_called()
 
-    # 2. 聚焦與身分驗證通過時，必須使用 window=hwnd 擷取，不得傳入桌面 bbox
+    # 2. 聚焦與身分驗證通過時，必須使用 bbox 客戶區裁切與 window=hwnd 擷取，並於結束後關閉影像
     with (
         patch("mcp_servers.win_rdp.session.ensure_rdp_session", return_value=(777, "10.20.30.40")),
         patch("mcp_servers.win_rdp.session.verify_active_session", return_value=True),
         patch("mcp_servers.win_rdp.session.focus_rdp_window", return_value=True),
         patch("mcp_servers.win_rdp.win32_api.get_client_rect_screen", return_value=(100, 100, 1280, 800)),
         patch("PIL.ImageGrab.grab", return_value=fake_img) as mock_grab_ok,
-        patch("tempfile.gettempdir", return_value=str(tmp_path)),
+        patch("mcp_servers.win_rdp.session.resolve_screenshot_dir", return_value=tmp_path),
     ):
         out_ok = win_rdp_mcp.win_rdp_screenshot(monitor_wait_sec=0)
         assert out_ok.startswith("[OK]")
-        mock_grab_ok.assert_called_once_with(window=777)
+        mock_grab_ok.assert_called_once_with(bbox=(100, 100, 1380, 900), window=777)
         fake_img.save.assert_called_once()
+        fake_img.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "bypass_combo",
+    [
+        "control+alt+del",
+        "alt+ctrl+del",
+        "lwin+l",
+        "rwin+l",
+        "l+win",
+        "alt+shift+tab",
+        "alt+esc",
+        "win+tab",
+    ],
+)
+def test_blocked_hotkey_aliases_and_reordering_rejected(bypass_combo):
+    """CR-003: 驗證透過別名、按鍵順序對調與附加修飾鍵無法繞過系統保護熱鍵封鎖。"""
+    with pytest.raises(ValueError, match="禁止發送系統保護組合鍵"):
+        rdp_session.send_vk_combo(12345, bypass_combo)
+
+
+@pytest.mark.parametrize("malformed_combo", ["win++l", "alt+tab+", "+enter", "win+win+l"])
+def test_malformed_or_duplicate_hotkey_rejected(malformed_combo):
+    """CR-003: 驗證多餘加號、空白區段或重複按鍵組合會被拒絕。"""
+    with pytest.raises(ValueError, match="無效的組合鍵格式"):
+        rdp_session.send_vk_combo(12345, malformed_combo)
+
+
+@pytest.mark.parametrize(
+    "bypass_path",
+    [
+        r"C:\Windows\win.ini.bak",
+        r"C:\Windows\system.ini_extra",
+        r"C:\ProgramData\app.txt:secret",
+        r"C:\inetpub\wwwroot\WEB~1.CON",
+        "C:\\Windows\\win.ini\x00.txt",
+    ],
+)
+def test_win_read_config_blocks_prefix_ads_83_and_nul_bypass(monkeypatch, bypass_path):
+    """CR-004: 驗證單一檔案前綴碰撞、NTFS ADS、8.3 短檔名與 NUL 字元皆遭拒絕。"""
+    _set_full_win_creds(monkeypatch)
+    with patch("mcp_servers.win_rdp.session.run_rdp_clip_command") as mock_clip:
+        out = win_rdp_mcp.win_read_config(file_path=bypass_path)
+        assert out.startswith("[ERROR]")
+        mock_clip.assert_not_called()
+
+
+def test_win_read_config_emits_reparse_point_guard(monkeypatch):
+    """CR-004: 驗證合法白名單設定檔會送出遠端 ReparsePoint（符號連結/Junction）檢查。"""
+    _set_full_win_creds(monkeypatch)
+    with patch("mcp_servers.win_rdp.session.run_rdp_clip_command", return_value="127.0.0.1 localhost") as mock_clip:
+        out = win_rdp_mcp.win_read_config(file_path=r"C:\Windows\System32\drivers\etc\hosts", max_lines=50)
+        assert "127.0.0.1 localhost" in out
+        sent_cmd = mock_clip.call_args.args[0]
+        assert "-band 1024" in sent_cmd
+        assert "Get-Content -LiteralPath $i.FullName -TotalCount 50" in sent_cmd
+
+
+def test_clipboard_preserved_when_session_fails_early_or_non_text():
+    """CR-005: 驗證連線早期失敗或本機剪貼簿為非文字格式時，不會誤覆蓋清空剪貼簿。"""
+    with (
+        patch("mcp_servers.win_rdp.session.ensure_rdp_session", side_effect=rdp_session.ConnAuthError("bad auth")),
+        patch("mcp_servers.win_rdp.win32_api.set_clipboard_text") as mock_set_clip,
+    ):
+        out = rdp_session.run_rdp_clip_command("hostname")
+        assert out.startswith("[ERROR] [CONN_AUTH]")
+        mock_set_clip.assert_not_called()
+
+    # 非文字剪貼簿（get_clipboard_text 回傳 None）結束時不應呼叫 set_clipboard_text("")
+    with (
+        patch("mcp_servers.win_rdp.session.ensure_rdp_session", return_value=(999, "10.20.30.40")),
+        patch("mcp_servers.win_rdp.session.send_vk_combo"),
+        patch("mcp_servers.win_rdp.session.send_unicode_text"),
+        patch("mcp_servers.win_rdp.win32_api.get_clipboard_text", return_value=None),
+        patch("mcp_servers.win_rdp.win32_api.set_clipboard_text") as mock_set_clip,
+        patch("time.sleep"),
+        patch("os.getenv", return_value="5"),
+    ):
+        # 讓 deadline 立即逾時以快速完成測試
+        with patch("time.time", side_effect=[0.0, 100.0]):
+            out = rdp_session.run_rdp_clip_command("hostname", rdp_host="10.20.30.40", rdp_password="pw")
+        assert out.startswith("[ERROR]")
+        # 僅於寫入 wait_marker 時呼叫一次，finally 不得寫回空字串
+        assert mock_set_clip.call_count == 1
+        assert mock_set_clip.call_args.args[0].startswith("__PKT_WAIT_")
+
+
+def test_mouse_action_aborts_on_focus_loss_or_window_occlusion(monkeypatch):
+    """CR-006: 驗證滑鼠點擊前若偵測到失焦或座標被本機視窗遮擋，立即中止且不呼叫 mouse_event。"""
+    _set_full_win_creds(monkeypatch)
+    with (
+        patch("mcp_servers.win_rdp.session.ensure_rdp_session", return_value=(777, "10.20.30.40")),
+        patch("mcp_servers.win_rdp.session.focus_rdp_window", return_value=True),
+        patch("mcp_servers.win_rdp.session.verify_active_session", return_value=True),
+        patch("mcp_servers.win_rdp.win32_api.get_client_rect_screen", return_value=(0, 0, 1280, 800)),
+        patch("ctypes.windll.user32.SetCursorPos"),
+        patch("ctypes.windll.user32.GetForegroundWindow", return_value=777),
+        patch("mcp_servers.win_rdp.win32_api.is_point_in_window", return_value=False),
+        patch("ctypes.windll.user32.mouse_event") as mock_mouse,
+        patch("time.sleep"),
+    ):
+        out = win_rdp_mcp.win_rdp_mouse_action("click", 100, 100)
+        assert out.startswith("[ERROR]")
+        mock_mouse.assert_not_called()
+
+
+def test_conn_auth_error_propagation_and_disconnect_clears_cache(monkeypatch):
+    """CR-007: 驗證鍵鼠連線失敗回傳 [CONN_AUTH] 並清快取；截圖參數錯誤不清快取；disconnect 清快取並等待行程。"""
+    _set_full_win_creds(monkeypatch)
+    rdp_session.CREDS_CACHE.set("WIN_HOST", "10.20.30.40")
+
+    # 1. screenshot 傳入無效 monitor_wait_sec 屬參數錯誤，不可誤清憑證快取
+    out_bad_arg = win_rdp_mcp.win_rdp_screenshot(monitor_wait_sec="not-a-number")  # type: ignore[arg-type]
+    assert out_bad_arg.startswith("[ERROR]")
+    assert "[CONN_AUTH]" not in out_bad_arg
+    assert rdp_session.CREDS_CACHE.get("WIN_HOST") == "10.20.30.40"
+
+    # 2. mouse_action / keyboard_action 遇到 ConnAuthError 必須回傳 [CONN_AUTH] 並清除快取
+    with patch("mcp_servers.win_rdp.session.ensure_rdp_session", side_effect=rdp_session.ConnAuthError("auth fail")):
+        out_mouse = win_rdp_mcp.win_rdp_mouse_action("click", 10, 10)
+        assert out_mouse.startswith("[ERROR] [CONN_AUTH]")
+        assert rdp_session.CREDS_CACHE.get("WIN_HOST") == ""
+
+        rdp_session.CREDS_CACHE.set("WIN_HOST", "10.20.30.40")
+        out_kbd = win_rdp_mcp.win_rdp_keyboard_action("key_press", keys="enter")
+        assert out_kbd.startswith("[ERROR] [CONN_AUTH]")
+        assert rdp_session.CREDS_CACHE.get("WIN_HOST") == ""
+
+    # 3. disconnect_session 清除快取並呼叫 proc.wait()
+    fake_proc = SimpleNamespace(poll=lambda: None, terminate=MagicMock(), wait=MagicMock())
+    rdp_session.CREDS_CACHE.set("WIN_HOST", "10.20.30.40")
+    rdp_session.ACTIVE_SESSION.update(
+        {"process": fake_proc, "pid": 99, "exe_path": "mstsc.exe", "hwnd": 0, "target": "x"}
+    )
+    out_disc = win_rdp_mcp.win_rdp_disconnect()
+    assert out_disc.startswith("[OK]")
+    fake_proc.terminate.assert_called_once()
+    fake_proc.wait.assert_called_once_with(timeout=3)
+    assert rdp_session.CREDS_CACHE.get("WIN_HOST") == ""
+
+
+def test_rdp_auth_level_and_safe_redaction_boundary(monkeypatch):
+    """CR-008: 驗證 authentication level 預設為 2 且支援 WIN_RDP_AUTH_LEVEL，截斷不切斷 [REDACTED]。"""
+    default_cfg = rdp_session.build_rdp_file_content("10.20.30.40", "3389")
+    assert "authentication level:i:2" in default_cfg
+
+    monkeypatch.setenv("WIN_RDP_AUTH_LEVEL", "strict")
+    strict_cfg = rdp_session.build_rdp_file_content("10.20.30.40", "3389")
+    assert "authentication level:i:1" in strict_cfg
+
+    # 邊界剛好落在 [REDACTED] 中間時，safe_cut_index 應保留完整標記並遮罩 extra_secret
+    pad = "A" * (rdp_security.MAX_OUTPUT_CHARS - 3)
+    raw = f"{pad}[REDACTED] tail SecretPass!99"
+    out = rdp_security.redact_and_truncate(raw, extra_secret="SecretPass!99")
+    assert "[REDACTED]" in out
+    assert "SecretPass!99" not in out
+
+
+def test_ipv6_unicode_surrogate_and_cim_fallback():
+    """CR-009: 驗證 IPv6 括號格式、非 BMP Unicode 代理對發送，以及無 wmic 時的 Get-CimInstance 後備。"""
+    ipv6_cfg = rdp_session.build_rdp_file_content("2001:db8::1", "3390")
+    assert "full address:s:[2001:db8::1]:3390" in ipv6_cfg
+
+    sent_scans: list[int] = []
+
+    def fake_send_input(_n, p_inputs, _cb):
+        sent_scans.append(p_inputs._obj.u.ki.wScan)
+        return 1
+
+    with (
+        patch("mcp_servers.win_rdp.session.focus_rdp_window", return_value=True),
+        patch("ctypes.windll.user32.GetForegroundWindow", return_value=999),
+        patch("ctypes.windll.user32.SendInput", side_effect=fake_send_input),
+        patch("time.sleep"),
+    ):
+        rdp_session.send_unicode_text(999, "🚀")
+        # 🚀 (U+1F680) 編碼為 UTF-16LE 代理對 (0xD83D, 0xDE80)，各送 KeyDown + KeyUp
+        assert sent_scans == [0xD83D, 0xD83D, 0xDE80, 0xDE80]
+
+    with patch("mcp_servers.win_rdp.session.run_rdp_clip_command", return_value="OK") as mock_clip:
+        win_rdp_mcp.win_system_overview()
+        assert "Get-CimInstance Win32_Processor" in mock_clip.call_args.args[0]
+        win_rdp_mcp.win_storage_and_fs()
+        assert "Get-CimInstance Win32_LogicalDisk" in mock_clip.call_args.args[0]
+
+
+def test_win32_clipboard_failures_free_memory_and_cred_write_checked():
+    """CR-001: 驗證 SetClipboardData 失敗時釋放 GlobalAlloc 記憶體、CredWriteW 失敗拋錯且僅刪除 Type=2。"""
+    with (
+        patch("mcp_servers.win_rdp.win32_api.os.name", "nt"),
+        patch("ctypes.windll.user32.OpenClipboard", return_value=1),
+        patch("ctypes.windll.user32.EmptyClipboard"),
+        patch("ctypes.windll.kernel32.GlobalAlloc", return_value=0x12345678),
+        patch("ctypes.windll.kernel32.GlobalLock", return_value=0),
+        patch("ctypes.windll.kernel32.GlobalFree") as mock_free,
+        patch("ctypes.windll.user32.CloseClipboard"),
+    ):
+        assert rdp_win32.set_clipboard_text("hello") is False
+        mock_free.assert_called_once_with(0x12345678)
+
+    with (
+        patch("mcp_servers.win_rdp.win32_api.os.name", "nt"),
+        patch("ctypes.windll.advapi32.CredWriteW", return_value=0),
+        patch("ctypes.windll.kernel32.GetLastError", return_value=5),
+    ):
+        with pytest.raises(RuntimeError, match="5"):
+            rdp_win32.set_ephemeral_rdp_credential("10.0.0.1", "user", "pw")
+
+    with (
+        patch("mcp_servers.win_rdp.win32_api.os.name", "nt"),
+        patch("ctypes.windll.advapi32.CredDeleteW") as mock_del,
+    ):
+        rdp_win32.delete_ephemeral_rdp_credential("10.0.0.1")
+        mock_del.assert_called_once()
+        assert mock_del.call_args.args[1] == 2
