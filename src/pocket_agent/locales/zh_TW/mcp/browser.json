@@ -52,6 +52,7 @@
     "new_tab_opened_hint": "\n（提示：偵測到開啟了新分頁，目前共 {count} 個分頁，可使用 browser_list_tabs / browser_switch_tab 檢視或切換）",
     "dialogs_notice": "\n【瀏覽器對話框紀錄】\n{dialogs}",
     "tty_wait_prompt": "{message}\n完成操作後請按 Enter 繼續（輸入 n 或 cancel 中止）",
+    "sensitive_fill_blocked": "安全攔截：元素 [{ref}] 為密碼、驗證碼或機密憑證欄位（或無法確認欄位安全性）。為避免帳密進入模型上下文與對話紀錄，預設禁止由 AI 直接填入。下一步：請改呼叫 browser_wait_for_user 暫停並讓使用者於瀏覽器視窗親自輸入（確認 BROWSER_HEADLESS=0），或透過 BROWSER_CDP_URL 連接已登入的瀏覽器；僅在自動化測試專用帳號情境下才可顯式設定 BROWSER_ALLOW_SENSITIVE_FILL=true。",
     "operation_failed": "瀏覽器操作失敗：{error}"
   }
 }

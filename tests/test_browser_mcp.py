@@ -7,10 +7,12 @@ from typing import Any
 import pytest
 
 from mcp_servers import browser_mcp
+from mcp_servers._shared import tty as shared_tty
 from mcp_servers.browser import prompt as browser_prompt
 from mcp_servers.browser import security as browser_security
 from mcp_servers.browser import session as browser_session_mod
 from mcp_servers.browser import snapshot as browser_snapshot_mod
+from pocket_agent.frontend.cli.confirmation import ConfirmationBridge
 
 
 class _FakeLocator:
@@ -219,11 +221,15 @@ def reset_browser_session(monkeypatch, tmp_path):
         "BROWSER_ALLOWED_DOMAINS",
         "BROWSER_ALLOW_PRIVATE_NETWORKS",
         "BROWSER_ALLOW_LOOPBACK",
+        "BROWSER_ALLOW_SENSITIVE_FILL",
         "BROWSER_HEADLESS",
         "BROWSER_CDP_URL",
         "BROWSER_TIMEOUT_MS",
     ):
         monkeypatch.delenv(key, raising=False)
+    clear_cache = getattr(browser_mcp.browser_session.policy, "clear_dns_cache", None)
+    if callable(clear_cache):
+        clear_cache()
     asyncio.run(browser_mcp.browser_session.close())
     yield
     asyncio.run(browser_mcp.browser_session.close())
@@ -346,15 +352,30 @@ def test_redaction_and_audit_log_on_get_text_and_fill(monkeypatch, tmp_path):
     assert "hunter2" not in text_out
     assert "[REDACTED]" in text_out
 
-    fill_out = asyncio.run(browser_mcp.browser_fill(2, "sk-1234567890abcdef1234567890"))
-    assert "sk-1234567890" not in fill_out
-    assert "********" in fill_out
+    # 預設（未設 BROWSER_ALLOW_SENSITIVE_FILL）應 fail-closed 阻斷填入敏感欄位，引導人工登入
+    blocked_out = asyncio.run(browser_mcp.browser_fill(2, "sk-1234567890abcdef1234567890"))
+    assert "[ERROR]" in blocked_out
+    assert "browser_wait_for_user" in blocked_out
+    assert "sk-1234567890" not in blocked_out
+    assert page.locators['[data-mcp-ref="2"]'].filled_with is None
 
     class _AttrFailLocator(_FakeLocator):
         async def get_attribute(self, name: str) -> str | None:
             raise RuntimeError("DOM detached")
 
     page.locators['[data-mcp-ref="3"]'] = _AttrFailLocator(page, '[data-mcp-ref="3"]')
+    fail_closed_blocked = asyncio.run(browser_mcp.browser_fill(3, "SecretFailClosedValue99"))
+    assert "[ERROR]" in fail_closed_blocked
+    assert "SecretFailClosedValue99" not in fail_closed_blocked
+    assert page.locators['[data-mcp-ref="3"]'].filled_with is None
+
+    # 顯式啟用 BROWSER_ALLOW_SENSITIVE_FILL=true 時允許填入，並強制遮罩回顯與稽核
+    monkeypatch.setenv("BROWSER_ALLOW_SENSITIVE_FILL", "true")
+    fill_out = asyncio.run(browser_mcp.browser_fill(2, "sk-1234567890abcdef1234567890"))
+    assert "sk-1234567890" not in fill_out
+    assert "********" in fill_out
+    assert page.locators['[data-mcp-ref="2"]'].filled_with == "sk-1234567890abcdef1234567890"
+
     fail_closed_out = asyncio.run(browser_mcp.browser_fill(3, "SecretFailClosedValue99"))
     assert "SecretFailClosedValue99" not in fail_closed_out
     assert "********" in fail_closed_out
@@ -363,6 +384,7 @@ def test_redaction_and_audit_log_on_get_text_and_fill(monkeypatch, tmp_path):
     assert log_file.is_file()
     log_text = log_file.read_text(encoding="utf-8")
     assert "[AUDIT] [MCP:browser]" in log_text
+    assert "status=BLOCKED" in log_text
     assert "sk-1234567890" not in log_text
     assert "SecretFailClosedValue99" not in log_text
 
@@ -373,6 +395,8 @@ def test_redaction_and_audit_log_on_get_text_and_fill(monkeypatch, tmp_path):
 def test_snapshot_js_clears_stale_refs_and_handles_missing_selector():
     js = browser_snapshot_mod.build_snapshot_js()
     assert "removeAttribute('data-mcp-ref')" in js
+    assert "credential" in js
+    assert "ssn" in js
 
     ctx = _FakeContext()
     page = _FakePage(url="https://example.com/", context=ctx)
@@ -450,11 +474,11 @@ def test_wait_for_user_headless_and_cross_platform_strategy(monkeypatch):
     browser_mcp.browser_session._context = ctx
     browser_mcp.browser_session._page = page
 
-    monkeypatch.setattr(browser_prompt, "tty_prompt_text", lambda _msg, default="y": "y")
+    monkeypatch.setattr(shared_tty.DEFAULT_TTY_PROMPTER, "prompt_text", lambda _msg, *, hint="": "y")
     res_ok = asyncio.run(browser_mcp.browser_wait_for_user())
     assert "browser_snapshot" in res_ok
 
-    monkeypatch.setattr(browser_prompt, "tty_prompt_text", lambda _msg, default="y": "n")
+    monkeypatch.setattr(shared_tty.DEFAULT_TTY_PROMPTER, "prompt_text", lambda _msg, *, hint="": "n")
     res_cancel = asyncio.run(browser_mcp.browser_wait_for_user("Solve CAPTCHA"))
     assert "取消" in res_cancel or "cancelled" in res_cancel.lower()
 
@@ -509,3 +533,171 @@ def test_p0_screenshot_select_wait_and_tabs(monkeypatch, tmp_path):
     assert "[2]" in close_tab_res
     assert page2.is_closed()
     assert session._page is page1
+
+
+# ==========================================
+# 8. CR-002 ~ CR-006 回歸測試：SSRF/DNS、截斷、確認面板、併發與 CDP/路由
+# ==========================================
+def test_url_policy_blocks_non_canonical_ipv4_and_dns_ssrf(monkeypatch):
+    # 非標準 IPv4 字面值應被識別並阻斷
+    for obfuscated in (
+        "http://2130706433/",
+        "http://2852039166/latest",
+        "http://0x7f000001/",
+        "http://127.1/",
+        "http://0177.0.0.1/",
+    ):
+        with pytest.raises(ValueError):
+            browser_mcp.check_url_allowed(obfuscated)
+
+    # CDP Loopback 等價位址（*.localhost、127.0.0.2）即使開啟 allow_loopback 仍應封鎖
+    monkeypatch.setenv("BROWSER_ALLOW_LOOPBACK", "true")
+    monkeypatch.setenv("BROWSER_CDP_URL", "http://localhost:9222")
+    with pytest.raises(ValueError, match="CDP"):
+        browser_mcp.check_url_allowed("http://foo.localhost:9222/json")
+    with pytest.raises(ValueError, match="CDP"):
+        browser_mcp.check_url_allowed("http://127.0.0.2:9222/json")
+
+    monkeypatch.delenv("BROWSER_ALLOW_LOOPBACK", raising=False)
+    monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
+
+    # DNS 解析結果必須通過 Metadata / Private / Loopback / CDP 檢查，且未授權網域不應觸發 DNS
+    dns_calls: list[str] = []
+
+    def _fake_dns(host: str) -> list[str]:
+        dns_calls.append(host)
+        mapping = {
+            "meta.evil.example": ["169.254.169.254"],
+            "rebind-cdp.example": ["127.0.0.1"],
+            "corp.internal.example": ["10.0.0.5"],
+            "public.example": ["93.184.216.34"],
+        }
+        return mapping.get(host, [])
+
+    policy = browser_security.DefaultBrowserUrlPolicy(dns_resolver=_fake_dns)
+
+    monkeypatch.setenv("BROWSER_ALLOWED_DOMAINS", "meta.evil.example,public.example")
+    with pytest.raises(ValueError, match="Metadata"):
+        policy.check_url_allowed("https://meta.evil.example/")
+    with pytest.raises(ValueError, match="BROWSER_ALLOWED_DOMAINS"):
+        policy.check_url_allowed("https://unlisted.example/")
+    assert "unlisted.example" not in dns_calls
+
+    policy.check_url_allowed("https://public.example/")
+
+    monkeypatch.delenv("BROWSER_ALLOWED_DOMAINS", raising=False)
+    with pytest.raises(ValueError):
+        policy.check_url_allowed("https://corp.internal.example/")
+
+    monkeypatch.setenv("BROWSER_ALLOW_PRIVATE_NETWORKS", "true")
+    policy.check_url_allowed("https://corp.internal.example/")
+
+    monkeypatch.setenv("BROWSER_ALLOW_LOOPBACK", "true")
+    monkeypatch.setenv("BROWSER_CDP_URL", "http://127.0.0.1:9222")
+    with pytest.raises(ValueError, match="CDP"):
+        policy.check_url_allowed("http://rebind-cdp.example:9222/json")
+
+
+def test_get_text_and_snapshot_preserve_multi_paragraph_content_on_truncation():
+    ctx = _FakeContext()
+    page = _FakePage(url="https://example.com/article", context=ctx)
+    second_para = "Second paragraph with critical info"
+    page.body_text = f"Title Line\n\n{second_para}\n\n" + ("B" * 13000)
+    lines = [f"[{i}] <button> Item {i}" for i in range(1, 700)]
+    page.snapshot_result = {"found": True, "text": "\n\n".join(lines)}
+    ctx.pages.append(page)
+
+    session = browser_mcp.browser_session
+    session._browser = _FakeBrowser()
+    session._context = ctx
+    session._page = page
+
+    text_out = asyncio.run(browser_mcp.browser_get_text())
+    assert second_para in text_out
+    assert "12000" in text_out
+    assert len(text_out) >= 12000
+
+    snap_out = asyncio.run(browser_mcp.browser_snapshot())
+    assert "[50] <button> Item 50" in snap_out
+    assert "12000" in snap_out
+
+
+def test_confirmation_bridge_masks_browser_fill_and_blocks_allowlist():
+    req = ConfirmationBridge._build_request(("mcp__browser__browser_fill", {"ref": 2, "text": "SuperSecretPass!"}))
+    assert "SuperSecretPass!" not in req.display_text
+    assert "[2]" in req.display_text
+    assert "16" in req.display_text
+    assert "browser_wait_for_user" in req.display_text
+    assert req.policy.allow_auto_approve is False
+    assert req.policy.allow_allowlist is False
+
+
+def test_concurrent_snapshots_cdp_multi_tab_listeners_and_route_guard_errors(monkeypatch):
+    # 1. 併發 browser_snapshot 應透過序列化鎖循序執行，避免競態覆寫 DOM ref
+    ctx = _FakeContext()
+    active_evals = 0
+    max_concurrent = 0
+
+    class _ConcurrentPage(_FakePage):
+        async def evaluate(self, script: str, arg: Any = None) -> Any:
+            nonlocal active_evals, max_concurrent
+            active_evals += 1
+            max_concurrent = max(max_concurrent, active_evals)
+            try:
+                await asyncio.sleep(0.02)
+                return await super().evaluate(script, arg)
+            finally:
+                active_evals -= 1
+
+    page1 = _ConcurrentPage(url="https://example.com/1", context=ctx)
+    page2 = _FakePage(url="https://example.com/2", context=ctx)
+    ctx.pages.extend([page1, page2])
+
+    session = browser_mcp.browser_session
+    session._browser = _FakeBrowser()
+    session._context = ctx
+    session._page = page1
+
+    async def _run_parallel_snaps():
+        return await asyncio.gather(
+            browser_mcp.browser_snapshot(),
+            browser_mcp.browser_snapshot(),
+        )
+
+    r1, r2 = asyncio.run(_run_parallel_snaps())
+    assert "[1] <button> Submit" in r1 and "[1] <button> Submit" in r2
+    assert max_concurrent == 1
+
+    # 2. CDP 既有分頁（含非首頁 page2）皆應自動掛載 dialog 與 default_timeout
+    asyncio.run(session.close())
+    cdp_browser = _FakeBrowser()
+    cdp_ctx = _FakeContext()
+    cdp_p1 = _FakePage(url="https://example.com/a", context=cdp_ctx)
+    cdp_p2 = _FakePage(url="https://example.com/b", context=cdp_ctx)
+    cdp_ctx.pages.extend([cdp_p1, cdp_p2])
+    cdp_browser.contexts.append(cdp_ctx)
+    fake_pw = _FakePlaywright(cdp_browser)
+
+    monkeypatch.setattr(browser_session_mod, "load_async_playwright", lambda: lambda: fake_pw)
+    monkeypatch.setenv("BROWSER_CDP_URL", "http://127.0.0.1:9222")
+    asyncio.run(session.ensure_page())
+    assert cdp_p1.default_timeout is not None and "dialog" in cdp_p1.handlers
+    assert cdp_p2.default_timeout is not None and "dialog" in cdp_p2.handlers
+
+    # 3. _intercept_request 在 route.continue_() 失敗時不應誤記 BLOCKED 或呼叫 abort()
+    class _FailingContinueRoute:
+        def __init__(self, url: str) -> None:
+            self.request = type("_Req", (), {"url": url, "resource_type": "document"})()
+            self.aborted = False
+
+        async def continue_(self) -> None:
+            raise ValueError("Target page, context or browser has been closed")
+
+        async def abort(self, _reason: str = "") -> None:
+            self.aborted = True
+
+    assert cdp_ctx.routes
+    _, handler = cdp_ctx.routes[0]
+    failing_route = _FailingContinueRoute("https://example.com/ok")
+    asyncio.run(handler(failing_route))
+    assert failing_route.aborted is False

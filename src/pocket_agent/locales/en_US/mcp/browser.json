@@ -52,6 +52,7 @@
     "new_tab_opened_hint": "\n(Hint: a new tab was opened; {count} tabs total. Use browser_list_tabs / browser_switch_tab to inspect or switch.)",
     "dialogs_notice": "\n[Browser Dialogs]\n{dialogs}",
     "tty_wait_prompt": "{message}\nPress Enter when done (or type 'n' / 'cancel' to abort)",
+    "sensitive_fill_blocked": "Security block: element [{ref}] is a password, OTP, or credential field (or its attributes could not be verified). Direct AI input is blocked by default to prevent leaking secrets into model context and session history. Next steps: call browser_wait_for_user so the user can sign in directly in the browser window (ensure BROWSER_HEADLESS=0), or attach to a pre-authenticated browser via BROWSER_CDP_URL; set BROWSER_ALLOW_SENSITIVE_FILL=true only for disposable test accounts.",
     "operation_failed": "Browser operation failed: {error}"
   }
 }

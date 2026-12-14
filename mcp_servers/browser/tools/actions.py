@@ -35,7 +35,7 @@ async def browser_click(ref: int) -> str:
 
 
 async def browser_fill(ref: int, text: str) -> str:
-    """在指定編號的輸入框填入文字（會先清空；密碼與敏感欄位自動遮罩）。"""
+    """在指定編號的輸入框填入文字（預設封鎖密碼、OTP 與機密憑證欄位，遇登入頁請改呼叫 browser_wait_for_user）。"""
     try:
         page = await browser_session.ensure_allowed_page("browser_fill")
         locator = await require_ref_locator(page, ref)
@@ -50,6 +50,16 @@ async def browser_fill(ref: int, text: str) -> str:
         except Exception:
             # 讀取欄位屬性失敗時防禦性視為敏感欄位進行遮罩，杜絕 Fail-Open 明文洩漏
             is_sensitive = True
+
+        cfg = load_browser_config()
+        if is_sensitive and not cfg.allow_sensitive_fill:
+            AUDIT.log(
+                "browser_fill",
+                f"ref={ref} blocked_sensitive=True",
+                target=str(getattr(page, "url", "")),
+                status="BLOCKED",
+            )
+            return f"[ERROR] {t('browser_mcp.sensitive_fill_blocked', ref=ref)}"
 
         await locator.fill(text)
         display_text = "********" if is_sensitive else BROWSER_REDACTION.redact(text)

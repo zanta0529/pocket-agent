@@ -21,6 +21,7 @@ def build_snapshot_js(max_label_chars: int = CONSTANTS.browser_snapshot_max_labe
     '[contenteditable="true"]';
   const sensitiveRe = new RegExp(
     '(password|passwd|pwd|secret|token|passphrase|api[_-]?key|apikey|' +
+    'private[_-]?key|preshared[_-]?key|credential|connectionstring|ssn|' +
     'one[-_]?time[-_]?code|otp|totp|cvv|cvc|cc-)',
     'i'
   );

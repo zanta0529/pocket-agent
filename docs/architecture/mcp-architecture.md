@@ -385,7 +385,7 @@ Pocket Agent 的解決方案：
 | `browser_get_text` | 是 | 擷取頁面可見文字（經機密遮罩與安全邊界截斷至 12,000 字元） | 無 |
 | `browser_screenshot` | 是 | 擷取頁面截圖並儲存於 `~/.pocket-agent/artifacts/browser_shots/`（零工作區污染） | `full_page`（預設 `False`） |
 | `browser_click` | **否** | 點擊指定 `[ref]` 元素，並偵測是否開啟新分頁 | `ref`（必填正整數） |
-| `browser_fill` | **否** | 清空並填入指定 `[ref]` 輸入框（密碼與敏感欄位強制遮罩回顯與稽核） | `ref`（必填）、`text`（必填） |
+| `browser_fill` | **否** | 清空並填入指定 `[ref]` 輸入框（預設封鎖密碼與敏感欄位，僅顯式啟用時遮罩填入） | `ref`（必填）、`text`（必填） |
 | `browser_select_option` | **否** | 於 `<select>` 下拉選單依 `value` 或 `label` 選取項目 | `ref`（必填）、`value`、`label` |
 | `browser_press` | **否** | 發送鍵盤按鍵（如 `Enter`、`Tab`、`Escape`） | `key`（必填） |
 | `browser_scroll` | **否** | 向上或向下捲動頁面（像素受 `100`~`3000` 有界限制） | `direction`（`up`/`down`）、`amount`（預設 `600`） |
@@ -397,8 +397,8 @@ Pocket Agent 的解決方案：
 
 ### 2. 安全防禦邊界
 
-- **前置 URL 守衛與協定／SSRF 隔離（`BrowserUrlPolicy`）**：所有導覽與上下文子請求（`context.route`）皆強制限定 `http`／`https`，阻擋含 Userinfo（包含空帳密 `https://@host`）之混淆網址、永久封鎖雲端 Metadata／Link-Local 位址與使用中之 CDP 端點；預設封鎖 Loopback 與內網私有 IP（除非顯式啟用環境變數或列入 `BROWSER_ALLOWED_DOMAINS`），且所有讀寫工具於執行動作**前**先驗證當前頁面網址，違規時重置為 `about:blank`。
-- **機密遮罩與集中稽核**：`browser_snapshot` 與 `browser_fill` 自動偵測 `password`、`otp`/`totp`、`api_key` 等敏感欄位並遮罩；頁面文字、標題與網址皆經 `DefaultRedactionPolicy` 與 `safe_cut_index` 保護後回傳；所有操作與攔截事件均寫入 `agent.log` `[AUDIT] [MCP:browser]` 紀錄。
+- **前置 URL 守衛與協定／SSRF 隔離（`BrowserUrlPolicy`）**：所有導覽與上下文子請求（`context.route`）皆強制限定 `http`／`https`，阻擋含 Userinfo（包含空帳密 `https://@host`）之混淆網址與非標準 IPv4 字面值，並對域名執行短期 DNS 解析 IP 驗證（授權先於 DNS），永久封鎖雲端 Metadata／Link-Local 位址與使用中之 CDP 端點；預設封鎖 Loopback 與內網私有 IP（除非顯式啟用環境變數或列入 `BROWSER_ALLOWED_DOMAINS`），且所有讀寫工具於執行動作**前**先驗證當前頁面網址，違規時重置為 `about:blank`。
+- **機密遮罩與集中稽核**：`browser_snapshot` 與 `browser_fill` 自動偵測 `password`、`otp`/`totp`、`api_key` 等敏感欄位並遮罩；`browser_fill` 預設對敏感欄位採 fail-closed 阻斷（引導改用 `browser_wait_for_user` 人工登入），且終端機確認面板隱藏輸入原文並禁止加入白名單；頁面文字、標題與網址皆經 `DefaultRedactionPolicy` 與 `safe_cut_index` 保護後回傳；所有操作與攔截事件均寫入 `agent.log` `[AUDIT] [MCP:browser]` 紀錄。
 - **連線鎖、生命週期與跨平台提示**：透過 `BrowserSessionAdapter` 依 Event Loop 管理非同步鎖、單一分頁關閉時重用既有瀏覽器、支援 `server_lifespan` 自動清理，並以 `UserPromptStrategy` 提供 Windows／macOS／Linux（TTY）跨平台人工確認。
 
 ### 3. 環境變數與配置參數表 (`servers.browser.env`)
@@ -407,6 +407,7 @@ Pocket Agent 的解決方案：
 | :--- | :--- | :--- | :--- |
 | `BROWSER_CDP_URL` | 選填 | `""` | 連接既有 Chromium CDP 遠端除錯位址（如 `http://localhost:9222`）；留空時自動啟動本機 Edge／Chrome。 |
 | `BROWSER_HEADLESS` | 選填 | `"0"` | 設為 `"1"`／`"true"`／`"yes"`／`"on"` 啟用無頭模式（無頭模式下拒絕 `browser_wait_for_user`）。 |
+| `BROWSER_ALLOW_SENSITIVE_FILL` | 選填 | `"false"` | 預設封鎖 `browser_fill` 填入密碼／OTP 等敏感欄位；僅自動化測試帳號情境可設為 `"true"`。 |
 | `BROWSER_ALLOWED_DOMAINS` | 選填 | `""` | 允許存取之網域白名單（逗號分隔，支援精確網域、`*.domain` 與子網域）。 |
 | `BROWSER_ALLOW_PRIVATE_NETWORKS` | 選填 | `"false"` | 設為 `"true"` 才允許存取 RFC 1918／ULA 私有 IP 站點。 |
 | `BROWSER_ALLOW_LOOPBACK` | 選填 | `"false"` | 設為 `"true"` 才允許存取 `localhost`／`127.0.0.1`／`::1`（仍禁止存取使用中之 CDP 除錯埠）。 |

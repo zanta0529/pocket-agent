@@ -42,7 +42,8 @@ servers:
       - browser_list_tabs
     env:
       BROWSER_CDP_URL: "" # 選填：如 "http://localhost:9222"，連接既有瀏覽器（留空則自動啟動 Edge/Chrome）
-      BROWSER_HEADLESS: "0" # 設為 "1"／"true" 啟用無頭模式
+      BROWSER_HEADLESS: "0" # 設為 "1"／"true" 啟用無頭模式；無頭模式下無法使用 browser_wait_for_user 人工登入
+      BROWSER_ALLOW_SENSITIVE_FILL: "false" # 預設封鎖由 AI 填入密碼／OTP 等敏感欄位；僅自動化測試帳號情境可設為 "true"
       BROWSER_ALLOWED_DOMAINS: "" # 選填：允許存取之網域白名單（逗號分隔，如 "example.com,*.corp.local"）
       BROWSER_ALLOW_PRIVATE_NETWORKS: "false" # 設為 "true" 允許存取 RFC1918 / ULA 內網私有 IP
       BROWSER_ALLOW_LOOPBACK: "false" # 設為 "true" 允許存取 localhost / 127.0.0.1 / ::1
@@ -57,6 +58,7 @@ servers:
 | :--- | :--- | :--- |
 | `BROWSER_CDP_URL` | `""` | 連接既有 Chromium CDP 遠端除錯端點；留空時依序嘗試啟動系統 Edge、Chrome 或預設 Chromium |
 | `BROWSER_HEADLESS` | `"0"` | 設為 `"1"`／`"true"`／`"yes"`／`"on"` 啟用無頭模式（無頭模式下會拒絕呼叫 `browser_wait_for_user`） |
+| `BROWSER_ALLOW_SENSITIVE_FILL` | `"false"` | 預設封鎖 `browser_fill` 填入密碼／OTP／機密憑證欄位（強制引導改用 `browser_wait_for_user` 人工輸入）；僅自動化測試帳號情境可設為 `"true"` |
 | `BROWSER_ALLOWED_DOMAINS` | `""` | 允許存取之網域白名單（逗號分隔，支援精確網域、`*.domain` 萬用子網域與子網域匹配，自動正規化尾端點號） |
 | `BROWSER_ALLOW_PRIVATE_NETWORKS` | `"false"` | 設為 `"true"` 才允許存取 RFC 1918／ULA 內網私有 IP 站點（或將網域顯式列入 `BROWSER_ALLOWED_DOMAINS`） |
 | `BROWSER_ALLOW_LOOPBACK` | `"false"` | 設為 `"true"` 才允許存取 `localhost`／`127.0.0.1`／`::1`（仍禁止存取使用中之 CDP 除錯埠） |
@@ -89,7 +91,7 @@ servers:
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
 | `browser_click` | 否 | 點擊指定 `[ref]` 元素，若觸發開啟新分頁會一併提示目前分頁數 | `ref`（必填正整數） |
-| `browser_fill` | 否 | 清空並填入指定 `[ref]` 輸入框（`password`、OTP、API Key 等敏感欄位自動遮罩回顯與稽核） | `ref`（必填正整數）、`text`（必填） |
+| `browser_fill` | 否 | 清空並填入指定 `[ref]` 輸入框（預設封鎖 `password`、OTP、API Key 等敏感欄位；顯式啟用 `BROWSER_ALLOW_SENSITIVE_FILL` 時則自動遮罩回顯與稽核） | `ref`（必填正整數）、`text`（必填） |
 | `browser_select_option` | 否 | 在 `<select>` 下拉選單依 `value` 或 `label` 選取項目 | `ref`（必填正整數）、`value`、`label` |
 | `browser_press` | 否 | 發送鍵盤按鍵（例如 `Enter`、`Tab`、`Escape`、`ArrowDown`） | `key`（必填） |
 | `browser_scroll` | 否 | 向上或向下捲動頁面（像素受 `100` ~ `3000` 有界限制） | `direction`（`up`／`down`）、`amount`（預設 `600`） |
@@ -125,3 +127,13 @@ servers:
 2. **前置 URL 守衛與 SSRF／CDP 端點隔離**：所有讀寫與互動工具在執行動作或 JS 評估**前**皆會先驗證當前頁面網址（非僅在事後檢查），並於 `context.route` 層級攔截跨站子資源請求；嚴格限制 `http`／`https`、封鎖含 Userinfo 混淆網址（包含 `https://@host`）、永久阻擋雲端 Metadata／Link-Local 位址與使用中之 CDP 除錯埠，違規頁面會立即重置為 `about:blank`。
 3. **機密遮罩、零工作區污染與集中稽核**：`browser_snapshot` 與 `browser_fill` 會自動偵測 `password`、`otp`/`totp`、`api_key` 等敏感欄位並以 `********` 遮罩；頁面文字、標題、網址與對話框訊息皆透過 `DefaultRedactionPolicy` 與 `safe_cut_index` 保護，截圖統一存於 `~/.pocket-agent/artifacts/browser_shots/`，所有操作與攔截事件均寫入 `agent.log` 的 `[AUDIT] [MCP:browser]` 紀錄。
 4. **跨平台人工確認與刻意不提供的能力**：`browser_wait_for_user` 在 Windows、macOS 與 Linux／無 GUI 環境分別使用原生效用對話框或底層 TTY 互動提示；基於安全設計，本伺服器**不提供**任意 `browser_evaluate` 工具，亦**不支援**自動繞過 CAPTCHA 或反機器人驗證。
+
+### 登入網站與防範間接外洩提醒
+
+遇需輸入帳號密碼的網站時，請務必透過 `browser_wait_for_user`（於真實瀏覽器視窗親自輸入，須設 `BROWSER_HEADLESS=0`）或 `BROWSER_CDP_URL`（連接已登入的本機瀏覽器）完成登入，確保帳密**不會**寫入 `agent.log`、對話紀錄或傳送至 LLM 供應商。**切勿**直接於 PocketAgent 聊天輸入框貼上真實密碼（即使 `browser_fill` 會阻斷敏感欄位，使用者訊息在送出推論時即已傳送給 LLM API 並進入對話歷史）。
+
+此外，請留意以下三點實務細節以防範間接外洩：
+
+1. **登入後的頁面內容仍會送給 LLM**：使用 `browser_wait_for_user` 登入後，後續呼叫 `browser_get_text` 或 `browser_snapshot` 時，網頁畫面上直接顯示的文字（如右上角帳號／Email、個人資料或內部系統報表）仍會回傳給 LLM 並寫入對話紀錄；`DefaultRedactionPolicy` 僅自動遮罩私鑰、常見 Token 格式與 `password=...` 等鍵值對，不會遮罩一般純文字帳號名稱或非標準格式的機密。
+2. **截圖不會自動打馬賽克**：`browser_screenshot` 會以原始 PNG 存放在 `~/.pocket-agent/artifacts/browser_shots/`（僅存本機，預設不上傳至 LLM）；若手動透過 `/file` 或 `@` 將截圖貼入對話，圖片內容即會傳送給多模態模型。
+3. **機密內網後台建議啟用零落盤保護**：若常使用 `browser` 瀏覽機密內網系統，建議在 `mcp_config.yaml` 的 `servers.browser` 區塊加入 `is_sensitive: true`；啟用後該次對話將標記為敏感會話，結束時不寫入 `~/.pocket-agent/sessions/*.json`。
