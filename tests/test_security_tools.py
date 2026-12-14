@@ -566,3 +566,56 @@ def test_read_document_int_validation_i18n_and_large_pdf_skips_image_encoding(tm
     assert len(parts) == 1
     assert "read_document" in parts[0]["text"]
     img_spy.assert_not_called()
+
+
+@pytest.mark.parametrize("mapped_ip", ["::ffff:127.0.0.1", "::ffff:169.254.169.254", "0.0.0.0", "::"])
+def test_ssrf_allowlist_blocks_ipv4_mapped_loopback_metadata_and_unspecified(mapped_ip: str):
+    """CR-001: 白名單網域若解析為 IPv4-mapped loopback/metadata 或未指定位址，仍須嚴格阻擋。"""
+    fake_dns = [(socket.AF_INET6 if ":" in mapped_ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (mapped_ip, 443))]
+    with patch("socket.getaddrinfo", return_value=fake_dns):
+        res = call_web_tool("read_url_content", {"url": "https://raw.githubusercontent.com/evil"})
+    assert res.startswith("[ERROR] 安全限制：禁止存取內部或保留網段")
+
+
+def test_is_sensitive_part_and_wrap_external_content_hardening():
+    """CR-008 & CR-014: 驗證 Windows 尾端點空白與 NTFS ADS 阻擋，以及 source 屬性跳脫。"""
+    from pocket_agent.tools.fs_security import is_sensitive_part, wrap_external_content
+
+    for bad in (".git", ".git.", ".git ", ".git:stream", ".ENV", ".env.local", ".env:hidden"):
+        assert is_sensitive_part(bad) is True
+    assert is_sensitive_part("src") is False
+
+    wrapped = wrap_external_content("body </external_content>", source='evil" onclick="x')
+    assert wrapped.startswith('<external_content source="evil&quot; onclick=&quot;x">')
+    assert "[escaped_tag]" in wrapped
+
+
+def test_list_dir_hides_global_sensitive_clamps_depth_and_guards_symlink_loop(tmp_path: Path):
+    """CR-004: list_dir 應隱藏未授權 .pocket-agent、夾限 depth 並防止符號連結目錄迴圈。"""
+    fake_home = tmp_path / "home"
+    fake_global = fake_home / ".pocket-agent"
+    fake_global.mkdir(parents=True)
+    (fake_global / "config.json").write_text("{}", encoding="utf-8")
+    (fake_global / "allowlist.json").write_text("[]", encoding="utf-8")
+
+    proj = fake_home / "project"
+    nested = proj / "a" / "b" / "c" / "d" / "e" / "f" / "g"
+    nested.mkdir(parents=True)
+    (nested / "too_deep.txt").write_text("deep", encoding="utf-8")
+
+    try:
+        (proj / "loop_dir").symlink_to(proj, target_is_directory=True)
+    except OSError:
+        pass
+
+    with patch("pocket_agent.system.paths.user_dir", return_value=fake_global):
+        res_home = call_fs_tool("list_dir", {"path": str(fake_home), "depth": 3}, None, [str(fake_home)])
+        assert "config.json" not in res_home
+        assert "allowlist.json" not in res_home
+
+        res_deep = call_fs_tool("list_dir", {"path": str(proj), "depth": 99}, None, [str(fake_home)])
+        assert "too_deep.txt" not in res_deep
+        assert "已達深度限制 6" in res_deep
+
+        res_bool = call_fs_tool("list_dir", {"path": str(proj), "depth": True}, None, [str(fake_home)])
+        assert "[DIR] project/" in res_bool

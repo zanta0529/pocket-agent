@@ -19,7 +19,7 @@ from pocket_agent.system.constants import (
     PATH_COMPLETION_SCAN_BUDGET_SEC,
 )
 from pocket_agent.system.i18n import t
-from pocket_agent.tools.fs import score_fuzzy_filename
+from pocket_agent.tools.fs_search import score_fuzzy_filename
 from pocket_agent.tools.workspace_paths import WorkspacePathEntry, WorkspaceScanResult, scan_workspace_paths
 
 QUOTE = chr(34)

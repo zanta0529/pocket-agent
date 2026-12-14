@@ -27,7 +27,7 @@ from pocket_agent.system.constants import (
     REPO_MAP_PAGERANK_MAX_FILES,
 )
 from pocket_agent.system.paths import user_dir
-from pocket_agent.tools.fs import iter_workspace_files
+from pocket_agent.tools.fs_search import iter_workspace_files
 
 log = logging.getLogger("pocket-agent")
 

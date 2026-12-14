@@ -15,12 +15,11 @@ from pocket_agent.system.constants import (
     PATH_COMPLETION_SCAN_BUDGET_SEC,
     USER_DATA_DIR_NAME,
 )
-from pocket_agent.tools.fs import (
+from pocket_agent.tools.fs_search import _SEARCH_EXCLUDED_DIRS, resolve_workspace_roots
+from pocket_agent.tools.fs_security import (
     _ALLOWED_GLOBAL_SUBDIRS,
-    _SEARCH_EXCLUDED_DIRS,
     _get_ignore_spec,
     is_sensitive_part,
-    resolve_workspace_roots,
     validate_safe_path,
 )
 

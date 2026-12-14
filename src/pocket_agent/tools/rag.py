@@ -15,12 +15,12 @@ from pocket_agent.system.constants import (
 )
 from pocket_agent.system.i18n import t
 from pocket_agent.system.paths import format_display_path
-from pocket_agent.tools.fs import (
+from pocket_agent.tools.fs_search import (
     iter_workspace_files,
     read_text_file_safe,
     resolve_workspace_roots,
-    wrap_external_content,
 )
+from pocket_agent.tools.fs_security import wrap_external_content
 from pocket_agent.tools.search_index import ScannedFile, SearchCandidateIndex, default_search_index
 
 log = logging.getLogger("pocket-agent")

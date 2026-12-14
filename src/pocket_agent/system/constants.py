@@ -53,6 +53,10 @@ DB_AUTOINC_WARN_RATIO = 0.75  # 自動遞增 (AUTO_INCREMENT / IDENTITY) 欄位�
 # 控制原生檔案工具 (fs.py) 的檢索精度、預設切片與筆數限制。
 # ==============================================================================
 DEFAULT_READ_FILE_LINES = 500  # read_file 單次讀取的預設最大行數
+LIST_DIR_DEFAULT_DEPTH = 2  # list_dir 預設目錄展開深度
+LIST_DIR_MAX_DEPTH = 6  # list_dir 單次允許最大目錄展開深度（防深層樹 DoS）
+LIST_DIR_MAX_ENTRIES = 500  # list_dir 單次最多列舉項目數上限
+SCRATCH_NOTE_MAX_CHARS = 500_000  # write_scratch_note 單次寫入內容最大字元上限
 DEFAULT_SEARCH_MAX_RESULTS = 100  # search_files 檔名或關鍵字檢索最多回傳筆數
 DEFAULT_SEARCH_LINE_MAX_CHARS = 500  # search_files 全文檢索單行命中顯示的最大字元上限
 TIME_MACHINE_BACKUP_MAX_BYTES = 20 * 1024 * 1024  # 20 MB: 檔案修改前時光機備份上限

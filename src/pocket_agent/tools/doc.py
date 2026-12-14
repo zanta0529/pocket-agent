@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 
 from pocket_agent.core.cancellation import check_cancelled
 from pocket_agent.system.i18n import t
-from pocket_agent.tools.fs import evaluate_fs_confirmation, validate_safe_path
+from pocket_agent.tools.fs_security import evaluate_fs_confirmation, validate_safe_path
 from pocket_agent.tools.image import next_available_path
 
 OUTPUT_DIR = Path("generated_files")

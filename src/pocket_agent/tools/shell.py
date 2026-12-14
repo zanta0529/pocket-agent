@@ -30,7 +30,7 @@ from pocket_agent.system.constants import (
 )
 from pocket_agent.system.i18n import t
 from pocket_agent.system.permissions import CommandVerdict, classify_command_safety
-from pocket_agent.tools.fs import escape_external_content_tags, extract_refusal_instruction
+from pocket_agent.tools.fs_security import escape_external_content_tags, extract_refusal_instruction
 
 log = logging.getLogger("pocket-agent")
 

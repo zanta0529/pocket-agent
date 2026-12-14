@@ -770,3 +770,93 @@ def test_fs_tool_handlers_cover_all_fs_tools_and_reject_unknown(tmp_path: Path):
         workspace_dirs=[str(tmp_path)],
     )
     assert res_unknown == "[ERROR] 未知的工具名稱: nonexistent_fs_tool"
+
+
+def test_fs_preserves_line_endings_and_shows_full_display_path_in_confirm(tmp_path: Path, monkeypatch):
+    """CR-005 & CR-009: 寫入/附加/替換須保留原檔換行風格，且確認提示須顯示完整相對路徑。"""
+    monkeypatch.chdir(tmp_path)
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    lf_file = sub / "lf.py"
+    crlf_file = sub / "crlf.py"
+    lf_file.write_bytes(b"a = 1\nb = 2\n")
+    crlf_file.write_bytes(b"a = 1\r\nb = 2\r\n")
+
+    prompts: list[str] = []
+
+    def _confirm(msg: str) -> bool:
+        prompts.append(msg)
+        return True
+
+    ws = [str(tmp_path)]
+    assert call_fs_tool("append_to_file", {"path": str(lf_file), "content": "c = 3\n"}, _confirm, ws).startswith(
+        "[SUCCESS]"
+    )
+    assert b"\r\n" not in lf_file.read_bytes()
+
+    assert call_fs_tool(
+        "replace_file_content",
+        {"path": str(lf_file), "target": "b = 2", "replacement": "b = 20"},
+        _confirm,
+        ws,
+    ).startswith("[SUCCESS]")
+    assert b"\r\n" not in lf_file.read_bytes()
+
+    assert call_fs_tool(
+        "replace_file_content",
+        {"path": str(crlf_file), "target": "b = 2", "replacement": "b = 20"},
+        _confirm,
+        ws,
+    ).startswith("[SUCCESS]")
+    assert crlf_file.read_bytes() == b"a = 1\r\nb = 20\r\n"
+
+    new_lf = sub / "new_lf.py"
+    assert call_fs_tool("write_to_file", {"path": str(new_lf), "content": "x = 1\ny = 2\n"}, _confirm, ws).startswith(
+        "[SUCCESS]"
+    )
+    assert new_lf.read_bytes() == b"x = 1\ny = 2\n"
+
+    assert any("pkg" in p and "lf.py" in p for p in prompts[:2])
+
+
+def test_fs_write_validation_read_args_and_schema_name(tmp_path: Path):
+    """CR-010, CR-011 & CR-013: 驗證寫入參數檢查、read_file 參數邊界與 schema 工具名稱。"""
+    from pocket_agent.tools.fs import FS_TOOLS
+
+    read_schema = next(item for item in FS_TOOLS if item["name"] == "read_file")
+    assert "search_files" in read_schema["description"]
+    assert "grep_search" not in read_schema["description"]
+
+    target = tmp_path / "sample.txt"
+    target.write_text("line1\nline2\n", encoding="utf-8")
+    folder = tmp_path / "dir_target"
+    folder.mkdir()
+    confirm_calls: list[str] = []
+    ws = [str(tmp_path)]
+
+    res_none = call_fs_tool(
+        "write_to_file",
+        {"path": str(target), "content": None, "overwrite": True},
+        lambda m: (confirm_calls.append(m), True)[1],
+        ws,
+    )
+    assert res_none.startswith("[ERROR]")
+    assert target.read_text(encoding="utf-8") == "line1\nline2\n"
+
+    res_dir = call_fs_tool(
+        "append_to_file",
+        {"path": str(folder), "content": "x"},
+        lambda m: (confirm_calls.append(m), True)[1],
+        ws,
+    )
+    assert res_dir.startswith("[ERROR]")
+    assert confirm_calls == []
+
+    res_bool = call_fs_tool("read_file", {"path": str(target), "start_line": True}, None, ws)
+    assert res_bool.startswith("[ERROR]")
+
+    res_inv = call_fs_tool("read_file", {"path": str(target), "start_line": 5, "end_line": 2}, None, ws)
+    assert res_inv.startswith("[ERROR]")
+
+    res_oob = call_fs_tool("read_file", {"path": str(target), "start_line": 99}, None, ws)
+    assert "超出檔案總行數" in res_oob

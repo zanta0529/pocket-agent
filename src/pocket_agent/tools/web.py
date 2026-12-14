@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 
+from pocket_agent.core.cancellation import OperationCancelled, check_cancelled
 from pocket_agent.system.constants import (
     DEFAULT_ALLOWED_SSRF_DOMAINS,
     DEFAULT_MAX_REDIRECTS,
@@ -18,7 +19,7 @@ from pocket_agent.system.constants import (
     DEFAULT_WEB_STREAM_CHUNK_BYTES,
     MAX_RESPONSE_BYTES,
 )
-from pocket_agent.tools.fs import wrap_external_content
+from pocket_agent.tools.fs_security import escape_external_content_tags, wrap_external_content
 
 log = logging.getLogger("pocket-agent")
 
@@ -38,6 +39,7 @@ _DEFAULT_HEADERS: dict[str, str] = {
 }
 
 _BLOCK_TAGS = frozenset({"br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article"})
+_IGNORED_HTML_TAGS = frozenset({"script", "style", "noscript", "svg", "template"})
 
 WEB_TOOLS = [
     {
@@ -75,7 +77,7 @@ def is_web_tool(name: str) -> bool:
 
 def is_soft_web_error(result: object) -> bool:
     """判斷是否為外部網站回傳的軟性狀態錯誤（如 HTTP 404/403/410），避免觸發工具系統連續崩潰熔斷。"""
-    if not isinstance(result, str):
+    if not isinstance(result, str) or not result.startswith("[ERROR]"):
         return False
     return any(code in result for code in ("HTTP 404", "HTTP 403", "HTTP 410"))
 
@@ -110,13 +112,71 @@ def _extract_ddg_link(raw_href: str) -> str:
     return link
 
 
+class _DDGResultParser(HTMLParser):
+    """線性掃描 DuckDuckGo HTML 搜尋結果，避免跨筆錯配與正規回溯。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pairs: list[tuple[str, str]] = []
+        self._current_url: str | None = None
+        self._snippet_a_depth = 0
+        self._snippet_buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "a":
+            return
+        if self._snippet_a_depth > 0:
+            self._snippet_a_depth += 1
+            return
+        attr_map = dict(attrs)
+        classes = set((attr_map.get("class") or "").split())
+        if "result__url" in classes:
+            href = (attr_map.get("href") or "").strip()
+            if href:
+                self._current_url = href
+        elif "result__snippet" in classes:
+            self._snippet_a_depth = 1
+            self._snippet_buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._snippet_a_depth > 0:
+            self._snippet_a_depth -= 1
+            if self._snippet_a_depth == 0:
+                snippet = " ".join("".join(self._snippet_buf).split())
+                if self._current_url:
+                    self.pairs.append((self._current_url, snippet))
+                    self._current_url = None
+                self._snippet_buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._snippet_a_depth > 0:
+            self._snippet_buf.append(data)
+
+
+def _parse_ddg_html(html_text: str, max_results: int) -> list[str]:
+    """解析 DuckDuckGo HTML 結果為格式化摘要清單。"""
+    parser = _DDGResultParser()
+    parser.feed(html_text)
+    parser.close()
+    results: list[str] = []
+    for i, (raw_url, snippet_text) in enumerate(parser.pairs[:max_results]):
+        link = _extract_ddg_link(raw_url)
+        results.append(f"{i + 1}. {snippet_text}\n   URL: {link}")
+    return results
+
+
 def _search_ddg_snippets(
     query: str,
     headers: dict,
     max_results: int = DEFAULT_WEB_SEARCH_MAX_RESULTS,
 ) -> tuple[list[str], str | None]:
     """向 DuckDuckGo HTML 介面查詢並解析前 max_results 筆結果。回傳 (結果列表, 錯誤訊息或 None)。"""
+    check_cancelled()
     url = "https://html.duckduckgo.com/html/"
+    body = b""
+    content_type = "text/html"
+    curl_error: Exception | None = None
+
     try:
         from curl_cffi import requests as c_requests
 
@@ -126,51 +186,42 @@ def _search_ddg_snippets(
             headers=headers,
             impersonate="chrome",
             timeout=DEFAULT_NETWORK_TIMEOUT_SEC,
+            allow_redirects=False,
+            stream=True,
         )
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+            body, _ = _read_limited(resp.iter_content(chunk_size=DEFAULT_WEB_STREAM_CHUNK_BYTES))
+            content_type = str(resp.headers.get("content-type", "text/html"))
+        finally:
+            resp.close()
+    except OperationCancelled:
+        raise
     except Exception as curl_e:
+        curl_error = curl_e
         log.debug("search_web: curl_cffi 失敗，降級 httpx: %s", curl_e)
         try:
-            resp = httpx.post(
-                url,
-                data={"q": query},
-                headers=headers,
-                follow_redirects=False,
-                timeout=DEFAULT_NETWORK_TIMEOUT_SEC,
-            )
-            resp.raise_for_status()
+            with httpx.Client(timeout=DEFAULT_NETWORK_TIMEOUT_SEC, follow_redirects=False) as client:
+                with client.stream("POST", url, data={"q": query}, headers=headers) as resp:
+                    resp.raise_for_status()
+                    body, _ = _read_limited(resp.iter_bytes())
+                    content_type = str(resp.headers.get("content-type", "text/html"))
+        except OperationCancelled:
+            raise
         except httpx.HTTPError as httpx_e:
             err = (
-                f"[ERROR] 網路操作失敗 (curl_cffi: {curl_e} | httpx: {httpx_e})\n\n"
+                f"[ERROR] 網路操作失敗 (curl_cffi: {curl_error} | httpx: {httpx_e})\n\n"
                 "(提示：如果您頻繁被擋，可以嘗試使用 Browser 等其他工具)"
             )
             return [], err
 
-    html = resp.text
-    results: list[str] = []
-    pair_matches = re.findall(
-        r'<a class="result__url" href="([^"]+)">.*?<a class="result__snippet[^>]*>(.*?)</a>',
-        html,
-        re.DOTALL,
-    )
-    if pair_matches:
-        for i, (raw_url, raw_snippet) in enumerate(pair_matches[:max_results]):
-            text = _strip_html(raw_snippet).strip()
-            link = _extract_ddg_link(raw_url)
-            results.append(f"{i + 1}. {text}\n   URL: {link}")
-    else:
-        snippets = re.findall(r'<a class="result__snippet[^>]*>(.*?)</a>', html, re.DOTALL)
-        urls = re.findall(r'<a class="result__url" href="([^"]+)">', html)
-        for i in range(min(len(snippets), max_results, len(urls))):
-            text = _strip_html(snippets[i]).strip()
-            link = _extract_ddg_link(urls[i])
-            results.append(f"{i + 1}. {text}\n   URL: {link}")
-
-    return results, None
+    html_text = _decode_body(body, content_type)
+    return _parse_ddg_html(html_text, max_results), None
 
 
 def _format_404_fallback(url: str, headers: dict) -> str:
-    """當讀取網址遭遇 HTTP 404 時，自動以網址關鍵字檢索相近頁面並回傳導航建議。"""
+    """當讀取網址遭遇 HTTP 404 時，自動以網址關鍵字檢索相近頁面並包裹 <external_content>。"""
+    check_cancelled()
     fallback_query = _build_404_fallback_query(url)
     hint = (
         "\n\n[提示] 目標網頁不存在或路徑已改版。請優先使用 `search_web` 取得真實存在的網址，"
@@ -181,15 +232,18 @@ def _format_404_fallback(url: str, headers: dict) -> str:
     try:
         results, err = _search_ddg_snippets(fallback_query, headers, max_results=DEFAULT_WEB_FALLBACK_MAX_RESULTS)
         if not err and results:
-            joined = "\n\n".join(results)
-            return f"\n\n[404 自動退避檢索] 系統已自動以「{fallback_query}」搜尋該站點相近頁面：\n\n{joined}{hint}"
+            safe_query = escape_external_content_tags(fallback_query)
+            wrapped_results = wrap_external_content("\n\n".join(results))
+            return f"\n\n[404 自動退避檢索] 系統已自動以「{safe_query}」搜尋該站點相近頁面：\n\n{wrapped_results}{hint}"
+    except OperationCancelled:
+        raise
     except Exception as e:
         log.debug("404 fallback search failed: %s", e)
     return hint
 
 
 class _MLStripper(HTMLParser):
-    """簡易 HTML 純文字抽取器，略過 script/style 並在區塊標籤補換行。"""
+    """簡易 HTML 純文字抽取器，略過腳本/樣式標籤並在區塊標籤補換行。"""
 
     def __init__(self) -> None:
         super().__init__()
@@ -197,13 +251,13 @@ class _MLStripper(HTMLParser):
         self.ignored_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("script", "style"):
+        if tag in _IGNORED_HTML_TAGS:
             self.ignored_depth += 1
         elif self.ignored_depth == 0 and tag in _BLOCK_TAGS:
             self.text.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style") and self.ignored_depth > 0:
+        if tag in _IGNORED_HTML_TAGS and self.ignored_depth > 0:
             self.ignored_depth -= 1
         elif self.ignored_depth == 0 and tag in _BLOCK_TAGS:
             self.text.append("\n")
@@ -220,6 +274,7 @@ def _strip_html(html_str: str) -> str:
     """簡易移除 HTML 標籤並抽取純文字 (避免 bs4 依賴)"""
     s = _MLStripper()
     s.feed(html_str)
+    s.close()
     text = s.get_data()
     return re.sub(r"\n\s*\n", "\n\n", text).strip()
 
@@ -233,11 +288,19 @@ class _BlockedAddressError(Exception):
     """目標位址屬於內部或保留網段。"""
 
 
+def _normalize_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """展開 IPv4-mapped IPv6 位址，確保與原生 IPv4 套用一致的安全檢查。"""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """判斷位址是否非公開（含私有、loopback、link-local、保留、未指定、CGNAT、IPv4-mapped 內網）。"""
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return (not ip.is_global) or ip.is_multicast
+    norm = _normalize_ip(ip)
+    return (not norm.is_global) or norm.is_multicast
 
 
 def _is_allowed_domain(hostname: str) -> bool:
@@ -245,16 +308,18 @@ def _is_allowed_domain(hostname: str) -> bool:
     if not hostname:
         return False
     host_lower = hostname.lower().strip(".")
-    allowed_list = list(DEFAULT_ALLOWED_SSRF_DOMAINS)
+    allowed_list = [d.strip().strip(".").lower() for d in DEFAULT_ALLOWED_SSRF_DOMAINS if d.strip().strip(".")]
     try:
         from pocket_agent.system.config import config
 
         custom = config.get("web.ssrf_allowed_domains")
         if custom:
             if isinstance(custom, str):
-                allowed_list.extend(d.strip().lower() for d in custom.split(",") if d.strip())
+                entries = [d.strip().strip(".").lower() for d in custom.split(",")]
+                allowed_list.extend(d for d in entries if d)
             elif isinstance(custom, (list, tuple, set)):
-                allowed_list.extend(str(d).strip().lower() for d in custom if str(d).strip())
+                entries = [str(d).strip().strip(".").lower() for d in custom]
+                allowed_list.extend(d for d in entries if d)
     except Exception:
         pass
 
@@ -267,7 +332,7 @@ def _is_allowed_domain(hostname: str) -> bool:
 def _resolve_public_ip(hostname: str, port: int) -> str:
     """解析主機名稱（IPv4 與 IPv6），所有結果皆須為公開位址，回傳第一個供固定連線使用。
 
-    若環境解析為內部/保留位址，但主機名稱符合受信任白名單，且非本機 loopback / link-local，則予以放行。
+    若環境解析為內部/保留位址，但主機名稱符合受信任白名單，且非本機 loopback / link-local / 未指定位址，則予以放行。
     """
     if not hostname:
         raise ValueError("缺少主機名稱")
@@ -277,9 +342,10 @@ def _resolve_public_ip(hostname: str, port: int) -> str:
     for info in infos:
         ip_str = str(info[4][0]).split("%")[0]
         ip_obj = ipaddress.ip_address(ip_str)
+        norm_ip = _normalize_ip(ip_obj)
         if _is_blocked_ip(ip_obj):
-            # 高風險本機 loopback、link-local (雲端 metadata) 絕不放行
-            if ip_obj.is_loopback or ip_obj.is_link_local:
+            # 高風險本機 loopback、link-local (雲端 metadata) 與未指定位址絕不放行
+            if norm_ip.is_loopback or norm_ip.is_link_local or norm_ip.is_unspecified:
                 raise _BlockedAddressError(f"{hostname} -> {ip_str}")
             if is_allowed:
                 log.info("SSRF 豁免白名單網域: %s -> %s (企業代理/內網解析)", hostname, ip_str)
@@ -295,6 +361,7 @@ def _read_limited(chunks) -> tuple[bytes, bool]:
     """從區塊迭代器讀取資料，超過 MAX_RESPONSE_BYTES 即截斷。回傳 (內容, 是否被截斷)。"""
     buf = bytearray()
     for chunk in chunks:
+        check_cancelled()
         buf.extend(chunk)
         if len(buf) > MAX_RESPONSE_BYTES:
             return bytes(buf[:MAX_RESPONSE_BYTES]), True
@@ -312,11 +379,30 @@ def _decode_body(body: bytes, content_type: str) -> str:
     return body.decode("utf-8", errors="replace")
 
 
+def _is_timeout_error(exc: BaseException) -> bool:
+    """判斷網路例外是否為連線或讀取逾時，避免重覆降級重試導致逾時加倍。"""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return True
+    detail = f"{type(exc).__name__} {exc}".lower()
+    return "timed out" in detail or "timeout" in detail
+
+
+def _build_curl_resolve(host: str, port: int, ip: str) -> list[str] | None:
+    """為 curl_cffi 建置固定 IP 解析清單，若 host 本身為 IP 字面值則回傳 None。"""
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        ip_literal = f"[{ip}]" if ":" in ip else ip
+        return [f"{host}:{port}:{ip_literal}"]
+
+
 def _fetch_pinned(url: str, ip: str, headers: dict) -> tuple[int, dict, bytes, bool, bool]:
     """以已驗證的 IP 連線（避免 DNS rebinding），串流讀取並限制大小。
 
     回傳 (狀態碼, 小寫鍵標頭, 內容, 是否截斷, curl_cffi 是否缺套件)。
     """
+    check_cancelled()
     parsed = urlparse(url)
     host = parsed.hostname or ""
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -330,21 +416,28 @@ def _fetch_pinned(url: str, ip: str, headers: dict) -> tuple[int, dict, bytes, b
 
     if c_requests is not None:
         try:
-            resp = c_requests.get(
-                url,
-                headers=headers,
-                impersonate="chrome",
-                timeout=DEFAULT_NETWORK_TIMEOUT_SEC,
-                allow_redirects=False,
-                stream=True,
-                resolve=[f"{host}:{port}:{ip}"],
-            )
+            curl_kwargs: dict = {
+                "headers": headers,
+                "impersonate": "chrome",
+                "timeout": DEFAULT_NETWORK_TIMEOUT_SEC,
+                "allow_redirects": False,
+                "stream": True,
+                "proxies": {"http": "", "https": ""},
+            }
+            resolve_list = _build_curl_resolve(host, port, ip)
+            if resolve_list is not None:
+                curl_kwargs["resolve"] = resolve_list
+            resp = c_requests.get(url, **curl_kwargs)
             try:
                 body, truncated = _read_limited(resp.iter_content(chunk_size=DEFAULT_WEB_STREAM_CHUNK_BYTES))
             finally:
                 resp.close()
             return resp.status_code, {k.lower(): v for k, v in resp.headers.items()}, body, truncated, False
+        except OperationCancelled:
+            raise
         except Exception as e:
+            if _is_timeout_error(e):
+                raise OSError(f"連線逾時: {e}") from e
             log.debug("curl_cffi 請求失敗，改用 httpx: %s", e)
 
     ip_host = f"[{ip}]" if ":" in ip else ip
@@ -363,16 +456,50 @@ def _fetch_pinned(url: str, ip: str, headers: dict) -> tuple[int, dict, bytes, b
             return r.status_code, {k.lower(): v for k, v in r.headers.items()}, body, truncated, curl_missing
 
 
+def _extract_response_text(body: bytes, content_type: str, truncated: bool) -> tuple[str | None, bool, str | None]:
+    """依回應 Content-Type 分流為 PDF 擷取、二進位阻擋或純文字/HTML 抽取。"""
+    ct_lower = content_type.lower()
+    is_pdf = "application/pdf" in ct_lower or body.startswith(b"%PDF-")
+
+    if is_pdf:
+        from pocket_agent.tools.document import extract_pdf_bytes_text
+
+        try:
+            pdf_text, total_pages, _, _ = extract_pdf_bytes_text(body)
+        except OperationCancelled:
+            raise
+        except Exception as e:
+            return None, True, f"[ERROR] 遠端 PDF 解析失敗: {e}"
+        header = f"[遠端 PDF 文件，共 {total_pages} 頁]"
+        if truncated:
+            header += f"（原始下載已達 {MAX_RESPONSE_BYTES:,} 位元組上限，內容可能不完整）"
+        return f"{header}\n{pdf_text}".strip(), True, None
+
+    if _is_binary_response(ct_lower, body):
+        ct_label = content_type or "unknown"
+        return (
+            None,
+            False,
+            f"[ERROR] 目標網址回傳非純文字二進位內容 (Content-Type: {ct_label})，無法以網頁純文字工具直接閱讀。",
+        )
+
+    text = _decode_body(body, content_type)
+    if "text/html" in ct_lower or "application/xhtml+xml" in ct_lower:
+        text = _strip_html(text)
+    return text, False, None
+
+
 def _read_url(url: str, headers: dict) -> str:
     """讀取網址內容：逐跳驗證公開位址、固定 IP 連線、限制大小，並跳脫隔離標籤。"""
-    warning_msg = ""
     current_url = url
     status = 0
     resp_headers: dict = {}
     body = b""
     truncated = False
+    logged_curl_missing = False
 
     for _ in range(MAX_REDIRECTS + 1):
+        check_cancelled()
         parsed = urlparse(current_url)
         if parsed.scheme not in ("http", "https"):
             return "[ERROR] 僅支援 http / https 網址"
@@ -389,58 +516,38 @@ def _read_url(url: str, headers: dict) -> str:
 
         try:
             status, resp_headers, body, truncated, curl_missing = _fetch_pinned(current_url, ip, headers)
+        except OperationCancelled:
+            raise
         except (httpx.HTTPError, OSError) as e:
-            return f"[ERROR] 網路操作失敗: {e}{warning_msg}"
-        if curl_missing and not warning_msg:
-            warning_msg = (
-                "\n\n(提示：強烈建議使用 run_command 執行 pip install curl_cffi，"
-                "以模擬真實瀏覽器指紋，避免遭遇 403 Forbidden)"
-            )
+            return f"[ERROR] 網路操作失敗: {e}"
+        if curl_missing and not logged_curl_missing:
+            logged_curl_missing = True
+            log.info("curl_cffi 未安裝，read_url_content 已降級使用 httpx")
 
         if status in _REDIRECT_CODES:
             location = resp_headers.get("location")
             if not location:
                 if not body:
-                    return f"[ERROR] 網路操作失敗: HTTP {status} (缺少 Location 標頭){warning_msg}"
+                    return f"[ERROR] 網路操作失敗: HTTP {status} (缺少 Location 標頭)"
                 break
             current_url = urljoin(current_url, location)
             continue
 
         if status == 404:
             fallback_block = _format_404_fallback(current_url, headers)
-            return f"[ERROR] 網路操作失敗: HTTP 404{fallback_block}{warning_msg}"
+            return f"[ERROR] 網路操作失敗: HTTP 404{fallback_block}"
 
         if status >= 400:
-            return f"[ERROR] 網路操作失敗: HTTP {status}{warning_msg}"
+            return f"[ERROR] 網路操作失敗: HTTP {status}"
         break
     else:
-        return f"[ERROR] 重新導向次數過多{warning_msg}"
+        return "[ERROR] 重新導向次數過多"
 
     content_type = resp_headers.get("content-type", "")
-    ct_lower = content_type.lower()
-    is_pdf = "application/pdf" in ct_lower or body.startswith(b"%PDF-")
-
-    if is_pdf:
-        from pocket_agent.tools.document import extract_pdf_bytes_text
-
-        try:
-            pdf_text, total_pages, _, _ = extract_pdf_bytes_text(body)
-        except Exception as e:
-            return f"[ERROR] 遠端 PDF 解析失敗: {e}{warning_msg}"
-        header = f"[遠端 PDF 文件，共 {total_pages} 頁]"
-        if truncated:
-            header += f"（原始下載已達 {MAX_RESPONSE_BYTES:,} 位元組上限，內容可能不完整）"
-        text = f"{header}\n{pdf_text}".strip()
-    elif _is_binary_response(ct_lower, body):
-        ct_label = content_type or "unknown"
-        return (
-            f"[ERROR] 目標網址回傳非純文字二進位內容 (Content-Type: {ct_label})，"
-            f"無法以網頁純文字工具直接閱讀。{warning_msg}"
-        )
-    else:
-        text = _decode_body(body, content_type)
-        if "text/html" in ct_lower:
-            text = _strip_html(text)
+    text, is_pdf, err_msg = _extract_response_text(body, content_type, truncated)
+    if err_msg is not None:
+        return err_msg
+    assert text is not None
 
     # 限制長度避免爆 Context
     max_len = DEFAULT_WEB_CONTENT_MAX_CHARS
@@ -450,7 +557,7 @@ def _read_url(url: str, headers: dict) -> str:
     elif truncated and not is_pdf:
         inner = text + f"\n\n... (回應超過 {MAX_RESPONSE_BYTES} 位元組，已截斷)"
 
-    return wrap_external_content(inner + warning_msg)
+    return wrap_external_content(inner)
 
 
 _BINARY_CONTENT_PREFIXES = ("image/", "audio/", "video/", "font/")
@@ -484,7 +591,8 @@ def call_web_tool(name: str, args: dict) -> str:
         headers = dict(_DEFAULT_HEADERS)
 
         if name == "search_web":
-            query = args.get("query", "")
+            raw_query = args.get("query")
+            query = raw_query.strip() if isinstance(raw_query, str) else ""
             if not query:
                 return "[ERROR] 缺少必填參數 'query'"
 
@@ -497,13 +605,17 @@ def call_web_tool(name: str, args: dict) -> str:
             return wrap_external_content("搜尋結果 (DuckDuckGo)：\n\n" + "\n\n".join(results))
 
         elif name == "read_url_content":
-            url = args.get("url", "")
+            raw_url = args.get("url")
+            url = raw_url.strip() if isinstance(raw_url, str) else ""
             if not url:
                 return "[ERROR] 缺少必填參數 'url'"
             return _read_url(url, headers)
 
         return f"[ERROR] 未知的工具名稱: {name}"
 
+    except OperationCancelled as e:
+        log.info("Web Tool %s 已取消: %s", name, e)
+        return f"[ERROR] {e}"
     except Exception as e:
         log.info(f"Web Tool {name} 執行失敗: {e}")
         return f"[ERROR] 網路操作失敗: {e}"

@@ -541,3 +541,29 @@ def test_search_index_rebuilds_legacy_float_schema_and_completes_within_budget(t
         assert conn.execute("SELECT COUNT(*) FROM file_meta WHERE indexed_complete = 0").fetchone()[0] == 0
     for i, p in enumerate(files):
         assert p.read_text(encoding="utf-8") == f"TOKEN_ITEM_{i} = 'ok'\n"
+
+
+def test_search_files_allows_build_ancestor_root_and_reports_scan_truncation(tmp_path: Path, monkeypatch) -> None:
+    """CR-003 & CR-012: 上層祖先目錄名為 build 不應誤殺工作區搜尋，且達掃描上限時應提示。"""
+    from pocket_agent.tools import fs_search, fs_security
+
+    # Stage 2 匯出對齊確認
+    assert fs.validate_safe_path is fs_security.validate_safe_path
+    assert fs.iter_workspace_files is fs_search.iter_workspace_files
+
+    proj = tmp_path / "build" / "my_app"
+    (proj / "src").mkdir(parents=True)
+    (proj / "build").mkdir(parents=True)
+    (proj / "src" / "main.py").write_text("FIND_ME_ANCESTOR = 1\n", encoding="utf-8")
+    (proj / "build_script").write_text("FIND_ME_ANCESTOR = 2\n", encoding="utf-8")
+    (proj / "build" / "out.txt").write_text("FIND_ME_ANCESTOR = 3\n", encoding="utf-8")
+
+    monkeypatch.chdir(proj)
+    res = fs.call_fs_tool("search_files", {"query": "FIND_ME_ANCESTOR"}, on_confirm=None, workspace_dirs=[str(proj)])
+    assert "main.py:1:" in res
+    assert "build_script:1:" in res
+    assert "out.txt" not in res
+
+    monkeypatch.setattr(fs_search, "iter_workspace_files", lambda *a, **kw: ([], True))
+    res_trunc = fs.call_fs_tool("search_files", {"query": "ANY"}, on_confirm=None, workspace_dirs=[str(proj)])
+    assert "單次掃描上限" in res_trunc

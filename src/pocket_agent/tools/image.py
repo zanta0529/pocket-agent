@@ -17,7 +17,7 @@ from pocket_agent.core.cancellation import check_cancelled, run_sync
 from pocket_agent.system.auth import get_model, get_provider_client
 from pocket_agent.system.constants import MAX_IMAGE_INPUT_BYTES, MAX_IMAGE_INPUT_COUNT, PROVIDER_OPENAI
 from pocket_agent.system.i18n import t
-from pocket_agent.tools.fs import is_sensitive_part, validate_safe_path
+from pocket_agent.tools.fs_security import is_sensitive_part, validate_safe_path
 
 # gpt-image-2 支援的參數
 VALID_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536"}

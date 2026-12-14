@@ -12,7 +12,7 @@ from pocket_agent.system.constants import (
     TOOL_NOT_FOUND_PREFIX,
 )
 from pocket_agent.system.i18n import t
-from pocket_agent.tools.fs import validate_safe_path, wrap_external_content
+from pocket_agent.tools.fs_security import validate_safe_path, wrap_external_content
 
 log = logging.getLogger("pocket-agent")
 
