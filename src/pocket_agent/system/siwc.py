@@ -279,9 +279,7 @@ def _login(on_auth_url=None, cancel_event=None) -> dict:
         verify=auth._SSL_VERIFY,
     )
     if resp.status_code != 200:
-        err_msg = _format_siwc_token_error(resp)
-        log.warning("SIWC token exchange failed: %s", err_msg)
-        raise SiwcError(err_msg)
+        raise SiwcError(_format_siwc_token_error(resp))
     token = resp.json()
 
     jwks_resp = httpx.get(SIWC_JWKS_URL, timeout=SIWC_MODELS_TIMEOUT_SEC, verify=auth._SSL_VERIFY)
