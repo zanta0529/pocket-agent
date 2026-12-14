@@ -16,9 +16,13 @@ async def browser_snapshot(selector: str = "") -> str:
     可選傳入 CSS selector 聚焦特定區域。"""
     clean_selector = (selector or "").strip()
     try:
-        page = await browser_session.ensure_allowed_page("browser_snapshot")
-        state = await browser_session.page_state(page, tool_name="browser_snapshot")
-        raw_result = await page.evaluate(DEFAULT_SNAPSHOT_JS, clean_selector or None)
+        async with browser_session.page_operation("browser_snapshot") as page:
+            state = await browser_session.page_state(
+                page,
+                tool_name="browser_snapshot",
+                skip_url_check=True,
+            )
+            raw_result = await page.evaluate(DEFAULT_SNAPSHOT_JS, clean_selector or None)
 
         if isinstance(raw_result, dict):
             if not raw_result.get("found", True):
@@ -33,18 +37,15 @@ async def browser_snapshot(selector: str = "") -> str:
             )
             return f"{state}\n\n{t('browser_mcp.no_interactive_elements')}"
 
-        safe_elements, truncated = redact_and_truncate(
+        safe_elements, _ = redact_and_truncate(
             elements,
             max_chars=CONSTANTS.max_output_chars,
-            hint=clean_selector,
-        )
-        if truncated and len(elements) > CONSTANTS.max_output_chars:
-            # 保留原有元素截斷統計提示，但以安全裁切長度為準
-            safe_elements = safe_elements.split("\n\n", 1)[0] + t(
+            notice=t(
                 "browser_mcp.elements_truncated",
                 max_chars=CONSTANTS.max_output_chars,
                 total=len(elements),
-            )
+            ),
+        )
         AUDIT.log("browser_snapshot", clean_selector or "document", target=str(getattr(page, "url", "")), status="OK")
         return t("browser_mcp.interactive_elements", state=state, elements=safe_elements)
     except Exception as exc:
@@ -54,17 +55,23 @@ async def browser_snapshot(selector: str = "") -> str:
 async def browser_get_text() -> str:
     """取得頁面的可見文字內容（閱讀網頁用，自動遮罩機密並套用字元上限）。"""
     try:
-        page = await browser_session.ensure_allowed_page("browser_get_text")
-        state = await browser_session.page_state(page, tool_name="browser_get_text")
-        raw_text = str(await page.evaluate("() => document.body ? document.body.innerText : ''") or "").strip()
+        async with browser_session.page_operation("browser_get_text") as page:
+            state = await browser_session.page_state(
+                page,
+                tool_name="browser_get_text",
+                skip_url_check=True,
+            )
+            raw_text = str(await page.evaluate("() => document.body ? document.body.innerText : ''") or "").strip()
 
-        safe_text, truncated = redact_and_truncate(raw_text, max_chars=CONSTANTS.max_output_chars)
-        if truncated and len(raw_text) > CONSTANTS.max_output_chars:
-            safe_text = safe_text.split("\n\n", 1)[0] + t(
+        safe_text, _ = redact_and_truncate(
+            raw_text,
+            max_chars=CONSTANTS.max_output_chars,
+            notice=t(
                 "browser_mcp.text_truncated",
                 max_chars=CONSTANTS.max_output_chars,
                 total=len(raw_text),
-            )
+            ),
+        )
         AUDIT.log("browser_get_text", "innerText", target=str(getattr(page, "url", "")), status="OK")
         return f"{state}\n\n{safe_text}"
     except Exception as exc:

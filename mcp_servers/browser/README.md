@@ -42,7 +42,8 @@ servers:
       - browser_list_tabs
     env:
       BROWSER_CDP_URL: "" # 選填：如 "http://localhost:9222"，連接既有瀏覽器（留空則自動啟動 Edge/Chrome）
-      BROWSER_HEADLESS: "0" # 設為 "1"／"true" 啟用無頭模式
+      BROWSER_HEADLESS: "0" # 設為 "1"／"true" 啟用無頭模式；無頭模式下無法使用 browser_wait_for_user 人工登入
+      BROWSER_ALLOW_SENSITIVE_FILL: "false" # 預設封鎖由 AI 填入密碼／OTP 等敏感欄位；僅自動化測試帳號情境可設為 "true"
       BROWSER_ALLOWED_DOMAINS: "" # 選填：允許存取之網域白名單（逗號分隔，如 "example.com,*.corp.local"）
       BROWSER_ALLOW_PRIVATE_NETWORKS: "false" # 設為 "true" 允許存取 RFC1918 / ULA 內網私有 IP
       BROWSER_ALLOW_LOOPBACK: "false" # 設為 "true" 允許存取 localhost / 127.0.0.1 / ::1
@@ -57,6 +58,7 @@ servers:
 | :--- | :--- | :--- |
 | `BROWSER_CDP_URL` | `""` | 連接既有 Chromium CDP 遠端除錯端點；留空時依序嘗試啟動系統 Edge、Chrome 或預設 Chromium |
 | `BROWSER_HEADLESS` | `"0"` | 設為 `"1"`／`"true"`／`"yes"`／`"on"` 啟用無頭模式（無頭模式下會拒絕呼叫 `browser_wait_for_user`） |
+| `BROWSER_ALLOW_SENSITIVE_FILL` | `"false"` | 預設封鎖 `browser_fill` 填入密碼／OTP／機密憑證欄位（強制引導改用 `browser_wait_for_user` 人工輸入）；僅自動化測試帳號情境可設為 `"true"` |
 | `BROWSER_ALLOWED_DOMAINS` | `""` | 允許存取之網域白名單（逗號分隔，支援精確網域、`*.domain` 萬用子網域與子網域匹配，自動正規化尾端點號） |
 | `BROWSER_ALLOW_PRIVATE_NETWORKS` | `"false"` | 設為 `"true"` 才允許存取 RFC 1918／ULA 內網私有 IP 站點（或將網域顯式列入 `BROWSER_ALLOWED_DOMAINS`） |
 | `BROWSER_ALLOW_LOOPBACK` | `"false"` | 設為 `"true"` 才允許存取 `localhost`／`127.0.0.1`／`::1`（仍禁止存取使用中之 CDP 除錯埠） |
@@ -89,7 +91,7 @@ servers:
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
 | `browser_click` | 否 | 點擊指定 `[ref]` 元素，若觸發開啟新分頁會一併提示目前分頁數 | `ref`（必填正整數） |
-| `browser_fill` | 否 | 清空並填入指定 `[ref]` 輸入框（`password`、OTP、API Key 等敏感欄位自動遮罩回顯與稽核） | `ref`（必填正整數）、`text`（必填） |
+| `browser_fill` | 否 | 清空並填入指定 `[ref]` 輸入框（預設封鎖 `password`、OTP、API Key 等敏感欄位；顯式啟用 `BROWSER_ALLOW_SENSITIVE_FILL` 時則自動遮罩回顯與稽核） | `ref`（必填正整數）、`text`（必填） |
 | `browser_select_option` | 否 | 在 `<select>` 下拉選單依 `value` 或 `label` 選取項目 | `ref`（必填正整數）、`value`、`label` |
 | `browser_press` | 否 | 發送鍵盤按鍵（例如 `Enter`、`Tab`、`Escape`、`ArrowDown`） | `key`（必填） |
 | `browser_scroll` | 否 | 向上或向下捲動頁面（像素受 `100` ~ `3000` 有界限制） | `direction`（`up`／`down`）、`amount`（預設 `600`） |

@@ -297,7 +297,8 @@ servers:
   #     - browser_list_tabs
   #   env:
   #     BROWSER_CDP_URL: ""                    # 選填：如 "http://localhost:9222"，連接既有瀏覽器（留空則自動啟動 Edge/Chrome）
-  #     BROWSER_HEADLESS: "0"                  # 設為 "1"／"true" 啟用無頭模式
+  #     BROWSER_HEADLESS: "0"                  # 設為 "1"／"true" 啟用無頭模式；無頭模式下無法使用 browser_wait_for_user 人工登入
+  #     BROWSER_ALLOW_SENSITIVE_FILL: "false"  # 預設封鎖由 AI 填入密碼／OTP 等敏感欄位；僅自動化測試帳號情境可設為 "true"
   #     BROWSER_ALLOWED_DOMAINS: ""            # 選填：允許存取之網域白名單（逗號分隔，如 "example.com,*.corp.local"）
   #     BROWSER_ALLOW_PRIVATE_NETWORKS: "false" # 設為 "true" 允許存取 RFC1918 / ULA 內網私有 IP
   #     BROWSER_ALLOW_LOOPBACK: "false"        # 設為 "true" 允許存取 localhost / 127.0.0.1 / ::1

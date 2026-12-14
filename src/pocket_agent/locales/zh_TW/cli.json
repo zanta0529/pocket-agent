@@ -198,6 +198,12 @@
     "netdiag_nameservers_system": "（僅使用系統預設 DNS）",
     "netdiag_ip_family": "指定位址族：{ip_family}",
     "netdiag_allowlist_blocked": "⚠ 網路診斷工具受安全政策保護，僅本次單次放行，不寫入會話或永久白名單。",
+    "browser_fill_action": "動作：於瀏覽器表單輸入框填入文字",
+    "browser_fill_tool": "工具：{tool_name}",
+    "browser_fill_ref": "目標元素編號：[{ref}]",
+    "browser_fill_hidden_text": "輸入內容：已隱藏原文以防機密外洩（共 {length} 字元）",
+    "browser_fill_boundary_notice": "安全邊界：預設封鎖密碼／OTP 等機密欄位；遇網站登入或驗證碼請改由瀏覽器視窗手動完成（或由代理呼叫 browser_wait_for_user 交接）。",
+    "browser_fill_allowlist_blocked": "⚠ 瀏覽器表單輸入受安全政策保護，僅本次單次放行，不寫入會話或永久白名單。",
     "untrusted_escalation_notice": "⚠ 本會話已讀入不可信外部內容（{sources}），為防範間接提示注入，已暫停自動放行並升級為人工確認。"
   },
   "arg_comp": {

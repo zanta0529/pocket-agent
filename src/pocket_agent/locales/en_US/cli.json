@@ -198,6 +198,12 @@
     "netdiag_nameservers_system": "(system default DNS only)",
     "netdiag_ip_family": "IP family: {ip_family}",
     "netdiag_allowlist_blocked": "⚠ Network diagnostic tools are protected by security policy; approved once only and not added to session or permanent allowlists.",
+    "browser_fill_action": "Action: Fill text into a browser form input",
+    "browser_fill_tool": "Tool: {tool_name}",
+    "browser_fill_ref": "Target element ref: [{ref}]",
+    "browser_fill_hidden_text": "Input text: hidden to prevent secret leakage ({length} char(s))",
+    "browser_fill_boundary_notice": "Security boundary: password/OTP/credential fields are blocked by default; for site logins or CAPTCHAs, complete them manually in the browser window (via browser_wait_for_user).",
+    "browser_fill_allowlist_blocked": "⚠ Browser form input is protected by security policy; approved once only and not added to session or permanent allowlists.",
     "untrusted_escalation_notice": "⚠ Untrusted external content ({sources}) is in context; auto-approval is paused to guard against indirect prompt injection."
   },
   "arg_comp": {

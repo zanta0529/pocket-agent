@@ -232,6 +232,21 @@ def _format_netdiag_dns_compare(tool_name: str, payload: dict[str, Any]) -> str:
     )
 
 
+def _format_browser_fill(tool_name: str, payload: dict[str, Any]) -> str:
+    ref = payload.get("ref", "?")
+    raw_text = payload.get("text")
+    length = len(str(raw_text)) if raw_text is not None else 0
+    return "\n".join(
+        [
+            t("confirmation.browser_fill_action"),
+            t("confirmation.browser_fill_tool", tool_name=tool_name),
+            t("confirmation.browser_fill_ref", ref=ref),
+            t("confirmation.browser_fill_hidden_text", length=length),
+            t("confirmation.browser_fill_boundary_notice"),
+        ]
+    )
+
+
 @dataclass(frozen=True)
 class ConfirmationPolicy:
     """結構化確認安全政策（與顯示文案完全解耦）。"""
@@ -242,6 +257,21 @@ class ConfirmationPolicy:
     allowlist_blocked_key: str | None = None
 
 
+def _format_browser_fill(tool_name: str, payload: dict[str, Any]) -> str:
+    ref = payload.get("ref", "?")
+    raw_text = payload.get("text")
+    length = len(str(raw_text)) if raw_text is not None else 0
+    return "\n".join(
+        [
+            t("confirmation.browser_fill_action"),
+            t("confirmation.browser_fill_tool", tool_name=tool_name),
+            t("confirmation.browser_fill_ref", ref=ref),
+            t("confirmation.browser_fill_hidden_text", length=length),
+            t("confirmation.browser_fill_boundary_notice"),
+        ]
+    )
+
+
 @dataclass(frozen=True)
 class ConfirmationRequest:
     """結構化確認請求：同時攜帶顯示文字、安全政策與選用之工具識別。"""
@@ -249,6 +279,21 @@ class ConfirmationRequest:
     display_text: str
     policy: ConfirmationPolicy = ConfirmationPolicy()
     tool_name: str | None = None
+
+
+def _format_browser_fill(tool_name: str, payload: dict[str, Any]) -> str:
+    ref = payload.get("ref", "?")
+    raw_text = payload.get("text")
+    length = len(str(raw_text)) if raw_text is not None else 0
+    return "\n".join(
+        [
+            t("confirmation.browser_fill_action"),
+            t("confirmation.browser_fill_tool", tool_name=tool_name),
+            t("confirmation.browser_fill_ref", ref=ref),
+            t("confirmation.browser_fill_hidden_text", length=length),
+            t("confirmation.browser_fill_boundary_notice"),
+        ]
+    )
 
 
 @dataclass(frozen=True)
@@ -266,6 +311,11 @@ _NETDIAG_CONFIRM_POLICY = ConfirmationPolicy(
     allow_auto_approve=False,
     allow_allowlist=False,
     allowlist_blocked_key="confirmation.netdiag_allowlist_blocked",
+)
+_BROWSER_FILL_CONFIRM_POLICY = ConfirmationPolicy(
+    allow_auto_approve=False,
+    allow_allowlist=False,
+    allowlist_blocked_key="confirmation.browser_fill_allowlist_blocked",
 )
 # 內部字首（由 tools/fs.py 產生，供判定檔案編輯）對應顯示用語系鍵；字首本身不可翻譯。
 _FS_EDIT_PREFIX_KEYS: dict[str, str] = {
@@ -295,6 +345,7 @@ _MCP_CONFIRM_SPECS: dict[str, _McpConfirmSpec] = {
     "github_create_comment": _McpConfirmSpec(_format_github_create_comment, _DEFAULT_POLICY),
     "netdiag_diagnose": _McpConfirmSpec(_format_netdiag_diagnose, _NETDIAG_CONFIRM_POLICY),
     "netdiag_dns_compare": _McpConfirmSpec(_format_netdiag_dns_compare, _NETDIAG_CONFIRM_POLICY),
+    "browser_fill": _McpConfirmSpec(_format_browser_fill, _BROWSER_FILL_CONFIRM_POLICY),
 }
 
 

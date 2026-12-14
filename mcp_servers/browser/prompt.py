@@ -58,7 +58,7 @@ class TtyFallbackStrategy(UserPromptStrategy):
     def prompt_continue(self, title: str, body: str) -> bool:
         _ = title
         prompt_msg = t("browser_mcp.tty_wait_prompt", message=body)
-        answer = tty_prompt_text(prompt_msg, default="y")
+        answer = tty_prompt_text(prompt_msg, hint="BROWSER_HEADLESS")
         return answer.strip().lower() in ("", "y", "yes", "ok", "1")
 
 
