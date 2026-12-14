@@ -119,6 +119,7 @@ class _DDGResultParser(HTMLParser):
         super().__init__()
         self.pairs: list[tuple[str, str]] = []
         self._current_url: str | None = None
+        self._snippet_href: str | None = None
         self._snippet_a_depth = 0
         self._snippet_buf: list[str] = []
 
@@ -130,22 +131,25 @@ class _DDGResultParser(HTMLParser):
             return
         attr_map = dict(attrs)
         classes = set((attr_map.get("class") or "").split())
-        if "result__url" in classes:
+        if "result__url" in classes or "result__a" in classes:
             href = (attr_map.get("href") or "").strip()
             if href:
                 self._current_url = href
         elif "result__snippet" in classes:
             self._snippet_a_depth = 1
             self._snippet_buf = []
+            self._snippet_href = (attr_map.get("href") or "").strip() or None
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "a" and self._snippet_a_depth > 0:
             self._snippet_a_depth -= 1
             if self._snippet_a_depth == 0:
                 snippet = " ".join("".join(self._snippet_buf).split())
-                if self._current_url:
-                    self.pairs.append((self._current_url, snippet))
-                    self._current_url = None
+                resolved_url = self._current_url or self._snippet_href
+                if resolved_url:
+                    self.pairs.append((resolved_url, snippet))
+                self._current_url = None
+                self._snippet_href = None
                 self._snippet_buf = []
 
     def handle_data(self, data: str) -> None:

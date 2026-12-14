@@ -341,6 +341,23 @@ def test_web_ddg_parser_html_stripper_allowlist_and_cancel():
     assert "https://matched.example/doc" in parsed[0]
     assert "Valid match snippet" in parsed[0]
 
+    snippet_href_html = (
+        '<a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fsnippet-only.example%2Fp">Own href</a>'
+    )
+    parsed_snippet_href = _parse_ddg_html(snippet_href_html, max_results=5)
+    assert len(parsed_snippet_href) == 1
+    assert "https://snippet-only.example/p" in parsed_snippet_href[0]
+    assert "Own href" in parsed_snippet_href[0]
+
+    title_link_html = (
+        '<a class="result__a" href="https://title-link.example/guide">Title</a>'
+        '<a class="result__snippet">From title</a>'
+    )
+    parsed_title_link = _parse_ddg_html(title_link_html, max_results=5)
+    assert len(parsed_title_link) == 1
+    assert "https://title-link.example/guide" in parsed_title_link[0]
+    assert "From title" in parsed_title_link[0]
+
     assert is_soft_web_error("Just talking about HTTP 404 in prose") is False
     assert _strip_html("<svg>ignore</svg><template>hidden</template><p>Keep</p>") == "Keep"
 
