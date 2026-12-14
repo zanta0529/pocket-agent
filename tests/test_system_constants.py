@@ -26,6 +26,7 @@ def test_default_config_maps_to_constants():
     assert (
         config.DEFAULT_CONFIG["auto_route"]["executor_max_rounds"] == constants.DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS
     )
+    assert config.DEFAULT_CONFIG["providers"]["openai_siwc"]["agent_name_hint"] == constants.SIWC_DEFAULT_AGENT_NAME
 
 
 def test_module_aliases_backward_compatibility():

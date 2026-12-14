@@ -41,6 +41,7 @@ from pocket_agent.system.constants import (
     SECRET_PLACEHOLDER_ENCRYPTED,
     SECRET_PLACEHOLDER_KEYRING,
     SECRET_PLACEHOLDERS,
+    SIWC_DEFAULT_AGENT_NAME,
     USER_DATA_DIR_NAME,
 )
 
@@ -136,6 +137,11 @@ DEFAULT_CONFIG = {
             "add_organizations": True,
             "simplified_flow": True,
             "image_wrapper_model": "gpt-6-astra",
+        },
+        "openai_siwc": {
+            "agent_name_hint": SIWC_DEFAULT_AGENT_NAME,
+            "client_id": "",
+            "host_id": "",
         },
         "openrouter": {
             "api_key": "",

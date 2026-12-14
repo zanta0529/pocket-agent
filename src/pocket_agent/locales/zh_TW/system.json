@@ -48,6 +48,7 @@
     "mcp_updated": "✓ mcp_config.yaml 已更新"
   },
   "provider_setup": {
+    "openai_siwc_hint": "提示：使用 OpenAI 官方 Sign in with ChatGPT，推論計入您的 ChatGPT 方案額度（預覽功能，需符合資格的方案，不支援生圖）。",
     "vault_locked": "加密庫目前處於鎖定狀態，需先解鎖才能讀取或修改金鑰。",
     "master_password_prompt": "請輸入主密碼",
     "unlock_success": "✓ 解鎖成功！",
@@ -90,6 +91,17 @@
     "cerebras_missing_key": "尚未設定 Cerebras API Key。請執行 `pocket-agent setup` 或設定 `CEREBRAS_API_KEY`。"
   },
   "auth": {
+    "siwc_open_url": "[Auth] 請在瀏覽器完成 ChatGPT 授權；若未自動開啟，請複製以下網址：",
+    "siwc_paste_redirect": "[Auth] 登入後請貼上瀏覽器跳轉的完整 redirect URL：",
+    "siwc_cancelled": "登入已取消。",
+    "siwc_timeout": "登入逾時（5 分鐘）。",
+    "siwc_denied": "授權未完成：{code}",
+    "siwc_client_mismatch": "回呼的 client_id 與本機保存的不一致，已中止登入。",
+    "siwc_missing_client_id": "授權回呼未提供 client_id，無法完成註冊。",
+    "siwc_invalid_id_token": "ID token 驗證失敗（{reason}），已中止登入。",
+    "siwc_missing_plan_scope": "未取得使用 ChatGPT 方案額度的授權。",
+    "siwc_refresh_failed": "暫時無法更新登入憑證（HTTP {status}），請稍後再試。",
+    "siwc_login_required": "ChatGPT 登入已失效，請重新執行設定精靈登入。",
     "callback_error_title": "✗ 授權未完成",
     "callback_error_detail": "授權伺服器已拒絕或中止本次登入，請關閉此視窗並回到 Pocket Agent 查看詳情。",
     "callback_state_mismatch_title": "✗ 驗證碼不符",
@@ -110,6 +122,11 @@
     "logout_legacy_file_warning": "舊版明碼檔案 {path} 無法安全清理，請手動刪除"
   },
   "quota": {
+    "siwc_usage_limit": "ChatGPT 方案用量已達上限。查看用量：https://chatgpt.com/settings/usage",
+    "siwc_not_eligible": "此帳號或方案不符合使用資格，重新登入無法解決。",
+    "siwc_unsupported_capability": "此請求使用了 Sign in with ChatGPT 尚未支援的功能。",
+    "siwc_account_error": "帳號狀態或路由不被此功能接受，請確認 ChatGPT 帳號與工作區政策。",
+    "siwc_usage_hint": "請至 https://chatgpt.com/settings/usage 查看 ChatGPT 方案用量。",
     "unsupported": "此 Provider 不支援透過 API 查詢額度。",
     "plan_type": "目前訂閱方案: {plan}",
     "api_balance": "API 帳戶額度: 已用 ${used:.4f} / 上限 ${limit:.4f} (剩餘 ${remaining:.4f})",

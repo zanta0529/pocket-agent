@@ -135,6 +135,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
    - Dynamically lists available locales under `locales/` (e.g., `en_US`, `zh_TW`), writes your selection to `config.json`, and immediately switches the remaining wizard steps to that language.
 2. **Select Service Provider & Login**:
    - **ChatGPT Plus/Pro (OpenAI OAuth PKCE)**: _No API key needed_ — opens your browser to authorize and automatically returns the token to `http://localhost:1455`.
+   - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**: Uses OpenAI's official Sign in with ChatGPT preview flow (dynamic public client + PKCE); inference counts against your ChatGPT plan (image generation not supported).
    - **Gemini (Google AI Studio)**: Supports Google OAuth browser login or `GEMINI_API_KEY`.
    - **Cloud Inference (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**: Enter your API Key (protected via OS Keyring or JWE encrypted vault; Cerebras also allows customizing its Base URL).
    - **Local Models (Ollama)**: Connects to `http://localhost:11434` by default, supporting offline execution.
@@ -147,7 +148,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
 5. **Launch Agent**:
    - Run `pocket` (or double-click `pocket.bat` for the portable ZIP) to start chatting!
 
-| Language Selection (`pocket setup`) | 13 Built-in Model Providers |
+| Language Selection (`pocket setup`) | 14 Built-in Model Providers |
 | :---: | :---: |
 | ![Setup wizard language selection](docs/assets/01-setup-1.png) | ![Setup wizard service provider list](docs/assets/01-setup-2.png) |
 
@@ -181,7 +182,7 @@ Type any of the following `/` commands at the prompt:
 
 #### 🤖 Model & Session Management
 
-- `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
+- `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `openai-api`, `openai_siwc`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (or `/effort`): Adjust and persist LLM reasoning effort on the fly (defaults to `auto`; in Auto-Route mode, adjusts `planner` or `executor` independently; opens an interactive menu when called without arguments).
 - `/tune [auto|full|minimal|nano]`: Switch and persist the tool surface and context profile for small-window or local models (`auto` selects `nano` for `<= 16K`, `minimal` for `<= 32K`, and `full` otherwise).
 - `/session`: Open a paginated interactive session manager to browse, load (replaying conversation history), or delete saved conversations.

@@ -345,6 +345,7 @@ PROVIDER_OLLAMACLOUD = "ollamacloud"
 PROVIDER_OPENAI = "openai"
 PROVIDER_OPENAI_API = "openai-api"
 PROVIDER_OPENAI_COMPATIBLE = "openai-compatible"
+PROVIDER_OPENAI_SIWC = "openai_siwc"
 PROVIDER_OPENROUTER = "openrouter"
 PROVIDER_SAMBANOVA = "sambanova"
 
@@ -359,6 +360,25 @@ DEFAULT_OPENAI_AUTH_URL = "https://auth.openai.com/oauth/authorize"
 DEFAULT_OPENAI_TOKEN_URL = "https://auth.openai.com/oauth/token"
 DEFAULT_GEMINI_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 DEFAULT_GEMINI_TOKEN_URL = "https://oauth2.googleapis.com/token"
+
+# OpenAI 官方 Sign in with ChatGPT（刻意不開放覆寫端點，避免 token 被導向他處）
+SIWC_ISSUER = "https://auth.openai.com"
+SIWC_AUTH_URL = f"{SIWC_ISSUER}/api/accounts/authorize"
+SIWC_TOKEN_URL = f"{SIWC_ISSUER}/api/accounts/oauth/token"
+SIWC_JWKS_URL = f"{SIWC_ISSUER}/.well-known/jwks.json"
+SIWC_DISCOVERY_URL = f"{SIWC_ISSUER}/.well-known/openid-configuration"
+SIWC_RESOURCE = "https://api.openai.com/v1"
+SIWC_RESOURCE_SCOPE = "resource.invoke"
+SIWC_PLAN_SCOPE = "chatgpt.tokens.use.direct"
+SIWC_REQUIRED_SCOPES: frozenset[str] = frozenset({SIWC_RESOURCE_SCOPE, SIWC_PLAN_SCOPE})
+SIWC_SCOPE = f"openid profile email offline_access {SIWC_RESOURCE_SCOPE} {SIWC_PLAN_SCOPE}"
+SIWC_DYNAMIC_CLIENT_ID = "dynamic_agent_client"
+SIWC_DEFAULT_AGENT_NAME = "Pocket Agent"
+SIWC_CALLBACK_PATH = "/auth/callback"
+SIWC_LOGIN_TIMEOUT_SEC = 300
+SIWC_HTTP_TIMEOUT_SEC = 15.0
+SIWC_DISCOVERY_TIMEOUT_SEC = 5.0
+SIWC_MODELS_TIMEOUT_SEC = 10.0
 
 OAUTH_TOKEN_URLS: dict[str, str] = {
     PROVIDER_OPENAI: DEFAULT_OPENAI_TOKEN_URL,

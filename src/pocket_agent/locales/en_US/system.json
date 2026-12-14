@@ -48,6 +48,7 @@
     "mcp_updated": "✓ mcp_config.yaml updated"
   },
   "provider_setup": {
+    "openai_siwc_hint": "Tip: Uses OpenAI's official Sign in with ChatGPT; inference counts against your ChatGPT plan (preview, eligible plan required, image generation not supported).",
     "vault_locked": "Encrypted vault is locked; unlock required to read or modify keys.",
     "master_password_prompt": "Enter master password",
     "unlock_success": "✓ Unlocked successfully!",
@@ -90,6 +91,17 @@
     "cerebras_missing_key": "Cerebras API Key is not configured. Run `pocket-agent setup` or set `CEREBRAS_API_KEY`."
   },
   "auth": {
+    "siwc_open_url": "[Auth] Complete ChatGPT authorization in your browser; if it did not open, copy this URL:",
+    "siwc_paste_redirect": "[Auth] After signing in, paste the full redirect URL from your browser:",
+    "siwc_cancelled": "Sign-in cancelled.",
+    "siwc_timeout": "Sign-in timed out (5 minutes).",
+    "siwc_denied": "Authorization not completed: {code}",
+    "siwc_client_mismatch": "The callback client_id does not match the saved one; sign-in aborted.",
+    "siwc_missing_client_id": "The callback did not provide a client_id; registration failed.",
+    "siwc_invalid_id_token": "ID token validation failed ({reason}); sign-in aborted.",
+    "siwc_missing_plan_scope": "Permission to use your ChatGPT plan was not granted.",
+    "siwc_refresh_failed": "Could not refresh the sign-in right now (HTTP {status}); try again later.",
+    "siwc_login_required": "Your ChatGPT sign-in is no longer valid. Run the setup wizard to sign in again.",
     "callback_error_title": "✗ Authorization failed",
     "callback_error_detail": "The authorization server denied or aborted sign-in. Please close this window and return to Pocket Agent.",
     "callback_state_mismatch_title": "✗ State mismatch",
@@ -110,6 +122,11 @@
     "logout_legacy_file_warning": "legacy plaintext file {path} could not be safely cleaned; please remove it manually"
   },
   "quota": {
+    "siwc_usage_limit": "ChatGPT plan usage limit reached. Check usage: https://chatgpt.com/settings/usage",
+    "siwc_not_eligible": "This account or plan is not eligible; signing in again will not help.",
+    "siwc_unsupported_capability": "This request uses a capability Sign in with ChatGPT does not support yet.",
+    "siwc_account_error": "The account or route is not accepted; check your ChatGPT account and workspace policy.",
+    "siwc_usage_hint": "See your ChatGPT plan usage at https://chatgpt.com/settings/usage",
     "unsupported": "This provider does not support API quota lookup.",
     "plan_type": "Current plan: {plan}",
     "api_balance": "API Balance: Used ${used:.4f} / Limit ${limit:.4f} (Remaining ${remaining:.4f})",

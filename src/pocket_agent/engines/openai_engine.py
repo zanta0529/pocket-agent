@@ -609,6 +609,18 @@ class OpenAIResponsesEngine(BaseEngine):
             return NOT_GIVEN
         return {"effort": effort, "summary": "auto"}
 
+    def _build_request_kwargs(self, input_items: list, instructions: str, tools: list, reasoning: Any) -> dict:
+        """組裝 responses.create 參數（子類別覆寫此處以符合不同後端契約）。"""
+        return {
+            "model": self.model,
+            "input": input_items,
+            "instructions": instructions,
+            "tools": tools,
+            "store": False,
+            "stream": True,
+            "reasoning": reasoning,
+        }
+
     async def stream_chat(
         self,
         input_items: list,
@@ -625,26 +637,14 @@ class OpenAIResponsesEngine(BaseEngine):
 
         try:
             stream = await self.client.responses.create(
-                model=self.model,
-                input=input_items,
-                instructions=instructions,
-                tools=tools,
-                store=False,
-                stream=True,
-                reasoning=effective_reasoning,
+                **self._build_request_kwargs(input_items, instructions, tools, effective_reasoning)
             )
         except Exception as e:
             if self._is_recoverable_image_tool_model_error(e, tools):
                 disable_model_param()
                 retry_tools = self._strip_image_tool_model_param(tools)
                 stream = await self.client.responses.create(
-                    model=self.model,
-                    input=input_items,
-                    instructions=instructions,
-                    tools=retry_tools,
-                    store=False,
-                    stream=True,
-                    reasoning=effective_reasoning,
+                    **self._build_request_kwargs(input_items, instructions, retry_tools, effective_reasoning)
                 )
             else:
                 raise

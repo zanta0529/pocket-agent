@@ -22,6 +22,14 @@ classDiagram
         -回傳實際 input_tokens 用量
     }
 
+    class OpenAISiwcEngine {
+        +stream_chat()
+        +context_window() int?
+        -支援 openai_siwc (Sign in with ChatGPT)
+        -透過 additional_tools 與 developer 角色送出請求
+        -supports_image_generation = False
+    }
+
     class OpenRouterEngine {
         +stream_chat()
         +context_window() int?
@@ -93,6 +101,7 @@ classDiagram
     }
 
     BaseEngine <|-- OpenAIResponsesEngine
+    OpenAIResponsesEngine <|-- OpenAISiwcEngine
     BaseEngine <|-- OpenRouterEngine
     BaseEngine <|-- OllamaChatEngine
     BaseEngine <|-- StandardChatCompletionsEngine

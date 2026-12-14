@@ -135,6 +135,7 @@ pocket setup
    - 動態列出 `locales/` 內建可用語系（如 `en_US`、`zh_TW`），選定後即寫入設定檔並即時切換後續步驟介面語系。
 2. **選擇服務供應商 (Provider) 與登入設定**：
    - **ChatGPT Plus/Pro (OpenAI OAuth PKCE)**：【免 API Key】系統將引導開啟瀏覽器，於官方登入頁授權後自動將 Token 回傳至本機 `http://localhost:1455`，直接調用進階模型。
+   - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**：使用 OpenAI 官方 Sign in with ChatGPT 預覽流程（動態公開客戶端 ＋ PKCE），推論計入 ChatGPT 方案額度（不支援生圖）。
    - **Gemini (Google AI Studio)**：支援 Google OAuth 瀏覽器登入或直接輸入 `GEMINI_API_KEY`。
    - **雲端推理平台 (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**：直接輸入對應的 API Key（敏感資訊將自動透過作業系統 Keyring 加密保護；Cerebras 亦可自訂 Base URL）。
    - **本機端開源模型 (Ollama)**：預設連線 `http://localhost:11434`，離線亦可運行。
@@ -147,7 +148,7 @@ pocket setup
 5. **啟動代理**：
    - 完成設定後，直接執行 `pocket`（可攜版 ZIP 則雙擊 `pocket.bat`）即可開始對話！
 
-| 語系選擇（`pocket setup`） | 13 種內建模型供應商 |
+| 語系選擇（`pocket setup`） | 14 種內建模型供應商 |
 | :---: | :---: |
 | ![首次設定精靈語系選擇畫面](docs/assets/01-setup-1.png) | ![首次設定精靈服務供應商選單](docs/assets/01-setup-2.png) |
 
@@ -181,7 +182,7 @@ pocket setup
 
 #### 🤖 模型與工作階段管理
 
-- `/model [<provider>] [<model>|auto-route]`：啟動互動式選單即時切換並持久化服務供應商與模型（支援 `openai`, `gemini`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。選完供應商後，第二層選單第 1 項固定提供 **Auto-Route**，可為同一供應商設定 `Planner`（唯讀規劃）與 `Executor`（執行實作）雙模型及各自推理強度；切換結果會同步寫入 `config.json` 並跨工作階段保留。
+- `/model [<provider>] [<model>|auto-route]`：啟動互動式選單即時切換並持久化服務供應商與模型（支援 `openai`, `openai-api`, `openai_siwc`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。選完供應商後，第二層選單第 1 項固定提供 **Auto-Route**，可為同一供應商設定 `Planner`（唯讀規劃）與 `Executor`（執行實作）雙模型及各自推理強度；切換結果會同步寫入 `config.json` 並跨工作階段保留。
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (或 `/effort`)：即時調整並持久化 LLM 推理強度（預設 `auto` 交由模型／供應商決定；Auto-Route 模式下可分別調整 `planner` 與 `executor`，不帶參數時開啟互動選單，目前狀態同步顯示於底部狀態列）。
 - `/tune [auto|full|minimal|nano]`：切換並持久化工具表面與上下文精簡配置檔，專為小視窗或本機模型最佳化（`auto` 依視窗自動選取：`<= 16K` 採 `nano`、`<= 32K` 採 `minimal`，其餘採 `full`）。
 - `/session`：啟動歷史對話光棒管理選單，支援分頁檢視、載入（並同步回放歷史對話）與刪除。

@@ -23,7 +23,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 
 | 鍵值 (Key)        | 型別     | 預設值          | 環境變數                | 說明                                                                                                                     |
 | :---------------- | :------- | :-------------- | :---------------------- | :----------------------------------------------------------------------------------------------------------------------- |
-| `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openrouter`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `openai-compatible`） |
+| `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openai-api`, `openai_siwc`, `openrouter`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `gemini_oauth`, `openai-compatible`） |
 | `active_model`    | `string` | `"gpt-6-astra"` | `OPENAI_MODEL`          | 目前啟用的模型名稱                                                                                                       |
 | `locale`          | `string` | `"zh_TW"`       | `POCKET_AGENT_LANG`     | 介面顯示語系（對應 `src/pocket_agent/locales/*.json`，如 `zh_TW`、`en_US`）；可透過 `setup` 或 `/config` 選單切換。     |
 | `auto_route`      | `object` | `{"enabled": false, "max_replans": 3, "planner_max_rounds": 25, "executor_max_rounds": 50, "max_reviews": 2, "review_interval": 8, "final_review": "auto", "subagent_role": "executor", "profiles": {}}` | — | Auto-Route 雙模型自動路由設定（各供應商獨立儲存 `planner`／`executor` 的 `model` 與 `reasoning_effort`；透過 `/model` 切換時會同步持久化 `active_provider` 與 `active_model`。`max_replans`、`planner_max_rounds`、`executor_max_rounds`、`max_reviews`、`review_interval`、`final_review` 與 `subagent_role` 可於設定檔、`/config` 或環境變數 `POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS`／`POCKET_AGENT_PLANNER_MAX_ROUNDS`／`POCKET_AGENT_EXECUTOR_MAX_ROUNDS`／`POCKET_AGENT_AUTO_ROUTE_MAX_REVIEWS`／`POCKET_AGENT_AUTO_ROUTE_REVIEW_INTERVAL`／`POCKET_AGENT_AUTO_ROUTE_FINAL_REVIEW`／`POCKET_AGENT_AUTO_ROUTE_SUBAGENT_ROLE` 調整；`subagent_role` 預設 `"executor"`，控制未在子代理 `.md` 覆寫模型時所沿用之角色）。 |
@@ -131,6 +131,14 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 - `auth_url`, `token_url`, `redirect_uri`: OAuth 登入流程端點。
 - `client_id`: OAuth Client ID。
 - `image_wrapper_model`: 用於包裝圖片處理的中介模型。
+
+#### 1.1 OpenAI Sign in with ChatGPT (`providers.openai_siwc`)
+
+使用 OpenAI 官方 Sign in with ChatGPT 動態公開客戶端（PKCE ＋ OIDC）登入，推論計入 ChatGPT 方案額度（不支援生圖）：
+
+- `agent_name_hint`: 首次動態註冊時顯示於授權畫面的應用程式名稱（預設 `"Pocket Agent"`）。
+- `client_id`: 授權完成後由 OpenAI 配發並自動保存的客戶端 ID（`oaiapp_...`）。
+- `host_id`: 首次使用時自動產生並保存的本機裝置識別碼（`urn:uuid:...`，非機密）。
 
 #### 2. OpenRouter (`providers.openrouter`)
 
