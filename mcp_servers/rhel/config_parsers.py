@@ -93,6 +93,8 @@ class SshdConfigStrategy(BaseConfigStrategy):
             "subsystem",
         }
     )
+    _YES_NO_KEYS = frozenset({"passwordauthentication", "permitemptypasswords"})
+    _PERMIT_ROOT_VALS = frozenset({"yes", "no", "prohibit-password", "without-password", "forced-commands-only"})
 
     def build_remote_cmd(self, max_lines: int) -> str:
         keys_space = " ".join(sorted(self._ALLOWED_KEYS))
@@ -100,7 +102,9 @@ class SshdConfigStrategy(BaseConfigStrategy):
             f'awk -v keys="{keys_space}" -v lim={max_lines} '
             '\'BEGIN {split(keys, arr, " "); for (i in arr) allow[arr[i]]=1} '
             "/^[[:space:]]*($|#)/ {next} "
-            '{k=tolower($1); if (k in allow) {print; n++; if (n>=lim) exit}}\' "$real"'
+            '{sub(/[[:space:]]*#.*$/, ""); sub(/^[[:space:]]+|[[:space:]]+$/, ""); '
+            'if ($0 == "") next; '
+            'k=tolower($1); if (k in allow) {print; n++; if (n>=lim) exit}}\' "$real"'
         )
 
     def validate_output(self, raw_output: str, max_lines: int) -> str:
@@ -110,6 +114,12 @@ class SshdConfigStrategy(BaseConfigStrategy):
         for line in raw_output.splitlines()[:max_lines]:
             parts = line.strip().split(None, 1)
             if not parts or parts[0].lower() not in self._ALLOWED_KEYS:
+                return "[ERROR] sshd_config 摘要包含非白名單欄位，已捨棄內容。"
+            key = parts[0].lower()
+            val = parts[1].strip().lower() if len(parts) > 1 else ""
+            if key in self._YES_NO_KEYS and val not in ("yes", "no"):
+                return "[ERROR] sshd_config 摘要包含非白名單欄位，已捨棄內容。"
+            if key == "permitrootlogin" and val not in self._PERMIT_ROOT_VALS:
                 return "[ERROR] sshd_config 摘要包含非白名單欄位，已捨棄內容。"
             lines.append(line.strip())
         return "\n".join(lines) if lines else "(沒有輸出)"

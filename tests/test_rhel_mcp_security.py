@@ -424,3 +424,26 @@ def test_askpass_environment_whitelist_filters_sensitive_vars(monkeypatch) -> No
     assert "AWS_SECRET_ACCESS_KEY" not in passed_env
     assert passed_env.get("RHEL_SSH_ASKPASS_PW") == "testpw"
     assert "SSH_ASKPASS" in passed_env
+
+
+def test_capture_ssh_windows_taskkill_nonzero_falls_back_to_proc_kill(monkeypatch) -> None:
+    """CR-007: Windows 上 taskkill 回傳非 0 時仍須降級呼叫 proc.kill()。"""
+    process = _process()
+    process.poll.return_value = None
+    monkeypatch.setattr(rhel_ssh.os, "name", "nt", raising=False)
+    monkeypatch.setattr(rhel_ssh.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    with (
+        patch.object(rhel_ssh.subprocess, "Popen", return_value=process),
+        patch.object(rhel_ssh.os, "set_blocking"),
+        patch.object(rhel_ssh.os, "read", side_effect=BlockingIOError),
+        patch.object(rhel_ssh.time, "monotonic", side_effect=[0, 0, 0, 2]),
+        patch.object(rhel_ssh.time, "sleep"),
+        patch.object(
+            rhel_ssh.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["taskkill"], 1, "", ""),
+        ),
+    ):
+        with pytest.raises(subprocess.TimeoutExpired):
+            rhel_ssh.capture_ssh(["ssh"], timeout=1, creationflags=0, env={})
+    process.kill.assert_called_once()

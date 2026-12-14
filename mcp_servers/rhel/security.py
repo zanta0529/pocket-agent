@@ -12,6 +12,7 @@ MAX_OUTPUT_CHARS = CONSTANTS.max_output_chars
 _IDENT_RE = re.compile(r"^[a-zA-Z0-9_.@-]+$")
 _SINCE_RE = re.compile(r"^[a-zA-Z0-9_.:+\- ]+$")
 _SEARCH_RE = re.compile(r"^[a-zA-Z0-9_.:@/+\- ]+$")
+_SAFE_PATH_RE = re.compile(r"^/[a-zA-Z0-9_./+\-]+$")
 
 VALID_SORT_KEYS = frozenset({"cpu", "mem", "memory"})
 VALID_PRIORITIES = frozenset(
@@ -90,6 +91,11 @@ _REDACT_SECRET_LINE_RE = re.compile(
     r"|psk|authorization|database_url|aws_access_key_id|private_key|preshared_key)\b[^\r\n\x00]*"
 )
 _REDACT_URL_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@")
+_SAFE_SSHD_DIRECTIVE_RE = re.compile(
+    r"^(?:PasswordAuthentication|PermitEmptyPasswords)\s+(?:yes|no)$"
+    r"|^PermitRootLogin\s+(?:yes|no|prohibit-password|without-password|forced-commands-only)$",
+    re.IGNORECASE,
+)
 
 
 def validate_host(value: str) -> str:
@@ -143,6 +149,8 @@ def _validate_path_against_prefixes(
         raise ValueError("設定檔路徑必須為絕對路徑（以 / 開頭）。")
     if ".." in raw.split("/"):
         raise ValueError("拒絕存取：路徑不得包含 '..' 跳躍符號。")
+    if not _SAFE_PATH_RE.match(raw):
+        raise ValueError("拒絕存取：路徑包含不允許的特殊字元。")
 
     norm = posixpath.normpath(raw)
     if not any(norm.startswith(prefix) or norm == prefix.rstrip("/") for prefix in prefixes):
@@ -251,7 +259,10 @@ class RhelRedactionPolicy(RedactionPolicy):
         out = text.replace(extra_secret, "[REDACTED]") if extra_secret else text
         out = _REDACT_PEM_RE.sub("[REDACTED PRIVATE KEY]", out)
         out = _REDACT_KV_RE.sub(r"\1[REDACTED]", out)
-        out = _REDACT_SECRET_LINE_RE.sub("[REDACTED]", out)
+        out = "".join(
+            seg if _SAFE_SSHD_DIRECTIVE_RE.match(seg.strip()) else _REDACT_SECRET_LINE_RE.sub("[REDACTED]", seg)
+            for seg in out.splitlines(keepends=True)
+        )
         return _REDACT_URL_RE.sub(r"\1[REDACTED]@", out)
 
     def redact_and_truncate_with_meta(self, text: str) -> tuple[str, bool]:

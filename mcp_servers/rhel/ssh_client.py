@@ -54,7 +54,13 @@ def is_encrypted_private_key(key_path: str) -> bool:
 
 
 def clear_creds_cache(target_host: str = "") -> None:
-    CREDS_CACHE.clear(target_host=target_host, host_env_key="RHEL_HOST")
+    clean_target = target_host.strip()
+    if clean_target:
+        try:
+            clean_target = security.validate_host(clean_target)
+        except ValueError:
+            pass
+    CREDS_CACHE.clear(target_host=clean_target, host_env_key="RHEL_HOST")
 
 
 def format_audit_target(host: str = "", port: str = "", user: str = "") -> str:
@@ -182,6 +188,32 @@ def _resolve_cmd_timeout(connect_timeout: int) -> int:
     return connect_timeout + CONSTANTS.rhel_cmd_extra_timeout_sec
 
 
+def _resolve_known_hosts_file() -> str:
+    """解析專屬 known_hosts 檔案路徑，空字串回退預設路徑並拒絕空裝置或目錄。"""
+    try:
+        from pocket_agent.system.paths import user_dir
+
+        default_known_hosts = user_dir() / "rhel_known_hosts"
+    except ImportError:
+        default_known_hosts = Path.home() / ".pocket-agent" / "rhel_known_hosts"
+
+    raw_kh = (os.getenv("RHEL_KNOWN_HOSTS_FILE") or "").strip()
+    if not raw_kh or raw_kh.lower() in ("null", "none", "~"):
+        kh_path = default_known_hosts
+    else:
+        low_kh = raw_kh.lower()
+        if low_kh in ("/dev/null", "nul", "\\\\.\\nul", "con", "prn", "aux") or low_kh.rstrip("/\\") == "/dev/null":
+            raise ValueError("非法的 RHEL_KNOWN_HOSTS_FILE 路徑（不可指向空裝置或特殊裝置）")
+        kh_path = Path(raw_kh).expanduser()
+        if kh_path.exists() and kh_path.is_dir():
+            raise ValueError("非法的 RHEL_KNOWN_HOSTS_FILE 路徑（不可指向目錄）")
+
+    kh_path.parent.mkdir(parents=True, exist_ok=True)
+    if not kh_path.exists():
+        kh_path.touch(mode=0o600, exist_ok=True)
+    return str(kh_path)
+
+
 def build_ssh_args(
     remote_cmd: str,
     ssh_host: str = "",
@@ -193,17 +225,7 @@ def build_ssh_args(
     host, port, user, password, key_path = resolve_connection_params(
         ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path
     )
-    try:
-        from pocket_agent.system.paths import user_dir
-
-        default_known_hosts = user_dir() / "rhel_known_hosts"
-    except ImportError:
-        default_known_hosts = Path.home() / ".pocket-agent" / "rhel_known_hosts"
-
-    known_hosts_file = os.getenv("RHEL_KNOWN_HOSTS_FILE", str(default_known_hosts))
-    Path(known_hosts_file).parent.mkdir(parents=True, exist_ok=True)
-    if not Path(known_hosts_file).exists():
-        Path(known_hosts_file).touch(mode=0o600, exist_ok=True)
+    known_hosts_file = _resolve_known_hosts_file()
 
     if Path(known_hosts_file).exists():
         try:
@@ -361,13 +383,16 @@ def capture_ssh(
             if proc.poll() is None:
                 if os.name == "nt":
                     try:
-                        subprocess.run(
+                        kill_res = subprocess.run(
                             ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                             check=False,
+                            timeout=3,
                             creationflags=subprocess.CREATE_NO_WINDOW,
                         )
+                        if kill_res.returncode != 0:
+                            proc.kill()
                     except Exception:
                         proc.kill()
                 else:
@@ -582,7 +607,20 @@ def run_remote_with_meta(
             )
             combined = f"[ERROR] 遠端指令部分或全部失敗 (exit {proc.returncode})\n{combined}"
         else:
-            AUDIT.log(tool_name, remote_cmd, target=target_str, status="OK")
+            if "[ERROR] 查詢區段失敗" in (proc.stderr or ""):
+                AUDIT.log(
+                    tool_name,
+                    remote_cmd,
+                    target=target_str,
+                    status="PARTIAL_ERROR",
+                    detail="diagnostic section failed (ERR trap)",
+                )
+                if combined:
+                    combined = f"[ERROR] 遠端指令部分查詢區段失敗\n{combined}"
+                else:
+                    combined = "[ERROR] 遠端查詢區段執行失敗，未取得有效輸出。"
+            else:
+                AUDIT.log(tool_name, remote_cmd, target=target_str, status="OK")
         return security.redact_and_truncate_with_meta(combined)
     except ValueError as exc:
         AUDIT.log(
