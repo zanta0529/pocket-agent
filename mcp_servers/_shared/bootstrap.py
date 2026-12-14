@@ -59,7 +59,7 @@ class McpConstants:
     rhel_max_batch_services: int = 10
     rhel_max_cert_files: int = 30
     win_rdp_creds_cache_ttl_sec: float = 600.0
-    win_rdp_default_timeout_sec: int = 15
+    win_rdp_default_timeout_sec: int = 60
     win_rdp_min_timeout_sec: int = 5
     win_rdp_max_timeout_sec: int = 60
     win_rdp_default_width: int = 1280

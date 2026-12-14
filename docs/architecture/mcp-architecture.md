@@ -114,25 +114,25 @@ Pocket Agent 的解決方案：
 
 所有工具均為唯讀操作，不會在遠端主機執行任何狀態修改，建議於 `mcp_config.yaml` 中加入 `safe_read_tools`：
 
-| 工具名稱 | 用途說明 | 工具參數（供 LLM 呼叫） |
-| :------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
-| `rhel_system_overview` | 取得發行版資訊 (`/etc/os-release`)、Kernel（含已安裝版本 `rpm -q kernel --last` 與預設開機核心 `grubby --default-kernel`）、Uptime、時間同步 (`timedatectl`/`chronyc tracking`)、Tuned Profile、I/O 等待與 PSI 壓力指標 (`vmstat -w`／`/proc/pressure/*`)、記憶體與前 10 大高負載行程 | 無 |
-| `rhel_health_snapshot` | 單次 SSH 往返綜合基線健檢：彙整 OS／Kernel、記憶體／PSI、磁碟／Inode、失敗服務、SELinux／Firewalld 狀態與近 1 小時 `err` 以上日誌計數（無原文） | 無 |
-| `rhel_kernel_health` | 探查核心健康狀態：`/proc/sys/kernel/tainted` 位元解碼、`oom_kill` 次數、`/proc/sys/fs/file-nr` 開啟水位、`threads-max` 與 `journalctl -k` 警告等級計數（無原文） | `since`（預設 `24 hours ago`） |
-| `rhel_storage_and_fs` | 檢查檔案系統空間 (`df -hT`)、Inodes (`df -i`)、區塊裝置 (`lsblk -e 7` 含 `TYPE`/`ROTA`)、LVM VG／LV（含 Thin Pool 使用率）、`/proc/mdstat` 與掛載安全選項 (`findmnt --list`) | 無 |
-| `rhel_network_status` | 檢查網路介面 (`ip -br addr`)、介面封包錯誤統計 (`ip -s -br link`)、IPv4／IPv6 路由表 (`ip route`／`ip -6 route`)、DNS (`/etc/resolv.conf`) 與監聽埠及對應行程 (`ss -tulnp`) | 無 |
-| `rhel_service_status` | 查詢 systemd 服務狀態：未指定服務或 `failed_only=True` 時回傳前 50 筆結構化狀態（`UNIT LOAD ACTIVE SUB`，將 `@instance` 遮罩為 `@*`，不含 `DESCRIPTION`）與 `matching_units=<NR>`；指定時回傳結構化屬性（含 `UnitFileState`、`TriggeredBy`、`NRestarts` 與狀態時間戳記） | `service_name`（選填，支援單一服務或以逗號／空白分隔最多 10 個合法單元名稱 `[a-zA-Z0-9_.@-]+` 批次查詢）、`failed_only`（選填，預設 `False`） |
-| `rhel_query_journal` | 查詢 `journalctl` 系統或特定服務日誌之有界等級計數摘要（含 `truncated` 旗標，不回傳訊息原文） | `unit`（選填）、`priority`（預設 `err`）、`since`（預設 `1 hour ago`）、`lines`（1~200） |
-| `rhel_security_status` | 檢查 SELinux 狀態 (`sestatus`/`getenforce`) 與 Firewalld 狀態（含預設區域 `--get-default-zone`、作用中區域 `--get-active-zones`、Runtime `--list-all` 與 Permanent `--permanent --list-all` 規則摘要） | 無 |
-| `rhel_read_config` | 透過白名單結構化策略摘要系統設定檔（支援 `/etc/selinux/config`、`/etc/ssh/sshd_config`、`/etc/sysctl.conf`、`/etc/security/limits.conf` 與遮罩敏感掛載選項之 `/etc/fstab`），絕不回傳任意檔案原文 | `file_path`（必填，限上述 5 個白名單路徑）、`max_lines`（1~120，預設 `120`） |
-| `rhel_selinux_context` | 經遠端 `realpath -e` 白名單守衛驗證後，查詢指定檔案或目錄的目前 SELinux 安全標籤 (`ls -dZ`) 與政策預期標籤 (`matchpathcon`) | `target_path`（必填） |
-| `rhel_cert_expiry` | 巡檢白名單公開憑證目錄（如 `/etc/pki/tls/certs`）下之 X.509 憑證到期日（僅輸出 `subject`／`issuer`／`enddate`，嚴格排除私鑰與敏感路徑） | `cert_dir`（預設 `/etc/pki/tls/certs`） |
-| `rhel_process_inspect` | 深度探查行程資訊：指定 PID 檢視狀態摘要、以固定字串大小寫不敏感搜尋行程（保留表頭與無結果容錯），或依 CPU／Memory 排序（支援 SELinux 標籤） | `pid`（選填）、`search`（選填）、`sort_by`（`cpu`/`mem`）、`show_selinux`、`max_lines` |
-| `rhel_network_connections` | 利用 `ss` 結構化探查網路連線狀態（支援 `summary_only` 執行 `ss -s` 統計摘要、TCP/UDP 協定、連線狀態過濾、特定連接埠與行程關聯） | `protocol`、`state`、`port`、`show_process`、`max_lines`、`summary_only`（預設 `False`） |
-| `rhel_package_info` | 唯讀查詢本機 RPM 資料庫：單一套件資訊 (`rpm -qi`) 與完整性驗證 (`rpm -V --noscripts`)、近期安裝／更新套件 (`recent_count`) 或已安裝套件關鍵字搜尋 (`search`)（零 DNF 副作用） | `package_name`、`verify_integrity`（預設 `False`）、`recent_count`、`search` |
-| `rhel_container_status` | 安全唯讀探查容器環境：systemd 服務與單元狀態，以及僅在既有 `docker.service`／`podman.socket` 已啟動時查詢最小容器欄位（`ID`／`Image`／`State`／`Status`／`Ports`） | 無 |
-| `rhel_cron_and_timers` | 查詢已載入 systemd timer 排程清單（`systemctl list-timers --all`，含上次／下次執行時間與觸發目標服務）、已安裝 timer 啟用狀態（`list-unit-files --type=timer`，遮罩 `@instance` 為 `@*`）與 `/etc/crontab` 項目計數（缺檔自動歸零，不回傳 crontab 帳號或執行命令） | 無 |
-| `rhel_hardware_info` | 探查硬體規格與虛擬化環境：虛擬化平台 (`systemd-detect-virt`)、CPU 架構 (`lscpu`) 與記憶體／Swap 明細 | 無 |
+| 工具名稱                   | 用途說明                                                                                                                                                                                                                                                                              | 工具參數（供 LLM 呼叫）                                                                                                                       |
+| :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rhel_system_overview`     | 取得發行版資訊 (`/etc/os-release`)、Kernel（含已安裝版本 `rpm -q kernel --last` 與預設開機核心 `grubby --default-kernel`）、Uptime、時間同步 (`timedatectl`/`chronyc tracking`)、Tuned Profile、I/O 等待與 PSI 壓力指標 (`vmstat -w`／`/proc/pressure/*`)、記憶體與前 10 大高負載行程 | 無                                                                                                                                            |
+| `rhel_health_snapshot`     | 單次 SSH 往返綜合基線健檢：彙整 OS／Kernel、記憶體／PSI、磁碟／Inode、失敗服務、SELinux／Firewalld 狀態與近 1 小時 `err` 以上日誌計數（無原文）                                                                                                                                       | 無                                                                                                                                            |
+| `rhel_kernel_health`       | 探查核心健康狀態：`/proc/sys/kernel/tainted` 位元解碼、`oom_kill` 次數、`/proc/sys/fs/file-nr` 開啟水位、`threads-max` 與 `journalctl -k` 警告等級計數（無原文）                                                                                                                      | `since`（預設 `24 hours ago`）                                                                                                                |
+| `rhel_storage_and_fs`      | 檢查檔案系統空間 (`df -hT`)、Inodes (`df -i`)、區塊裝置 (`lsblk -e 7` 含 `TYPE`/`ROTA`)、LVM VG／LV（含 Thin Pool 使用率）、`/proc/mdstat` 與掛載安全選項 (`findmnt --list`)                                                                                                          | 無                                                                                                                                            |
+| `rhel_network_status`      | 檢查網路介面 (`ip -br addr`)、介面封包錯誤統計 (`ip -s -br link`)、IPv4／IPv6 路由表 (`ip route`／`ip -6 route`)、DNS (`/etc/resolv.conf`) 與監聽埠及對應行程 (`ss -tulnp`)                                                                                                           | 無                                                                                                                                            |
+| `rhel_service_status`      | 查詢 systemd 服務狀態：未指定服務或 `failed_only=True` 時回傳前 50 筆結構化狀態（`UNIT LOAD ACTIVE SUB`，將 `@instance` 遮罩為 `@*`，不含 `DESCRIPTION`）與 `matching_units=<NR>`；指定時回傳結構化屬性（含 `UnitFileState`、`TriggeredBy`、`NRestarts` 與狀態時間戳記）              | `service_name`（選填，支援單一服務或以逗號／空白分隔最多 10 個合法單元名稱 `[a-zA-Z0-9_.@-]+` 批次查詢）、`failed_only`（選填，預設 `False`） |
+| `rhel_query_journal`       | 查詢 `journalctl` 系統或特定服務日誌之有界等級計數摘要（含 `truncated` 旗標，不回傳訊息原文）                                                                                                                                                                                         | `unit`（選填）、`priority`（預設 `err`）、`since`（預設 `1 hour ago`）、`lines`（1~200）                                                      |
+| `rhel_security_status`     | 檢查 SELinux 狀態 (`sestatus`/`getenforce`) 與 Firewalld 狀態（含預設區域 `--get-default-zone`、作用中區域 `--get-active-zones`、Runtime `--list-all` 與 Permanent `--permanent --list-all` 規則摘要）                                                                                | 無                                                                                                                                            |
+| `rhel_read_config`         | 透過白名單結構化策略摘要系統設定檔（支援 `/etc/selinux/config`、`/etc/ssh/sshd_config`、`/etc/sysctl.conf`、`/etc/security/limits.conf` 與遮罩敏感掛載選項之 `/etc/fstab`），絕不回傳任意檔案原文                                                                                     | `file_path`（必填，限上述 5 個白名單路徑）、`max_lines`（1~120，預設 `120`）                                                                  |
+| `rhel_selinux_context`     | 經遠端 `realpath -e` 白名單守衛驗證後，查詢指定檔案或目錄的目前 SELinux 安全標籤 (`ls -dZ`) 與政策預期標籤 (`matchpathcon`)                                                                                                                                                           | `target_path`（必填）                                                                                                                         |
+| `rhel_cert_expiry`         | 巡檢白名單公開憑證目錄（如 `/etc/pki/tls/certs`）下之 X.509 憑證到期日（僅輸出 `subject`／`issuer`／`enddate`，嚴格排除私鑰與敏感路徑）                                                                                                                                               | `cert_dir`（預設 `/etc/pki/tls/certs`）                                                                                                       |
+| `rhel_process_inspect`     | 深度探查行程資訊：指定 PID 檢視狀態摘要、以固定字串大小寫不敏感搜尋行程（保留表頭與無結果容錯），或依 CPU／Memory 排序（支援 SELinux 標籤）                                                                                                                                           | `pid`（選填）、`search`（選填）、`sort_by`（`cpu`/`mem`）、`show_selinux`、`max_lines`                                                        |
+| `rhel_network_connections` | 利用 `ss` 結構化探查網路連線狀態（支援 `summary_only` 執行 `ss -s` 統計摘要、TCP/UDP 協定、連線狀態過濾、特定連接埠與行程關聯）                                                                                                                                                       | `protocol`、`state`、`port`、`show_process`、`max_lines`、`summary_only`（預設 `False`）                                                      |
+| `rhel_package_info`        | 唯讀查詢本機 RPM 資料庫：單一套件資訊 (`rpm -qi`) 與完整性驗證 (`rpm -V --noscripts`)、近期安裝／更新套件 (`recent_count`) 或已安裝套件關鍵字搜尋 (`search`)（零 DNF 副作用）                                                                                                         | `package_name`、`verify_integrity`（預設 `False`）、`recent_count`、`search`                                                                  |
+| `rhel_container_status`    | 安全唯讀探查容器環境：systemd 服務與單元狀態，以及僅在既有 `docker.service`／`podman.socket` 已啟動時查詢最小容器欄位（`ID`／`Image`／`State`／`Status`／`Ports`）                                                                                                                    | 無                                                                                                                                            |
+| `rhel_cron_and_timers`     | 查詢已載入 systemd timer 排程清單（`systemctl list-timers --all`，含上次／下次執行時間與觸發目標服務）、已安裝 timer 啟用狀態（`list-unit-files --type=timer`，遮罩 `@instance` 為 `@*`）與 `/etc/crontab` 項目計數（缺檔自動歸零，不回傳 crontab 帳號或執行命令）                    | 無                                                                                                                                            |
+| `rhel_hardware_info`       | 探查硬體規格與虛擬化環境：虛擬化平台 (`systemd-detect-virt`)、CPU 架構 (`lscpu`) 與記憶體／Swap 明細                                                                                                                                                                                  | 無                                                                                                                                            |
 
 ### 2. 安全防禦邊界
 
@@ -143,17 +143,17 @@ Pocket Agent 的解決方案：
 
 ### 3. 環境變數與配置參數表 (`servers.rhel_ops.env`)
 
-| 參數名稱                  | 必填 / 選填 | 預設值         | 空白或省略時的行為                                             | 說明                                                                                     |
-| :------------------------ | :---------- | :------------- | :------------------------------------------------------------- | :--------------------------------------------------------------------------------------- |
-| `RHEL_HOST`               | 彈性        | `""`           | 首次呼叫工具時於終端機互動詢問目標主機 IP 或 Hostname          | 目標 RHEL 主機的 IP 位址（支援 IPv4／IPv6）或網域名稱。                                  |
-| `RHEL_SSH_PORT`           | 彈性        | `"22"`         | 若省略或留空，首次呼叫工具時於終端機互動詢問（預設帶入 `22`）   | 目標 RHEL 主機的 SSH 連接埠（`1` ~ `65535`）。                                           |
-| `RHEL_SSH_USER`           | 彈性        | `""`           | 首次呼叫工具時於終端機互動詢問登入帳號                         | 登入遠端主機的 SSH 使用者帳號。                                                          |
-| `RHEL_SSH_PASSWORD`       | 彈性        | `""`           | 未指定私鑰時，首次呼叫工具於終端機以隱藏輸入方式詢問登入密碼   | 登入遠端主機的 SSH 密碼（或私鑰 Passphrase）。建議留空，於執行期動態輸入以確保不落盤。   |
-| `RHEL_SSH_KEY_PATH`       | 選填        | `""`           | 留空時採用加固帳密驗證；有指定時切換為指定私鑰驗證模式         | 指定用於認證的 SSH 私鑰檔案路徑（搭配 `IdentitiesOnly=yes`）。                           |
-| `RHEL_SSH_KEY_PASSPHRASE` | 選填        | `""`           | 金鑰模式若設有環境變數則自動經由 `SSH_ASKPASS` 解鎖；留空且私鑰加密時自動互動詢問 | 加密 SSH 私鑰的通行碼（Passphrase）。                                                    |
-| `RHEL_CONNECT_TIMEOUT`    | 選填        | `"10"`         | 套用預設值 `10` 秒（範圍 `3` ~ `60` 秒）                       | SSH 連線逾時秒數。                                                                       |
-| `RHEL_CMD_TIMEOUT`        | 選填        | `""`           | 留空時自動套用 `RHEL_CONNECT_TIMEOUT + 15` 秒（範圍 `5` ~ `120` 秒） | 遠端診斷指令執行逾時秒數。                                                               |
-| `RHEL_STRICT_HOST_KEY`    | 選填        | `"accept-new"` | 套用預設值 `"accept-new"`（搭配專屬 `rhel_known_hosts` 檔案）  | 設為 `"yes"`／`"strict"`／`"true"`／`"1"` 時強制啟用嚴格主機金鑰檢查（`StrictHostKeyChecking=yes`）。 |
+| 參數名稱                  | 必填 / 選填 | 預設值         | 空白或省略時的行為                                                                | 說明                                                                                                  |
+| :------------------------ | :---------- | :------------- | :-------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
+| `RHEL_HOST`               | 彈性        | `""`           | 首次呼叫工具時於終端機互動詢問目標主機 IP 或 Hostname                             | 目標 RHEL 主機的 IP 位址（支援 IPv4／IPv6）或網域名稱。                                               |
+| `RHEL_SSH_PORT`           | 彈性        | `"22"`         | 若省略或留空，首次呼叫工具時於終端機互動詢問（預設帶入 `22`）                     | 目標 RHEL 主機的 SSH 連接埠（`1` ~ `65535`）。                                                        |
+| `RHEL_SSH_USER`           | 彈性        | `""`           | 首次呼叫工具時於終端機互動詢問登入帳號                                            | 登入遠端主機的 SSH 使用者帳號。                                                                       |
+| `RHEL_SSH_PASSWORD`       | 彈性        | `""`           | 未指定私鑰時，首次呼叫工具於終端機以隱藏輸入方式詢問登入密碼                      | 登入遠端主機的 SSH 密碼（或私鑰 Passphrase）。建議留空，於執行期動態輸入以確保不落盤。                |
+| `RHEL_SSH_KEY_PATH`       | 選填        | `""`           | 留空時採用加固帳密驗證；有指定時切換為指定私鑰驗證模式                            | 指定用於認證的 SSH 私鑰檔案路徑（搭配 `IdentitiesOnly=yes`）。                                        |
+| `RHEL_SSH_KEY_PASSPHRASE` | 選填        | `""`           | 金鑰模式若設有環境變數則自動經由 `SSH_ASKPASS` 解鎖；留空且私鑰加密時自動互動詢問 | 加密 SSH 私鑰的通行碼（Passphrase）。                                                                 |
+| `RHEL_CONNECT_TIMEOUT`    | 選填        | `"10"`         | 套用預設值 `10` 秒（範圍 `3` ~ `60` 秒）                                          | SSH 連線逾時秒數。                                                                                    |
+| `RHEL_CMD_TIMEOUT`        | 選填        | `""`           | 留空時自動套用 `RHEL_CONNECT_TIMEOUT + 15` 秒（範圍 `5` ~ `120` 秒）              | 遠端診斷指令執行逾時秒數。                                                                            |
+| `RHEL_STRICT_HOST_KEY`    | 選填        | `"accept-new"` | 套用預設值 `"accept-new"`（搭配專屬 `rhel_known_hosts` 檔案）                     | 設為 `"yes"`／`"strict"`／`"true"`／`"1"` 時強制啟用嚴格主機金鑰檢查（`StrictHostKeyChecking=yes`）。 |
 
 ---
 
@@ -163,19 +163,19 @@ Pocket Agent 的解決方案：
 
 ### 1. 提供的工具清單
 
-| 分層    | 工具名稱                  | 建議列入 `safe_read_tools` | 用途說明                                                                                      | 工具參數（供 LLM 呼叫）                                                        |
-| :------ | :------------------------ | :------------------------- | :-------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
-| Layer A | `win_rdp_screenshot`      | 是                         | 擷取 `mstsc.exe` 遠端桌面視窗畫面並儲存為 PNG 圖檔，回傳路徑與視窗客戶區尺寸                  | `monitor_wait_sec`（選填，預設 `0.5` 秒）                                      |
-| Layer A | `win_rdp_mouse_action`    | **否（強制互動確認）**     | 於遠端桌面視窗相對座標 `(x, y)` 執行滑鼠點擊、雙擊、右鍵、移動或滾輪                          | `action`、`x`、`y`、`button`（預設 `left`）、`scroll_delta`                    |
-| Layer A | `win_rdp_keyboard_action` | **否（強制互動確認）**     | 於遠端桌面視窗輸入文字（`type_text`）或發送按鍵／組合鍵（`key_press`／`hotkey`）              | `action`、`text`（選填）、`keys`（選填，如 `enter`、`win+r`）                  |
-| Layer A | `win_rdp_disconnect`      | 是                         | 關閉目前由 MCP 管理的 `mstsc.exe` 遠端桌面視窗並重置連線狀態                                  | 無                                                                             |
-| Layer B | `win_system_overview`     | 是                         | 透過 RDP 剪貼簿通道取得 `hostname`、`systeminfo` 與 `wmic cpu` 系統概況                       | 無                                                                             |
-| Layer B | `win_storage_and_fs`      | 是                         | 透過 RDP 剪貼簿通道取得邏輯磁碟機與磁碟區容量、剩餘空間及檔案系統                             | 無                                                                             |
-| Layer B | `win_network_status`      | 是                         | 透過 RDP 剪貼簿通道取得 `ipconfig /all`、IPv4 路由表與 `netstat -ano` 監聽埠                  | 無                                                                             |
-| Layer B | `win_service_status`      | 是                         | 查詢指定 Windows Service 的執行狀態 (`sc.exe queryex`) 與啟動設定 (`sc.exe qc`)               | `service_name`（必填，嚴格限制為 `[a-zA-Z0-9_.\-]+`）                          |
-| Layer B | `win_query_eventlog`      | 是                         | 透過 `wevtutil.exe qe` 查詢 Windows 事件檢視器日誌                                            | `log_name`（`System`/`Application`/`Security`/`Setup`）、`level`、`lines`      |
-| Layer B | `win_security_status`     | 是                         | 檢查 Windows 防火牆狀態 (`netsh advfirewall`)、當前權限 (`whoami /priv`) 與近期失敗登入 (4625) | 無                                                                             |
-| Layer B | `win_read_config`         | 是                         | 唯讀檢視白名單目錄下的 Windows 設定檔內容（最多 200 行，自動遮罩機密欄位）                    | `file_path`（必填，如 `C:\Windows\System32\drivers\etc\hosts`）、`max_lines` |
+| 分層    | 工具名稱                  | 建議列入 `safe_read_tools` | 用途說明                                                                                       | 工具參數（供 LLM 呼叫）                                                      |
+| :------ | :------------------------ | :------------------------- | :--------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------- |
+| Layer A | `win_rdp_screenshot`      | 是                         | 擷取 `mstsc.exe` 遠端桌面視窗畫面並儲存為 PNG 圖檔，回傳路徑與視窗客戶區尺寸                   | `monitor_wait_sec`（選填，預設 `0.5` 秒）                                    |
+| Layer A | `win_rdp_mouse_action`    | **否（強制互動確認）**     | 於遠端桌面視窗相對座標 `(x, y)` 執行滑鼠點擊、雙擊、右鍵、移動或滾輪                           | `action`、`x`、`y`、`button`（預設 `left`）、`scroll_delta`                  |
+| Layer A | `win_rdp_keyboard_action` | **否（強制互動確認）**     | 於遠端桌面視窗輸入文字（`type_text`）或發送按鍵／組合鍵（`key_press`／`hotkey`）               | `action`、`text`（選填）、`keys`（選填，如 `enter`、`win+r`）                |
+| Layer A | `win_rdp_disconnect`      | 是                         | 關閉目前由 MCP 管理的 `mstsc.exe` 遠端桌面視窗並重置連線狀態                                   | 無                                                                           |
+| Layer B | `win_system_overview`     | 是                         | 透過 RDP 剪貼簿通道取得 `hostname`、`systeminfo` 與 `wmic cpu` 系統概況                        | 無                                                                           |
+| Layer B | `win_storage_and_fs`      | 是                         | 透過 RDP 剪貼簿通道取得邏輯磁碟機與磁碟區容量、剩餘空間及檔案系統                              | 無                                                                           |
+| Layer B | `win_network_status`      | 是                         | 透過 RDP 剪貼簿通道取得 `ipconfig /all`、IPv4 路由表與 `netstat -ano` 監聽埠                   | 無                                                                           |
+| Layer B | `win_service_status`      | 是                         | 查詢指定 Windows Service 的執行狀態 (`sc.exe queryex`) 與啟動設定 (`sc.exe qc`)                | `service_name`（必填，嚴格限制為 `[a-zA-Z0-9_.\-]+`）                        |
+| Layer B | `win_query_eventlog`      | 是                         | 透過 `wevtutil.exe qe` 查詢 Windows 事件檢視器日誌                                             | `log_name`（`System`/`Application`/`Security`/`Setup`）、`level`、`lines`    |
+| Layer B | `win_security_status`     | 是                         | 檢查 Windows 防火牆狀態 (`netsh advfirewall`)、當前權限 (`whoami /priv`) 與近期失敗登入 (4625) | 無                                                                           |
+| Layer B | `win_read_config`         | 是                         | 唯讀檢視白名單目錄下的 Windows 設定檔內容（最多 200 行，自動遮罩機密欄位）                     | `file_path`（必填，如 `C:\Windows\System32\drivers\etc\hosts`）、`max_lines` |
 
 ### 2. 安全防禦邊界
 
@@ -186,14 +186,14 @@ Pocket Agent 的解決方案：
 
 ### 3. 環境變數與配置參數表 (`servers.win_rdp.env`)
 
-| 參數名稱             | 必填 / 選填 | 預設值       | 空白或省略時的行為                                             | 說明                                                                                   |
-| :------------------- | :---------- | :----------- | :------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| `WIN_HOST`           | 彈性        | `""`         | 首次呼叫工具時於終端機互動詢問目標 Windows 主機 IP 或 Hostname | 目標 Windows 主機的 IP 位址或網域名稱。                                                |
-| `WIN_RDP_PORT`       | 彈性        | `"3389"`     | 若省略或留空，首次呼叫工具時於終端機互動詢問（預設帶入 `3389`） | 目標 Windows 主機的 RDP 遠端桌面連接埠（`1` ~ `65535`）。                              |
-| `WIN_RDP_USER`       | 彈性        | `""`         | 首次呼叫工具時於終端機互動詢問登入帳號                         | 登入遠端 Windows 的帳號（支援 `User`、`Domain\User` 或 `User@Domain`）。               |
-| `WIN_RDP_PASSWORD`   | 彈性        | `""`         | 首次呼叫工具時於終端機以隱藏輸入（不回顯）方式詢問登入密碼     | 登入遠端 Windows 的密碼。建議留空或省略，於對話執行期動態輸入以確保設定檔不落盤明文密碼。 |
-| `WIN_RDP_TIMEOUT`    | 選填        | `"15"`       | 套用預設值 `15` 秒                                             | 等待 RDP 視窗連線與剪貼簿通道回傳結果的逾時秒數（`5` ~ `60`）。                        |
-| `WIN_RDP_RESOLUTION` | 選填        | `"1280x800"` | 套用預設視窗解析度 `1280x800`                                  | 遠端桌面視窗客戶區解析度（格式 `<寬>x<高>`，範圍 `640x480` ~ `3840x2160`）。           |
+| 參數名稱             | 必填 / 選填 | 預設值       | 空白或省略時的行為                                              | 說明                                                                                      |
+| :------------------- | :---------- | :----------- | :-------------------------------------------------------------- | :---------------------------------------------------------------------------------------- |
+| `WIN_HOST`           | 彈性        | `""`         | 首次呼叫工具時於終端機互動詢問目標 Windows 主機 IP 或 Hostname  | 目標 Windows 主機的 IP 位址或網域名稱。                                                   |
+| `WIN_RDP_PORT`       | 彈性        | `"3389"`     | 若省略或留空，首次呼叫工具時於終端機互動詢問（預設帶入 `3389`） | 目標 Windows 主機的 RDP 遠端桌面連接埠（`1` ~ `65535`）。                                 |
+| `WIN_RDP_USER`       | 彈性        | `""`         | 首次呼叫工具時於終端機互動詢問登入帳號                          | 登入遠端 Windows 的帳號（支援 `User`、`Domain\User` 或 `User@Domain`）。                  |
+| `WIN_RDP_PASSWORD`   | 彈性        | `""`         | 首次呼叫工具時於終端機以隱藏輸入（不回顯）方式詢問登入密碼      | 登入遠端 Windows 的密碼。建議留空或省略，於對話執行期動態輸入以確保設定檔不落盤明文密碼。 |
+| `WIN_RDP_TIMEOUT`    | 選填        | `"15"`       | 套用預設值 `60` 秒                                              | 等待 RDP 視窗連線與剪貼簿通道回傳結果的逾時秒數（`5` ~ `60`）。                           |
+| `WIN_RDP_RESOLUTION` | 選填        | `"1280x800"` | 套用預設視窗解析度 `1280x800`                                   | 遠端桌面視窗客戶區解析度（格式 `<寬>x<高>`，範圍 `640x480` ~ `3840x2160`）。              |
 
 ---
 
@@ -205,18 +205,18 @@ Pocket Agent 的解決方案：
 
 共提供 10 項唯讀工具（涉及較重磁碟 I/O 掃描之 `sqlite_check_integrity` 預設不建議列入 `safe_read_tools`）：
 
-| 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
-| :--- | :--- | :--- | :--- |
-| `sqlite_list_tables` | 是 | 列出資料庫非系統物件清單（預設表與檢視表，可篩選 `all`／`table`／`view`／`index`／`trigger` 與名稱關鍵字） | `object_type`（選填）、`name_pattern`（選填） |
-| `sqlite_describe_schema` | 是 | 顯示物件 Schema（含 `table_xinfo` 產生欄、遮罩 `DEFAULT`、複合主鍵順位、Partial／Expression 索引與外鍵動作） | `table_name`（必填） |
-| `sqlite_get_ddl` | 是 | 唯讀取得指定 Table（含附屬 Index 與 Trigger）、View、Index 或 Trigger 之原始 `CREATE` DDL 定義 | `object_name`（必填）、`object_type`（選填）、`include_related`（預設 `True`） |
-| `sqlite_run_select_query` | 是 | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆、截斷即中止、逾時熔斷與機密欄位遮罩） | `query`（必填） |
-| `sqlite_explain_query` | 是 | 執行 `EXPLAIN QUERY PLAN` 分析純 `SELECT`／`WITH` 查詢計畫，並自動標記 `SCAN`、`USE TEMP B-TREE` 與 `CORRELATED` 警訊 | `query`（必填） |
-| `sqlite_inspect_health` | 是 | 執行唯讀健康巡檢（主檔／WAL 大小、碎片率、無主鍵、非 Partial 冗餘索引、未建索引之外鍵、外鍵檢查、`sqlite_stat1` 選擇性與受 500 MB 熔斷保護之 `PRAGMA quick_check`） | `table_name`（選填）、`include_quick_check`（預設 `True`） |
-| `sqlite_check_integrity` | **否（較重磁碟 I/O）** | 執行 `PRAGMA quick_check`（`quick`）或 `PRAGMA integrity_check`（`full`），支援單表與外鍵驗證（受 500 MB 熔斷保護） | `table_name`（選填）、`check_mode`（`quick`/`full`）、`include_fk_check`（預設 `True`） |
-| `sqlite_database_info` | 是 | 查詢 SQLite 版本、編譯能力白名單（`FTS5`／`JSON1`／`RTREE`／`DBSTAT`）、主檔／WAL／SHM 大小、PRAGMA 設定與物件統計 | 無 |
-| `sqlite_table_stats` | 是 | 單次掃描統計各表與索引頁數、填充率與未用空間（支援單表下鑽、B-Tree Overflow 頁剖析與 500 MB 全庫熔斷，不支援 `dbstat` 時優雅降級至 `sqlite_stat1`） | `top_n`（`1`~`50`，預設 `20`）、`table_name`（選填）、`include_btree_detail`（預設 `False`） |
-| `sqlite_switch_database` | 是（路徑動態授權） | 於對話中切換目前連線的 SQLite 資料庫檔案；以唯讀連線驗證為合法 SQLite 後才生效，失敗時保留原連線 | `target_db_path`（必填） |
+| 工具名稱                  | 建議列入 `safe_read_tools` | 用途說明                                                                                                                                                            | 工具參數（供 LLM 呼叫）                                                                      |
+| :------------------------ | :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------- |
+| `sqlite_list_tables`      | 是                         | 列出資料庫非系統物件清單（預設表與檢視表，可篩選 `all`／`table`／`view`／`index`／`trigger` 與名稱關鍵字）                                                          | `object_type`（選填）、`name_pattern`（選填）                                                |
+| `sqlite_describe_schema`  | 是                         | 顯示物件 Schema（含 `table_xinfo` 產生欄、遮罩 `DEFAULT`、複合主鍵順位、Partial／Expression 索引與外鍵動作）                                                        | `table_name`（必填）                                                                         |
+| `sqlite_get_ddl`          | 是                         | 唯讀取得指定 Table（含附屬 Index 與 Trigger）、View、Index 或 Trigger 之原始 `CREATE` DDL 定義                                                                      | `object_name`（必填）、`object_type`（選填）、`include_related`（預設 `True`）               |
+| `sqlite_run_select_query` | 是                         | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆、截斷即中止、逾時熔斷與機密欄位遮罩）                                                                 | `query`（必填）                                                                              |
+| `sqlite_explain_query`    | 是                         | 執行 `EXPLAIN QUERY PLAN` 分析純 `SELECT`／`WITH` 查詢計畫，並自動標記 `SCAN`、`USE TEMP B-TREE` 與 `CORRELATED` 警訊                                               | `query`（必填）                                                                              |
+| `sqlite_inspect_health`   | 是                         | 執行唯讀健康巡檢（主檔／WAL 大小、碎片率、無主鍵、非 Partial 冗餘索引、未建索引之外鍵、外鍵檢查、`sqlite_stat1` 選擇性與受 500 MB 熔斷保護之 `PRAGMA quick_check`） | `table_name`（選填）、`include_quick_check`（預設 `True`）                                   |
+| `sqlite_check_integrity`  | **否（較重磁碟 I/O）**     | 執行 `PRAGMA quick_check`（`quick`）或 `PRAGMA integrity_check`（`full`），支援單表與外鍵驗證（受 500 MB 熔斷保護）                                                 | `table_name`（選填）、`check_mode`（`quick`/`full`）、`include_fk_check`（預設 `True`）      |
+| `sqlite_database_info`    | 是                         | 查詢 SQLite 版本、編譯能力白名單（`FTS5`／`JSON1`／`RTREE`／`DBSTAT`）、主檔／WAL／SHM 大小、PRAGMA 設定與物件統計                                                  | 無                                                                                           |
+| `sqlite_table_stats`      | 是                         | 單次掃描統計各表與索引頁數、填充率與未用空間（支援單表下鑽、B-Tree Overflow 頁剖析與 500 MB 全庫熔斷，不支援 `dbstat` 時優雅降級至 `sqlite_stat1`）                 | `top_n`（`1`~`50`，預設 `20`）、`table_name`（選填）、`include_btree_detail`（預設 `False`） |
+| `sqlite_switch_database`  | 是（路徑動態授權）         | 於對話中切換目前連線的 SQLite 資料庫檔案；以唯讀連線驗證為合法 SQLite 後才生效，失敗時保留原連線                                                                    | `target_db_path`（必填）                                                                     |
 
 #### 切換資料庫的兩種方式
 
@@ -237,11 +237,11 @@ Pocket Agent 的解決方案：
 
 ### 3. 環境變數與配置參數表 (`servers.sqlite.env`)
 
-| 參數名稱 | 必填 / 選填 | 預設值 | 說明 |
-| :--- | :--- | :--- | :--- |
-| `DB_PATH` | 彈性 | `""` | 目標 SQLite 資料庫檔案的絕對或相對路徑（例如 `dev.db`）；留空或省略時於首次呼叫工具時互動詢問並快取於記憶體。 |
-| `SQLITE_QUERY_TIMEOUT_SEC` | 選填 | `"15"` | 單次查詢 `progress_handler` 逾時秒數（`1` ~ `120`）。 |
-| `SQLITE_BUSY_TIMEOUT_SEC` | 選填 | `"5"` | 開啟唯讀連線之鎖等待逾時秒數（`1` ~ `30`）。 |
+| 參數名稱                   | 必填 / 選填 | 預設值 | 說明                                                                                                          |
+| :------------------------- | :---------- | :----- | :------------------------------------------------------------------------------------------------------------ |
+| `DB_PATH`                  | 彈性        | `""`   | 目標 SQLite 資料庫檔案的絕對或相對路徑（例如 `dev.db`）；留空或省略時於首次呼叫工具時互動詢問並快取於記憶體。 |
+| `SQLITE_QUERY_TIMEOUT_SEC` | 選填        | `"15"` | 單次查詢 `progress_handler` 逾時秒數（`1` ~ `120`）。                                                         |
+| `SQLITE_BUSY_TIMEOUT_SEC`  | 選填        | `"5"`  | 開啟唯讀連線之鎖等待逾時秒數（`1` ~ `30`）。                                                                  |
 
 ---
 
@@ -251,30 +251,30 @@ Pocket Agent 的解決方案：
 
 ### 1. 提供的結構化工具清單
 
-| 伺服器 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
-| :--- | :--- | :--- | :--- | :--- |
-| `mysql` | `mysql_list_databases` | 是 | 列出遠端 MySQL／MariaDB 主機上目前帳號可見的所有資料庫清單（12,000 字元安全截斷） | 無 |
-| `mysql` | `mysql_list_tables` | 是 | 列出目標資料庫（或所有非系統資料庫）中的所有基底資料表與檢視表（`VIEW`） | `database`（選填） |
-| `mysql` | `mysql_describe_schema` | 是 | 透過參數化查詢 `INFORMATION_SCHEMA` 顯示欄位、型別、主鍵、`NOT NULL`、`DEFAULT`（遮罩）、`EXTRA`、欄位註解、`INDEX_TYPE` 索引與跨庫外鍵（跨庫同名表自動分庫呈現） | `table_name`（必填）、`database`（選填） |
-| `mysql` | `mysql_show_create_table` | 是 | 唯讀取得指定資料表或檢視表的完整 `SHOW CREATE TABLE` DDL 定義（經遮罩與截斷） | `table_name`（必填）、`database`（選填） |
-| `mysql` | `mysql_inspect_health` | 是 | 透過 `INFORMATION_SCHEMA` 分批限縮零鎖定巡檢碎片率、無主鍵資料表、`AUTO_INCREMENT` 水位與 `BTREE` 冗餘前綴索引 | `database`（選填）、`table_name`（選填） |
-| `mysql` | `mysql_check_table` | **否（涉及索引頁讀取鎖）** | 針對單一資料表執行 `CHECK TABLE ... QUICK / FAST` 完整性檢查（具 2 GB 容量熔斷） | `table_name`（必填）、`database`（選填）、`check_mode`（`QUICK`/`FAST`） |
-| `mysql` | `mysql_run_select_query` | 是 | 執行唯讀的單一 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆與機密欄位遮罩） | `query`（必填） |
-| `mysql` | `mysql_explain_query` | 是 | 分析純 `SELECT`／`WITH` 查詢執行計畫（`TRADITIONAL`／`JSON`／`TREE`，禁止 `ANALYZE`），並自動標記全表掃描與 `filesort` 警訊 | `query`（必填）、`explain_format`（選填） |
-| `mysql` | `mysql_server_status` | 是 | 查詢 MySQL／MariaDB 版本、Uptime、`read_only` 狀態、連線數水位與 InnoDB Buffer Pool 命中率（限白名單變數） | 無 |
-| `mysql` | `mysql_inspect_processlist` | **否（含執行中 SQL 片段）** | 查詢 `INFORMATION_SCHEMA.PROCESSLIST` 長時間查詢與鎖等待（限前 50 筆，`INFO` 遮罩並限長 200 字元） | `only_active`（預設 `True`）、`min_time_sec`（預設 `0`） |
-| `mysql` | `mysql_replication_status` | 是 | 查詢 `SHOW REPLICA STATUS`／`SHOW SLAVE STATUS`（僅採白名單回傳 IO／SQL 執行緒、延遲與 GTID，嚴格排除帳密欄位） | 無 |
-| `mssql` | `mssql_list_databases` | 是 | 列出遠端 SQL Server 主機上所有線上（ONLINE）資料庫清單（12,000 字元安全截斷） | 無 |
-| `mssql` | `mssql_list_tables` | 是 | 列出目標 SQL Server 資料庫中的所有基底資料表與檢視表（`VIEW`） | `database`（選填） |
-| `mssql` | `mssql_describe_schema` | 是 | 透過參數化查詢顯示欄位、完整型別精度、主鍵、`DEFAULT`（遮罩）、`IDENTITY`／`COMPUTED`、`MS_Description`、`INCLUDE`／`WHERE` 索引與跨 Schema 外鍵 | `table_name`（必填，支援 `table`、`schema.table` 或 `db.schema.table`）、`database`（選填） |
-| `mssql` | `mssql_get_object_definition` | 是 | 取得 View／Stored Procedure／Function／Trigger 的 T-SQL 定義（`sys.sql_modules`）或資料表完整結構摘要（經遮罩與截斷） | `object_name`（必填）、`database`（選填） |
-| `mssql` | `mssql_inspect_health` | 是 | 透過零鎖定 DMV 分批限縮檢視空間、Heap 表、缺少主鍵、停用索引、未受信任約束、Identity 水位與非篩選 B-Tree 冗餘索引（無權限自動降級） | `database`（選填）、`table_name`（選填） |
-| `mssql` | `mssql_inspect_missing_indexes` | 是 | 查詢 `sys.dm_db_missing_index_*` DMV，依預估影響分數排序列出缺索引建議 | `database`（選填）、`top_n`（`1`~`50`，預設 `20`） |
-| `mssql` | `mssql_run_select_query` | 是 | 執行唯讀的單一 `SELECT` 或 `WITH` 查詢（具備串流防爆、截斷即取消與機密欄位遮罩） | `query`（必填） |
-| `mssql` | `mssql_explain_query` | 是 | 透過 `SET SHOWPLAN_TEXT ON` 取得純編譯期預估計畫（絕不實際執行查詢），並標記 `Table Scan`、`Key Lookup` 與 `Sort` 警訊 | `query`（必填） |
-| `mssql` | `mssql_server_status` | 是 | 查詢 `@@VERSION`、`SERVERPROPERTY`、HADR 狀態、啟動時間、CPU／記憶體與工作階段數（無 DMV 權限自動降級） | 無 |
-| `mssql` | `mssql_inspect_active_requests` | **否（含執行中 SQL 片段）** | 查詢活動中 SQL Server 請求、等待類型與阻塞鏈（`blocking_session_id`，`TOP 50`，SQL 遮罩並限長 200 字元） | `min_elapsed_ms`（預設 `0`）、`blocking_only`（預設 `False`） |
-| `mssql` | `mssql_backup_and_ag_status` | 是 | 檢查線上資料庫最近 `FULL`／`DIFF`／`LOG` 備份（逾 7 天或無完整備份警示）及 Always On AG 同步／佇列狀態 | `database`（選填） |
+| 伺服器  | 工具名稱                        | 建議列入 `safe_read_tools`  | 用途說明                                                                                                                                                          | 工具參數（供 LLM 呼叫）                                                                     |
+| :------ | :------------------------------ | :-------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ |
+| `mysql` | `mysql_list_databases`          | 是                          | 列出遠端 MySQL／MariaDB 主機上目前帳號可見的所有資料庫清單（12,000 字元安全截斷）                                                                                 | 無                                                                                          |
+| `mysql` | `mysql_list_tables`             | 是                          | 列出目標資料庫（或所有非系統資料庫）中的所有基底資料表與檢視表（`VIEW`）                                                                                          | `database`（選填）                                                                          |
+| `mysql` | `mysql_describe_schema`         | 是                          | 透過參數化查詢 `INFORMATION_SCHEMA` 顯示欄位、型別、主鍵、`NOT NULL`、`DEFAULT`（遮罩）、`EXTRA`、欄位註解、`INDEX_TYPE` 索引與跨庫外鍵（跨庫同名表自動分庫呈現） | `table_name`（必填）、`database`（選填）                                                    |
+| `mysql` | `mysql_show_create_table`       | 是                          | 唯讀取得指定資料表或檢視表的完整 `SHOW CREATE TABLE` DDL 定義（經遮罩與截斷）                                                                                     | `table_name`（必填）、`database`（選填）                                                    |
+| `mysql` | `mysql_inspect_health`          | 是                          | 透過 `INFORMATION_SCHEMA` 分批限縮零鎖定巡檢碎片率、無主鍵資料表、`AUTO_INCREMENT` 水位與 `BTREE` 冗餘前綴索引                                                    | `database`（選填）、`table_name`（選填）                                                    |
+| `mysql` | `mysql_check_table`             | **否（涉及索引頁讀取鎖）**  | 針對單一資料表執行 `CHECK TABLE ... QUICK / FAST` 完整性檢查（具 2 GB 容量熔斷）                                                                                  | `table_name`（必填）、`database`（選填）、`check_mode`（`QUICK`/`FAST`）                    |
+| `mysql` | `mysql_run_select_query`        | 是                          | 執行唯讀的單一 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆與機密欄位遮罩）                                                                                   | `query`（必填）                                                                             |
+| `mysql` | `mysql_explain_query`           | 是                          | 分析純 `SELECT`／`WITH` 查詢執行計畫（`TRADITIONAL`／`JSON`／`TREE`，禁止 `ANALYZE`），並自動標記全表掃描與 `filesort` 警訊                                       | `query`（必填）、`explain_format`（選填）                                                   |
+| `mysql` | `mysql_server_status`           | 是                          | 查詢 MySQL／MariaDB 版本、Uptime、`read_only` 狀態、連線數水位與 InnoDB Buffer Pool 命中率（限白名單變數）                                                        | 無                                                                                          |
+| `mysql` | `mysql_inspect_processlist`     | **否（含執行中 SQL 片段）** | 查詢 `INFORMATION_SCHEMA.PROCESSLIST` 長時間查詢與鎖等待（限前 50 筆，`INFO` 遮罩並限長 200 字元）                                                                | `only_active`（預設 `True`）、`min_time_sec`（預設 `0`）                                    |
+| `mysql` | `mysql_replication_status`      | 是                          | 查詢 `SHOW REPLICA STATUS`／`SHOW SLAVE STATUS`（僅採白名單回傳 IO／SQL 執行緒、延遲與 GTID，嚴格排除帳密欄位）                                                   | 無                                                                                          |
+| `mssql` | `mssql_list_databases`          | 是                          | 列出遠端 SQL Server 主機上所有線上（ONLINE）資料庫清單（12,000 字元安全截斷）                                                                                     | 無                                                                                          |
+| `mssql` | `mssql_list_tables`             | 是                          | 列出目標 SQL Server 資料庫中的所有基底資料表與檢視表（`VIEW`）                                                                                                    | `database`（選填）                                                                          |
+| `mssql` | `mssql_describe_schema`         | 是                          | 透過參數化查詢顯示欄位、完整型別精度、主鍵、`DEFAULT`（遮罩）、`IDENTITY`／`COMPUTED`、`MS_Description`、`INCLUDE`／`WHERE` 索引與跨 Schema 外鍵                  | `table_name`（必填，支援 `table`、`schema.table` 或 `db.schema.table`）、`database`（選填） |
+| `mssql` | `mssql_get_object_definition`   | 是                          | 取得 View／Stored Procedure／Function／Trigger 的 T-SQL 定義（`sys.sql_modules`）或資料表完整結構摘要（經遮罩與截斷）                                             | `object_name`（必填）、`database`（選填）                                                   |
+| `mssql` | `mssql_inspect_health`          | 是                          | 透過零鎖定 DMV 分批限縮檢視空間、Heap 表、缺少主鍵、停用索引、未受信任約束、Identity 水位與非篩選 B-Tree 冗餘索引（無權限自動降級）                               | `database`（選填）、`table_name`（選填）                                                    |
+| `mssql` | `mssql_inspect_missing_indexes` | 是                          | 查詢 `sys.dm_db_missing_index_*` DMV，依預估影響分數排序列出缺索引建議                                                                                            | `database`（選填）、`top_n`（`1`~`50`，預設 `20`）                                          |
+| `mssql` | `mssql_run_select_query`        | 是                          | 執行唯讀的單一 `SELECT` 或 `WITH` 查詢（具備串流防爆、截斷即取消與機密欄位遮罩）                                                                                  | `query`（必填）                                                                             |
+| `mssql` | `mssql_explain_query`           | 是                          | 透過 `SET SHOWPLAN_TEXT ON` 取得純編譯期預估計畫（絕不實際執行查詢），並標記 `Table Scan`、`Key Lookup` 與 `Sort` 警訊                                            | `query`（必填）                                                                             |
+| `mssql` | `mssql_server_status`           | 是                          | 查詢 `@@VERSION`、`SERVERPROPERTY`、HADR 狀態、啟動時間、CPU／記憶體與工作階段數（無 DMV 權限自動降級）                                                           | 無                                                                                          |
+| `mssql` | `mssql_inspect_active_requests` | **否（含執行中 SQL 片段）** | 查詢活動中 SQL Server 請求、等待類型與阻塞鏈（`blocking_session_id`，`TOP 50`，SQL 遮罩並限長 200 字元）                                                          | `min_elapsed_ms`（預設 `0`）、`blocking_only`（預設 `False`）                               |
+| `mssql` | `mssql_backup_and_ag_status`    | 是                          | 檢查線上資料庫最近 `FULL`／`DIFF`／`LOG` 備份（逾 7 天或無完整備份警示）及 Always On AG 同步／佇列狀態                                                            | `database`（選填）                                                                          |
 
 ### 2. 安全防禦邊界
 
@@ -290,36 +290,36 @@ Pocket Agent 的解決方案：
 
 ### 1. 提供的結構化工具清單
 
-| 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
-| :--- | :--- | :--- | :--- |
-| `github_list_prs` | 是 | 列出指定儲存庫的 Pull Requests（含 Draft 與 `head -> base` 分支資訊） | `owner`、`repo`、`state`（預設 `"open"`）、`head`、`base`、`sort`、`direction`、`per_page`（`1`~`100`）、`page`（預設 `1`） |
-| `github_get_pr` | 是 | 取得單一 Pull Request 完整詳情（含 `head.sha`、分支方向、合併狀態、待審查者與變更統計） | `owner`、`repo`、`pull_number`（正整數） |
-| `github_get_pr_files` | 是 | 取得指定 PR 的變更檔案清單、行數統計與各檔 Diff Patch | `owner`、`repo`、`pull_number`、`per_page`、`page`、`include_patch`（預設 `True`） |
-| `github_get_pr_reviews` | 是 | 取得指定 PR 的 Code Review 審查紀錄（`APPROVED`、`CHANGES_REQUESTED` 等）與審查意見 | `owner`、`repo`、`pull_number`、`per_page`、`page` |
-| `github_get_pr_review_comments` | 是 | 讀取指定 PR 掛載於程式碼檔案與行號上的行內審查留言（含 `diff_hunk` 與回覆串） | `owner`、`repo`、`pull_number`、`per_page`、`page` |
-| `github_prepare_pr_context` | 是 | 依「本機範本 ➔ 遠端範本（含大小寫與 `docs/` 路徑） ➔ 內建業界標準範本」取得 PR 範本，並比對 `base...head` 分支變更摘要 | `owner`、`repo`、`head`（支援 `branch` 或 `owner:branch`）、`base`（選填，留空自動查詢 `default_branch`） |
-| `github_get_pr_checks` | 是 | 查詢指定 Commit SHA、分支或標籤的 GitHub Actions／CI Check Runs 狀態（含 `check_run_id` 與摘要） | `owner`、`repo`、`ref`、`per_page`、`page` |
-| `github_get_check_annotations` | 是 | 取得指定 Check Run 的詳細錯誤／警告註記（檔案、行號與訊息） | `owner`、`repo`、`check_run_id`（正整數）、`per_page`、`page` |
-| `github_list_workflow_runs` | 是 | 列出指定儲存庫的 GitHub Actions Workflow 執行紀錄 | `owner`、`repo`、`branch`、`status`、`event`、`head_sha`、`per_page`、`page` |
-| `github_get_workflow_run_jobs` | 是 | 查詢指定 Workflow Run 內的 Jobs 與 Steps 執行狀態 | `owner`、`repo`、`run_id`（正整數）、`filter_mode`（`latest`/`all`）、`per_page`、`page` |
-| `github_get_workflow_job_logs` | **否（含外部原始日誌）** | 唯讀下載並篩選指定 Actions Job 的原始執行日誌（需 `Actions: Read` 權限） | `owner`、`repo`、`job_id`（正整數）、`tail_lines`、`keyword`、`errors_only` |
-| `github_read_issue` | 是 | 讀取指定 Issue 或 Pull Request 的標題、作者、狀態、標籤、指派人、里程碑、留言數與內文 | `owner`、`repo`、`issue_number`（正整數） |
-| `github_read_comments` | 是 | 讀取指定 Issue 或 Pull Request 的留言討論串（支援分頁） | `owner`、`repo`、`issue_number`、`per_page`、`page` |
-| `github_list_issues` | 是 | 列出指定儲存庫的 Issues（支援狀態、標籤、指派人、建立者、里程碑與排序篩選，預設排除 PR） | `owner`、`repo`、`state`、`labels`、`assignee`、`creator`、`milestone`、`sort`、`direction`、`per_page`、`page`、`include_prs`（預設 `False`） |
-| `github_search_issues` | 是 | 在指定儲存庫內以關鍵字搜尋 Issues 與 PR（強制鎖定 `repo:owner/repo` 範圍） | `owner`、`repo`、`query`、`state`（預設 `"all"`）、`per_page`、`page` |
-| `github_get_repo` | 是 | 查詢指定儲存庫的預設分支、可見性、主要語言、Topics 與基本統計 | `owner`、`repo` |
-| `github_list_branches` | 是 | 列出指定儲存庫的遠端分支清單（可篩選僅受保護分支） | `owner`、`repo`、`protected_only`（預設 `False`）、`per_page`、`page` |
-| `github_list_tags` | 是 | 列出指定儲存庫的 Git Tags 清單 | `owner`、`repo`、`per_page`、`page` |
-| `github_list_commits` | 是 | 列出指定儲存庫的 Commit 歷史紀錄（支援分支／SHA、路徑與作者篩選） | `owner`、`repo`、`sha`、`path`、`author`、`per_page`、`page` |
-| `github_get_file_content` | 是 | 唯讀取得指定儲存庫與 `ref` 下的單一檔案內容或目錄清單（含二進位偵測與大小限制） | `owner`、`repo`、`path`（選填）、`ref`（選填） |
-| `github_list_releases` | 是 | 列出指定儲存庫的 Releases 發行版本清單與摘要 | `owner`、`repo`、`per_page`、`page` |
-| `github_list_labels` | 是 | 列出指定儲存庫目前可用的標籤（Labels）與說明 | `owner`、`repo`、`per_page`、`page` |
-| `github_create_pr` | **否（強制預覽確認）** | 建立 Pull Request（CLI 強制彈出完整動作、分支方向、標題與內文預覽，可選附加標籤與審查者，且絕不自動 Merge） | `owner`、`repo`、`title`、`head`、`base`（選填）、`body`、`draft`（預設 `False`）、`labels`、`reviewers` |
-| `github_update_pr` | **否（強制預覽確認）** | 更新既有 PR 的標題、內文、狀態（`open`/`closed`）或目標分支（`base`） | `owner`、`repo`、`pull_number`、`title`、`body`、`state`、`base` |
-| `github_create_pr_review` | **否（強制預覽確認）** | 提交 PR 審查意見與行內留言（僅允許 `COMMENT` 或 `REQUEST_CHANGES`，**禁止 `APPROVE`**） | `owner`、`repo`、`pull_number`、`event`（預設 `"COMMENT"`）、`body`、`comments`、`commit_id` |
-| `github_create_issue` | **否（強制互動確認）** | 在指定儲存庫建立新的 Issue（自動掃描標題、內文、標籤與指派人以防機密外洩） | `owner`、`repo`、`title`、`body`、`labels`、`assignees`、`milestone` |
-| `github_update_issue` | **否（強制互動確認）** | 更新既有 Issue 的標題、內文、狀態、關閉原因、標籤、指派人或里程碑 | `owner`、`repo`、`issue_number`、`title`、`body`、`state`、`state_reason`、`labels`、`assignees`、`milestone` |
-| `github_create_comment` | **否（強制互動確認）** | 在指定的 Issue 或 Pull Request 新增留言 | `owner`、`repo`、`issue_number`、`body` |
+| 工具名稱                        | 建議列入 `safe_read_tools` | 用途說明                                                                                                               | 工具參數（供 LLM 呼叫）                                                                                                                        |
+| :------------------------------ | :------------------------- | :--------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github_list_prs`               | 是                         | 列出指定儲存庫的 Pull Requests（含 Draft 與 `head -> base` 分支資訊）                                                  | `owner`、`repo`、`state`（預設 `"open"`）、`head`、`base`、`sort`、`direction`、`per_page`（`1`~`100`）、`page`（預設 `1`）                    |
+| `github_get_pr`                 | 是                         | 取得單一 Pull Request 完整詳情（含 `head.sha`、分支方向、合併狀態、待審查者與變更統計）                                | `owner`、`repo`、`pull_number`（正整數）                                                                                                       |
+| `github_get_pr_files`           | 是                         | 取得指定 PR 的變更檔案清單、行數統計與各檔 Diff Patch                                                                  | `owner`、`repo`、`pull_number`、`per_page`、`page`、`include_patch`（預設 `True`）                                                             |
+| `github_get_pr_reviews`         | 是                         | 取得指定 PR 的 Code Review 審查紀錄（`APPROVED`、`CHANGES_REQUESTED` 等）與審查意見                                    | `owner`、`repo`、`pull_number`、`per_page`、`page`                                                                                             |
+| `github_get_pr_review_comments` | 是                         | 讀取指定 PR 掛載於程式碼檔案與行號上的行內審查留言（含 `diff_hunk` 與回覆串）                                          | `owner`、`repo`、`pull_number`、`per_page`、`page`                                                                                             |
+| `github_prepare_pr_context`     | 是                         | 依「本機範本 ➔ 遠端範本（含大小寫與 `docs/` 路徑） ➔ 內建業界標準範本」取得 PR 範本，並比對 `base...head` 分支變更摘要 | `owner`、`repo`、`head`（支援 `branch` 或 `owner:branch`）、`base`（選填，留空自動查詢 `default_branch`）                                      |
+| `github_get_pr_checks`          | 是                         | 查詢指定 Commit SHA、分支或標籤的 GitHub Actions／CI Check Runs 狀態（含 `check_run_id` 與摘要）                       | `owner`、`repo`、`ref`、`per_page`、`page`                                                                                                     |
+| `github_get_check_annotations`  | 是                         | 取得指定 Check Run 的詳細錯誤／警告註記（檔案、行號與訊息）                                                            | `owner`、`repo`、`check_run_id`（正整數）、`per_page`、`page`                                                                                  |
+| `github_list_workflow_runs`     | 是                         | 列出指定儲存庫的 GitHub Actions Workflow 執行紀錄                                                                      | `owner`、`repo`、`branch`、`status`、`event`、`head_sha`、`per_page`、`page`                                                                   |
+| `github_get_workflow_run_jobs`  | 是                         | 查詢指定 Workflow Run 內的 Jobs 與 Steps 執行狀態                                                                      | `owner`、`repo`、`run_id`（正整數）、`filter_mode`（`latest`/`all`）、`per_page`、`page`                                                       |
+| `github_get_workflow_job_logs`  | **否（含外部原始日誌）**   | 唯讀下載並篩選指定 Actions Job 的原始執行日誌（需 `Actions: Read` 權限）                                               | `owner`、`repo`、`job_id`（正整數）、`tail_lines`、`keyword`、`errors_only`                                                                    |
+| `github_read_issue`             | 是                         | 讀取指定 Issue 或 Pull Request 的標題、作者、狀態、標籤、指派人、里程碑、留言數與內文                                  | `owner`、`repo`、`issue_number`（正整數）                                                                                                      |
+| `github_read_comments`          | 是                         | 讀取指定 Issue 或 Pull Request 的留言討論串（支援分頁）                                                                | `owner`、`repo`、`issue_number`、`per_page`、`page`                                                                                            |
+| `github_list_issues`            | 是                         | 列出指定儲存庫的 Issues（支援狀態、標籤、指派人、建立者、里程碑與排序篩選，預設排除 PR）                               | `owner`、`repo`、`state`、`labels`、`assignee`、`creator`、`milestone`、`sort`、`direction`、`per_page`、`page`、`include_prs`（預設 `False`） |
+| `github_search_issues`          | 是                         | 在指定儲存庫內以關鍵字搜尋 Issues 與 PR（強制鎖定 `repo:owner/repo` 範圍）                                             | `owner`、`repo`、`query`、`state`（預設 `"all"`）、`per_page`、`page`                                                                          |
+| `github_get_repo`               | 是                         | 查詢指定儲存庫的預設分支、可見性、主要語言、Topics 與基本統計                                                          | `owner`、`repo`                                                                                                                                |
+| `github_list_branches`          | 是                         | 列出指定儲存庫的遠端分支清單（可篩選僅受保護分支）                                                                     | `owner`、`repo`、`protected_only`（預設 `False`）、`per_page`、`page`                                                                          |
+| `github_list_tags`              | 是                         | 列出指定儲存庫的 Git Tags 清單                                                                                         | `owner`、`repo`、`per_page`、`page`                                                                                                            |
+| `github_list_commits`           | 是                         | 列出指定儲存庫的 Commit 歷史紀錄（支援分支／SHA、路徑與作者篩選）                                                      | `owner`、`repo`、`sha`、`path`、`author`、`per_page`、`page`                                                                                   |
+| `github_get_file_content`       | 是                         | 唯讀取得指定儲存庫與 `ref` 下的單一檔案內容或目錄清單（含二進位偵測與大小限制）                                        | `owner`、`repo`、`path`（選填）、`ref`（選填）                                                                                                 |
+| `github_list_releases`          | 是                         | 列出指定儲存庫的 Releases 發行版本清單與摘要                                                                           | `owner`、`repo`、`per_page`、`page`                                                                                                            |
+| `github_list_labels`            | 是                         | 列出指定儲存庫目前可用的標籤（Labels）與說明                                                                           | `owner`、`repo`、`per_page`、`page`                                                                                                            |
+| `github_create_pr`              | **否（強制預覽確認）**     | 建立 Pull Request（CLI 強制彈出完整動作、分支方向、標題與內文預覽，可選附加標籤與審查者，且絕不自動 Merge）            | `owner`、`repo`、`title`、`head`、`base`（選填）、`body`、`draft`（預設 `False`）、`labels`、`reviewers`                                       |
+| `github_update_pr`              | **否（強制預覽確認）**     | 更新既有 PR 的標題、內文、狀態（`open`/`closed`）或目標分支（`base`）                                                  | `owner`、`repo`、`pull_number`、`title`、`body`、`state`、`base`                                                                               |
+| `github_create_pr_review`       | **否（強制預覽確認）**     | 提交 PR 審查意見與行內留言（僅允許 `COMMENT` 或 `REQUEST_CHANGES`，**禁止 `APPROVE`**）                                | `owner`、`repo`、`pull_number`、`event`（預設 `"COMMENT"`）、`body`、`comments`、`commit_id`                                                   |
+| `github_create_issue`           | **否（強制互動確認）**     | 在指定儲存庫建立新的 Issue（自動掃描標題、內文、標籤與指派人以防機密外洩）                                             | `owner`、`repo`、`title`、`body`、`labels`、`assignees`、`milestone`                                                                           |
+| `github_update_issue`           | **否（強制互動確認）**     | 更新既有 Issue 的標題、內文、狀態、關閉原因、標籤、指派人或里程碑                                                      | `owner`、`repo`、`issue_number`、`title`、`body`、`state`、`state_reason`、`labels`、`assignees`、`milestone`                                  |
+| `github_create_comment`         | **否（強制互動確認）**     | 在指定的 Issue 或 Pull Request 新增留言                                                                                | `owner`、`repo`、`issue_number`、`body`                                                                                                        |
 
 ### 2. 安全防禦邊界
 
@@ -330,11 +330,11 @@ Pocket Agent 的解決方案：
 
 ### 3. 環境變數與配置參數表 (`servers.github.env`)
 
-| 參數名稱 | 必填 / 選填 | 預設值 | 說明 |
-| :--- | :--- | :--- | :--- |
-| `GITHUB_TOKEN` | 彈性 | `""` | GitHub Personal Access Token；建議留空（或設為 `"USE_KEYRING"`／`"USE_ENCRYPTED"`），留空時於首次呼叫工具於 CLI 以隱藏輸入提供並可選擇保存至系統 Keyring／JWE 加密庫；清空佔位符號將於下次執行重新詢問。 |
-| `GITHUB_ALLOWED_REPOS` | 選填 | `""` | 允許存取之儲存庫白名單（逗號分隔 `owner/repo`，不分大小寫）；留空時允許存取該 Token 授權範圍內之儲存庫。 |
-| `GITHUB_API_BASE_URL` | 選填 | `""` | 企業自架 GitHub Enterprise Server (GHES) 之 API 基底網址（須為 HTTPS 且不可含查詢參數或使用者憑證，例如 `https://github.corp.com/api/v3`）；留空時使用官方 `https://api.github.com`。 |
+| 參數名稱               | 必填 / 選填 | 預設值 | 說明                                                                                                                                                                                                     |
+| :--------------------- | :---------- | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GITHUB_TOKEN`         | 彈性        | `""`   | GitHub Personal Access Token；建議留空（或設為 `"USE_KEYRING"`／`"USE_ENCRYPTED"`），留空時於首次呼叫工具於 CLI 以隱藏輸入提供並可選擇保存至系統 Keyring／JWE 加密庫；清空佔位符號將於下次執行重新詢問。 |
+| `GITHUB_ALLOWED_REPOS` | 選填        | `""`   | 允許存取之儲存庫白名單（逗號分隔 `owner/repo`，不分大小寫）；留空時允許存取該 Token 授權範圍內之儲存庫。                                                                                                 |
+| `GITHUB_API_BASE_URL`  | 選填        | `""`   | 企業自架 GitHub Enterprise Server (GHES) 之 API 基底網址（須為 HTTPS 且不可含查詢參數或使用者憑證，例如 `https://github.corp.com/api/v3`）；留空時使用官方 `https://api.github.com`。                    |
 
 ---
 
@@ -344,10 +344,10 @@ Pocket Agent 的解決方案：
 
 ### 1. 提供的結構化工具清單
 
-| 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
-| :--- | :--- | :--- | :--- |
-| `netdiag_diagnose` | **否（強制逐次確認）** | 單一分階段有界交易診斷，標註 `first_failure_stage`、雙軌併發 CA 對照（`truststore` vs `certifi`）、過期／臨期憑證、安全標頭／邊緣指紋、`http->https` 轉址 TLS 檢核、多採樣優先呈現失敗明細，並支援 Markdown／JSON 輸出 | `target`、`max_stage`（`dns`/`tcp`/`tls`/`http`）、`method`（`HEAD`/`GET`）、`host_header`、`ip_family`（`auto`/`ipv4`/`ipv6`）、`samples`（`1`~`3`）、`timeout_sec`（`3.0`~`15.0`）、`output_format`（`markdown`/`json`） |
-| `netdiag_dns_compare` | **否（強制逐次確認）** | 基於 `dnspython` 比對系統預設 DNS 與指定解析器之紀錄差異、TTL、CNAME 鏈、`_dmarc.<domain>`、SPF 與 CAA 訊號（缺套件時降級 `socket`），支援 Markdown／JSON 輸出 | `domain`、`record_types`、`nameservers`（最多 4 個 IP）、`timeout_sec`、`output_format`（`markdown`/`json`） |
+| 工具名稱              | 建議列入 `safe_read_tools` | 用途說明                                                                                                                                                                                                               | 工具參數（供 LLM 呼叫）                                                                                                                                                                                                    |
+| :-------------------- | :------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `netdiag_diagnose`    | **否（強制逐次確認）**     | 單一分階段有界交易診斷，標註 `first_failure_stage`、雙軌併發 CA 對照（`truststore` vs `certifi`）、過期／臨期憑證、安全標頭／邊緣指紋、`http->https` 轉址 TLS 檢核、多採樣優先呈現失敗明細，並支援 Markdown／JSON 輸出 | `target`、`max_stage`（`dns`/`tcp`/`tls`/`http`）、`method`（`HEAD`/`GET`）、`host_header`、`ip_family`（`auto`/`ipv4`/`ipv6`）、`samples`（`1`~`3`）、`timeout_sec`（`3.0`~`15.0`）、`output_format`（`markdown`/`json`） |
+| `netdiag_dns_compare` | **否（強制逐次確認）**     | 基於 `dnspython` 比對系統預設 DNS 與指定解析器之紀錄差異、TTL、CNAME 鏈、`_dmarc.<domain>`、SPF 與 CAA 訊號（缺套件時降級 `socket`），支援 Markdown／JSON 輸出                                                         | `domain`、`record_types`、`nameservers`（最多 4 個 IP）、`timeout_sec`、`output_format`（`markdown`/`json`）                                                                                                               |
 
 ### 2. 安全防禦邊界
 
@@ -358,15 +358,15 @@ Pocket Agent 的解決方案：
 
 ### 3. 環境變數與配置參數表 (`servers.netdiag.env`)
 
-| 參數名稱 | 必填 / 選填 | 預設值 | 說明 |
-| :--- | :--- | :--- | :--- |
-| `NETDIAG_ALLOW_PRIVATE_NETWORKS` | 選填 | `"false"` | 設為 `"true"` 允許診斷內網 RFC 1918／ULA 私有 IP。 |
-| `NETDIAG_ALLOWED_CIDRS` | 選填 | `""` | 啟用內網時選填之管轄 CIDR 白名單（留空則允許所有 RFC 1918／ULA）。 |
-| `NETDIAG_ALLOWED_DOMAINS` | 選填 | `""` | 允許診斷之網域白名單（逗號分隔，支援 `*.example.org`）。 |
-| `NETDIAG_ALLOWED_PORTS` | 選填 | `"80,443,8080,8443"` | 允許探測之連接埠白名單。 |
-| `NETDIAG_ALLOW_LOOPBACK` | 選填 | `"false"` | 設為 `"true"` 才允許診斷 `localhost`／`127.0.0.1`／`::1`。 |
-| `NETDIAG_ALLOW_PROXY` | 選填 | `"false"` | 預設 fail-closed 拒用環境 Proxy；企業代理環境請顯式設為 `"true"`（代理側 DNS／IP 須由代理 ACL 把關）。 |
-| `NETDIAG_TIMEOUT` | 選填 | `"10"` | 單階段逾時秒數（範圍 `3` ~ `15` 秒）。 |
+| 參數名稱                         | 必填 / 選填 | 預設值               | 說明                                                                                                   |
+| :------------------------------- | :---------- | :------------------- | :----------------------------------------------------------------------------------------------------- |
+| `NETDIAG_ALLOW_PRIVATE_NETWORKS` | 選填        | `"false"`            | 設為 `"true"` 允許診斷內網 RFC 1918／ULA 私有 IP。                                                     |
+| `NETDIAG_ALLOWED_CIDRS`          | 選填        | `""`                 | 啟用內網時選填之管轄 CIDR 白名單（留空則允許所有 RFC 1918／ULA）。                                     |
+| `NETDIAG_ALLOWED_DOMAINS`        | 選填        | `""`                 | 允許診斷之網域白名單（逗號分隔，支援 `*.example.org`）。                                               |
+| `NETDIAG_ALLOWED_PORTS`          | 選填        | `"80,443,8080,8443"` | 允許探測之連接埠白名單。                                                                               |
+| `NETDIAG_ALLOW_LOOPBACK`         | 選填        | `"false"`            | 設為 `"true"` 才允許診斷 `localhost`／`127.0.0.1`／`::1`。                                             |
+| `NETDIAG_ALLOW_PROXY`            | 選填        | `"false"`            | 預設 fail-closed 拒用環境 Proxy；企業代理環境請顯式設為 `"true"`（代理側 DNS／IP 須由代理 ACL 把關）。 |
+| `NETDIAG_TIMEOUT`                | 選填        | `"10"`               | 單階段逾時秒數（範圍 `3` ~ `15` 秒）。                                                                 |
 
 ---
 
@@ -376,24 +376,24 @@ Pocket Agent 的解決方案：
 
 ### 1. 提供的結構化工具清單
 
-| 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
-| :--- | :--- | :--- | :--- |
-| `browser_navigate` | **否** | 正規化並驗證網址後開啟指定頁面（限 `http`/`https`） | `url`（必填） |
-| `browser_back` | **否** | 返回瀏覽器上一頁並驗證頁面網址 | 無 |
-| `browser_wait` | 是 | 等待頁面出現指定文字、網址片段或達到載入狀態（`load`/`domcontentloaded`/`networkidle`） | `text`、`url_contains`、`state`、`timeout_sec`（`1`~`30`） |
-| `browser_snapshot` | 是 | 清除舊標記並為可見互動元素編上 `[ref]` 編號（支援 CSS 區域聚焦、敏感欄位遮罩與狀態標記） | `selector`（選填） |
-| `browser_get_text` | 是 | 擷取頁面可見文字（經機密遮罩與安全邊界截斷至 12,000 字元） | 無 |
-| `browser_screenshot` | 是 | 擷取頁面截圖並儲存於 `~/.pocket-agent/artifacts/browser_shots/`（零工作區污染） | `full_page`（預設 `False`） |
-| `browser_click` | **否** | 點擊指定 `[ref]` 元素，並偵測是否開啟新分頁 | `ref`（必填正整數） |
-| `browser_fill` | **否** | 清空並填入指定 `[ref]` 輸入框（預設封鎖密碼與敏感欄位，僅顯式啟用時遮罩填入） | `ref`（必填）、`text`（必填） |
-| `browser_select_option` | **否** | 於 `<select>` 下拉選單依 `value` 或 `label` 選取項目 | `ref`（必填）、`value`、`label` |
-| `browser_press` | **否** | 發送鍵盤按鍵（如 `Enter`、`Tab`、`Escape`） | `key`（必填） |
-| `browser_scroll` | **否** | 向上或向下捲動頁面（像素受 `100`~`3000` 有界限制） | `direction`（`up`/`down`）、`amount`（預設 `600`） |
-| `browser_wait_for_user` | **否** | 遇 CAPTCHA／登入／兩步驟驗證時暫停，跨平台提示使用者手動完成（Win32／macOS／TTY） | `message`（選填） |
-| `browser_list_tabs` | 是 | 列出目前所有開啟分頁之編號、遮罩標題與網址 | 無 |
-| `browser_switch_tab` | **否** | 切換至指定分頁編號（切換前先驗證目標網址政策） | `index`（必填 1-based 整數） |
-| `browser_close_tab` | **否** | 關閉指定分頁（`0` 代表目前分頁）並回傳接續頁面狀態 | `index`（預設 `0`） |
-| `browser_close` | **否** | 關閉瀏覽器實例與 Playwright driver 並重置工作階段 | 無 |
+| 工具名稱                | 建議列入 `safe_read_tools` | 用途說明                                                                                 | 工具參數（供 LLM 呼叫）                                    |
+| :---------------------- | :------------------------- | :--------------------------------------------------------------------------------------- | :--------------------------------------------------------- |
+| `browser_navigate`      | **否**                     | 正規化並驗證網址後開啟指定頁面（限 `http`/`https`）                                      | `url`（必填）                                              |
+| `browser_back`          | **否**                     | 返回瀏覽器上一頁並驗證頁面網址                                                           | 無                                                         |
+| `browser_wait`          | 是                         | 等待頁面出現指定文字、網址片段或達到載入狀態（`load`/`domcontentloaded`/`networkidle`）  | `text`、`url_contains`、`state`、`timeout_sec`（`1`~`30`） |
+| `browser_snapshot`      | 是                         | 清除舊標記並為可見互動元素編上 `[ref]` 編號（支援 CSS 區域聚焦、敏感欄位遮罩與狀態標記） | `selector`（選填）                                         |
+| `browser_get_text`      | 是                         | 擷取頁面可見文字（經機密遮罩與安全邊界截斷至 12,000 字元）                               | 無                                                         |
+| `browser_screenshot`    | 是                         | 擷取頁面截圖並儲存於 `~/.pocket-agent/artifacts/browser_shots/`（零工作區污染）          | `full_page`（預設 `False`）                                |
+| `browser_click`         | **否**                     | 點擊指定 `[ref]` 元素，並偵測是否開啟新分頁                                              | `ref`（必填正整數）                                        |
+| `browser_fill`          | **否**                     | 清空並填入指定 `[ref]` 輸入框（預設封鎖密碼與敏感欄位，僅顯式啟用時遮罩填入）            | `ref`（必填）、`text`（必填）                              |
+| `browser_select_option` | **否**                     | 於 `<select>` 下拉選單依 `value` 或 `label` 選取項目                                     | `ref`（必填）、`value`、`label`                            |
+| `browser_press`         | **否**                     | 發送鍵盤按鍵（如 `Enter`、`Tab`、`Escape`）                                              | `key`（必填）                                              |
+| `browser_scroll`        | **否**                     | 向上或向下捲動頁面（像素受 `100`~`3000` 有界限制）                                       | `direction`（`up`/`down`）、`amount`（預設 `600`）         |
+| `browser_wait_for_user` | **否**                     | 遇 CAPTCHA／登入／兩步驟驗證時暫停，跨平台提示使用者手動完成（Win32／macOS／TTY）        | `message`（選填）                                          |
+| `browser_list_tabs`     | 是                         | 列出目前所有開啟分頁之編號、遮罩標題與網址                                               | 無                                                         |
+| `browser_switch_tab`    | **否**                     | 切換至指定分頁編號（切換前先驗證目標網址政策）                                           | `index`（必填 1-based 整數）                               |
+| `browser_close_tab`     | **否**                     | 關閉指定分頁（`0` 代表目前分頁）並回傳接續頁面狀態                                       | `index`（預設 `0`）                                        |
+| `browser_close`         | **否**                     | 關閉瀏覽器實例與 Playwright driver 並重置工作階段                                        | 無                                                         |
 
 ### 2. 安全防禦邊界
 
@@ -403,15 +403,15 @@ Pocket Agent 的解決方案：
 
 ### 3. 環境變數與配置參數表 (`servers.browser.env`)
 
-| 參數名稱 | 必填 / 選填 | 預設值 | 說明 |
-| :--- | :--- | :--- | :--- |
-| `BROWSER_CDP_URL` | 選填 | `""` | 連接既有 Chromium CDP 遠端除錯位址（如 `http://localhost:9222`）；留空時自動啟動本機 Edge／Chrome。 |
-| `BROWSER_HEADLESS` | 選填 | `"0"` | 設為 `"1"`／`"true"`／`"yes"`／`"on"` 啟用無頭模式（無頭模式下拒絕 `browser_wait_for_user`）。 |
-| `BROWSER_ALLOW_SENSITIVE_FILL` | 選填 | `"false"` | 預設封鎖 `browser_fill` 填入密碼／OTP 等敏感欄位；僅自動化測試帳號情境可設為 `"true"`。 |
-| `BROWSER_ALLOWED_DOMAINS` | 選填 | `""` | 允許存取之網域白名單（逗號分隔，支援精確網域、`*.domain` 與子網域）。 |
-| `BROWSER_ALLOW_PRIVATE_NETWORKS` | 選填 | `"false"` | 設為 `"true"` 才允許存取 RFC 1918／ULA 私有 IP 站點。 |
-| `BROWSER_ALLOW_LOOPBACK` | 選填 | `"false"` | 設為 `"true"` 才允許存取 `localhost`／`127.0.0.1`／`::1`（仍禁止存取使用中之 CDP 除錯埠）。 |
-| `BROWSER_TIMEOUT_MS` | 選填 | `"15000"` | 單次頁面與定位器操作逾時毫秒數（範圍 `3000` ~ `60000`）。 |
+| 參數名稱                         | 必填 / 選填 | 預設值    | 說明                                                                                                |
+| :------------------------------- | :---------- | :-------- | :-------------------------------------------------------------------------------------------------- |
+| `BROWSER_CDP_URL`                | 選填        | `""`      | 連接既有 Chromium CDP 遠端除錯位址（如 `http://localhost:9222`）；留空時自動啟動本機 Edge／Chrome。 |
+| `BROWSER_HEADLESS`               | 選填        | `"0"`     | 設為 `"1"`／`"true"`／`"yes"`／`"on"` 啟用無頭模式（無頭模式下拒絕 `browser_wait_for_user`）。      |
+| `BROWSER_ALLOW_SENSITIVE_FILL`   | 選填        | `"false"` | 預設封鎖 `browser_fill` 填入密碼／OTP 等敏感欄位；僅自動化測試帳號情境可設為 `"true"`。             |
+| `BROWSER_ALLOWED_DOMAINS`        | 選填        | `""`      | 允許存取之網域白名單（逗號分隔，支援精確網域、`*.domain` 與子網域）。                               |
+| `BROWSER_ALLOW_PRIVATE_NETWORKS` | 選填        | `"false"` | 設為 `"true"` 才允許存取 RFC 1918／ULA 私有 IP 站點。                                               |
+| `BROWSER_ALLOW_LOOPBACK`         | 選填        | `"false"` | 設為 `"true"` 才允許存取 `localhost`／`127.0.0.1`／`::1`（仍禁止存取使用中之 CDP 除錯埠）。         |
+| `BROWSER_TIMEOUT_MS`             | 選填        | `"15000"` | 單次頁面與定位器操作逾時毫秒數（範圍 `3000` ~ `60000`）。                                           |
 
 ---
 
@@ -421,12 +421,12 @@ Pocket Agent 的解決方案：
 
 ### 1. 提供的結構化工具清單
 
-| 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
-| :--- | :--- | :--- | :--- |
-| `memory_store_fact` | **否（寫入操作）** | 新增或覆蓋記憶項目（寫入前掃描機密，達上限時拒絕） | `key`（必填，上限 `120` 字元）、`value`（必填，上限 `1000` 字元）、`scope`（`"workspace"`／`"global"`，預設 `"workspace"`） |
-| `memory_search` | 是 | 以關鍵字搜尋記憶並依相關度與工作區優先排序 | `query`（必填）、`top_k`（`1`~`20`，預設 `5`）、`scope`（`"workspace"`／`"global"`／`"all"`，預設 `"all"`） |
-| `memory_retrieve_context` | **否（整批讀取）** | 列出指定範圍近期記憶清單（預設僅限當前工作區） | `scope`（`"workspace"`／`"global"`／`"all"`，預設 `"workspace"`）、`max_items`（`1`~`50`，預設 `50`） |
-| `memory_delete_fact` | **否（刪除操作）** | 從指定範圍刪除特定鍵名的記憶 | `key`（必填）、`scope`（`"workspace"`／`"global"`，預設 `"workspace"`） |
+| 工具名稱                  | 建議列入 `safe_read_tools` | 用途說明                                           | 工具參數（供 LLM 呼叫）                                                                                                     |
+| :------------------------ | :------------------------- | :------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
+| `memory_store_fact`       | **否（寫入操作）**         | 新增或覆蓋記憶項目（寫入前掃描機密，達上限時拒絕） | `key`（必填，上限 `120` 字元）、`value`（必填，上限 `1000` 字元）、`scope`（`"workspace"`／`"global"`，預設 `"workspace"`） |
+| `memory_search`           | 是                         | 以關鍵字搜尋記憶並依相關度與工作區優先排序         | `query`（必填）、`top_k`（`1`~`20`，預設 `5`）、`scope`（`"workspace"`／`"global"`／`"all"`，預設 `"all"`）                 |
+| `memory_retrieve_context` | **否（整批讀取）**         | 列出指定範圍近期記憶清單（預設僅限當前工作區）     | `scope`（`"workspace"`／`"global"`／`"all"`，預設 `"workspace"`）、`max_items`（`1`~`50`，預設 `50`）                       |
+| `memory_delete_fact`      | **否（刪除操作）**         | 從指定範圍刪除特定鍵名的記憶                       | `key`（必填）、`scope`（`"workspace"`／`"global"`，預設 `"workspace"`）                                                     |
 
 ### 2. 安全防禦邊界
 
@@ -436,8 +436,8 @@ Pocket Agent 的解決方案：
 
 ### 3. 環境變數與配置參數表 (`servers.memory.env`)
 
-| 參數名稱 | 必填 / 選填 | 預設值 | 說明 |
-| :--- | :--- | :--- | :--- |
-| `MEMORY_ENABLED` | 選填 | `"true"` | 設為 `"false"`／`"0"`／`"no"`／`"off"` 時立即停用所有記憶讀寫。 |
-| `MEMORY_WORKSPACE` | 選填 | `""` | 覆寫工作區識別路徑；留空時使用當前工作目錄。 |
-| `MEMORY_BASE_DIR` | 選填 | `""` | 覆寫記憶儲存根目錄；留空時預設為 `~/.pocket-agent`。 |
+| 參數名稱           | 必填 / 選填 | 預設值   | 說明                                                            |
+| :----------------- | :---------- | :------- | :-------------------------------------------------------------- |
+| `MEMORY_ENABLED`   | 選填        | `"true"` | 設為 `"false"`／`"0"`／`"no"`／`"off"` 時立即停用所有記憶讀寫。 |
+| `MEMORY_WORKSPACE` | 選填        | `""`     | 覆寫工作區識別路徑；留空時使用當前工作目錄。                    |
+| `MEMORY_BASE_DIR`  | 選填        | `""`     | 覆寫記憶儲存根目錄；留空時預設為 `~/.pocket-agent`。            |

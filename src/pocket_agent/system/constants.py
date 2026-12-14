@@ -129,7 +129,7 @@ RHEL_MAX_CERT_FILES = 30  # rhel_cert_expiry 單次憑證到期巡檢最多掃�
 
 # 遠端 Windows RDP 視覺與巡檢 MCP (win_rdp) 快取、逾時、解析度與驗證常數
 WIN_RDP_CREDS_CACHE_TTL_SEC = 600.0  # 執行期記憶體憑證快取閒置 TTL 秒數 (10 分鐘)
-WIN_RDP_DEFAULT_TIMEOUT_SEC = 15  # RDP 視窗連線與剪貼簿通道預設逾時秒數
+WIN_RDP_DEFAULT_TIMEOUT_SEC = 60  # RDP 視窗連線與剪貼簿通道預設逾時秒數
 WIN_RDP_MIN_TIMEOUT_SEC = 5  # RDP 逾時最小允許秒數
 WIN_RDP_MAX_TIMEOUT_SEC = 60  # RDP 逾時最大允許秒數
 WIN_RDP_DEFAULT_WIDTH = 1280  # 遠端桌面視窗預設寬度

@@ -261,7 +261,7 @@ servers:
   #     WIN_RDP_PORT: ""                     # 選填：RDP 連接埠，預設 3389（留空或省略時將於執行時詢問）
   #     WIN_RDP_USER: ""                     # 選填：Windows 登入帳號（支援 User、Domain\User 或 User@Domain）
   #     WIN_RDP_PASSWORD: ""                 # 選填：Windows 登入密碼（建議留空或省略，於執行時安全輸入）
-  #     WIN_RDP_TIMEOUT: "15"
+  #     WIN_RDP_TIMEOUT: "60"
   #     WIN_RDP_RESOLUTION: "1280x800"
 
   # 網站與網路跨單位舉證診斷（DNS → TCP → TLS 憑證鏈 → HTTP 重導向／標頭／TTFB ＋ 多解析器 DNS 比對）
