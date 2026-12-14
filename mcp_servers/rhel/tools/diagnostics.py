@@ -105,8 +105,8 @@ def rhel_kernel_health(
         f"(journalctl -k -p warning --since {quoted_since} --no-pager --output=json "
         "--output-fields=PRIORITY --quiet -n 200 2>/dev/null | "
         "awk 'BEGIN{for(i=0;i<=4;i++) c[i]=0} "
-        '{for(i=0;i<=4;i++) if(index($0, "\\"PRIORITY\\":\\""i"\\"")>0 '
-        '|| index($0, "\\"PRIORITY\\": "i)>0) {c[i]++; break}} '
+        '{for(i=0;i<=4;i++) if($0 ~ ("\\"PRIORITY\\"[[:space:]]*:[[:space:]]*\\"?" i "\\"?([,[:space:]}]|$)")) '
+        "{c[i]++; break}} "
         'END{for(i=0;i<=4;i++) printf "priority_%d=%d\\n", i, c[i]}\' '
         "|| echo 'kernel_journal=unavailable')"
     )
@@ -154,21 +154,24 @@ def rhel_cert_expiry(
         )
 
     max_files = CONSTANTS.rhel_max_cert_files
+    header_quoted = shlex.quote(f"=== Certificate Expiry Summary ({safe_dir}) ===")
     cmd = (
-        security.remote_cert_dir_guard(safe_dir) + f"echo '=== Certificate Expiry Summary ({safe_dir}) ===' && "
+        security.remote_cert_dir_guard(safe_dir) + f"echo {header_quoted} && "
         "found=0; "
-        f'for f in $(find "$real" -maxdepth 2 -type f '
-        f"\\( -name '*.crt' -o -name '*.pem' -o -name '*.cer' \\) 2>/dev/null "
-        f"| sort | sed -n '1,{max_files}p'); do "
+        "while IFS= read -r f; do "
+        '  [ -n "$f" ] || continue; '
         "  fl=$(printf '%s' \"$f\" | LC_ALL=C tr '[:upper:]' '[:lower:]'); "
         '  case "$fl" in *private*|*key*|*secret*) continue ;; esac; '
-        "  if head -n 5 \"$f\" 2>/dev/null | grep -q 'PRIVATE KEY'; then continue; fi; "
-        "  if head -n 5 \"$f\" 2>/dev/null | grep -q 'BEGIN CERTIFICATE'; then "
+        '  if ! LC_ALL=C grep -Iq . -- "$f" 2>/dev/null; then continue; fi; '
+        "  if grep -Fq -- 'PRIVATE KEY' \"$f\" 2>/dev/null; then continue; fi; "
+        "  if grep -Fq -- 'BEGIN CERTIFICATE' \"$f\" 2>/dev/null; then "
         "    found=$((found + 1)); "
         '    echo "--- $f ---"; '
         "    openssl x509 -noout -subject -issuer -enddate -in \"$f\" 2>/dev/null || echo '無法解析憑證'; "
         "  fi; "
-        "done; "
+        'done < <(find "$real" -maxdepth 2 -type f -size -2M '
+        "\\( -name '*.crt' -o -name '*.pem' -o -name '*.cer' \\) 2>/dev/null "
+        f"| sort | sed -n '1,{max_files}p'); "
         'echo "scanned_certs=$found"'
     )
     return ssh_client.run_remote(

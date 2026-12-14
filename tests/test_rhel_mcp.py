@@ -24,6 +24,7 @@ def _clean_rhel_env_and_cache(monkeypatch, tmp_path):
         "RHEL_SSH_PASSWORD",
         "RHEL_SSH_KEY_PATH",
         "RHEL_SSH_KEY_PASSPHRASE",
+        "RHEL_KNOWN_HOSTS_FILE",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -1044,3 +1045,100 @@ def test_diagnostics_tools_and_mcp_registration(monkeypatch):
     assert "rhel_kernel_health" in registered_names
     assert "rhel_cert_expiry" in registered_names
     assert "rhel_list_directory" not in registered_names
+
+
+def test_known_hosts_empty_env_fallback_and_blocks_null_device_or_dir(monkeypatch, tmp_path):
+    """CR-001: RHEL_KNOWN_HOSTS_FILE 為空字串應回退預設路徑，並拒絕空裝置或目錄。"""
+    _set_full_creds(monkeypatch)
+    fake_home = tmp_path / "home"
+    monkeypatch.setenv("RHEL_KNOWN_HOSTS_FILE", "")
+    with patch.object(rhel_ssh.Path, "home", return_value=fake_home):
+        args, _, _ = rhel_ssh.build_ssh_args("uptime")
+    kh_arg = next(a for a in args if a.startswith("UserKnownHostsFile="))
+    kh_val = kh_arg.split("=", 1)[1]
+    assert kh_val.endswith("rhel_known_hosts")
+
+    for bad_kh in ("/dev/null", "NUL", str(tmp_path)):
+        monkeypatch.setenv("RHEL_KNOWN_HOSTS_FILE", bad_kh)
+        with pytest.raises(ValueError, match="RHEL_KNOWN_HOSTS_FILE"):
+            rhel_ssh.build_ssh_args("uptime")
+
+
+def test_sshd_config_preserves_password_auth_booleans_and_rejects_secrets(monkeypatch):
+    """CR-002: sshd_config 白名單布林／列舉指令不得被誤遮罩，異常值仍須遮罩拒收。"""
+    _set_full_creds(monkeypatch)
+    sshd_realistic = SimpleNamespace(
+        returncode=0,
+        stdout=("Port 22\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nPermitEmptyPasswords no\n"),
+        stderr="",
+    )
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=sshd_realistic):
+        out = rhel_mcp.rhel_read_config("/etc/ssh/sshd_config")
+    assert "PermitRootLogin prohibit-password" in out
+    assert "PasswordAuthentication no" in out
+    assert "PermitEmptyPasswords no" in out
+
+    sshd_secret = SimpleNamespace(
+        returncode=0,
+        stdout="PasswordAuthentication synthetic-secret\n",
+        stderr="",
+    )
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=sshd_secret):
+        out_bad = rhel_mcp.rhel_read_config("/etc/ssh/sshd_config")
+    assert out_bad.startswith("[ERROR]")
+    assert "synthetic-secret" not in out_bad
+
+
+def test_cert_expiry_and_kernel_health_hardening(monkeypatch):
+    """CR-003/004/005: 路徑字元白名單、安全讀取憑證與 RHEL 8 journald JSON 格式相容。"""
+    _set_full_creds(monkeypatch)
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh") as mock_run:
+        assert rhel_mcp.rhel_cert_expiry("/etc/pki/tls/certs/'; id; echo '").startswith("[ERROR]")
+        assert rhel_mcp.rhel_selinux_context("/etc/selinux/config;id").startswith("[ERROR]")
+        mock_run.assert_not_called()
+
+    fake_proc = SimpleNamespace(returncode=0, stdout="scanned_certs=0", stderr="")
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=fake_proc) as mock_run:
+        rhel_mcp.rhel_cert_expiry("/etc/pki/tls/certs")
+        cert_cmd = shlex.split(mock_run.call_args.args[0][-1])[2]
+        assert "while IFS= read -r f" in cert_cmd
+        assert "-size -2M" in cert_cmd
+        assert "grep -Fq -- 'PRIVATE KEY'" in cert_cmd
+        assert "grep -Fq -- 'BEGIN CERTIFICATE'" in cert_cmd
+        assert "head -n 5" not in cert_cmd
+        assert "for f in $(find" not in cert_cmd
+
+        rhel_mcp.rhel_kernel_health()
+        kernel_cmd = shlex.split(mock_run.call_args.args[0][-1])[2]
+        assert r"\"PRIORITY\"[[:space:]]*:[[:space:]]*" in kernel_cmd
+
+
+def test_ipv6_auth_fail_clears_cache_and_err_trap_propagates(monkeypatch, tmp_path):
+    """CR-006/007: IPv6 認證失敗正確清除快取，且 ERR trap 前段失敗訊號不得遺失。"""
+    monkeypatch.setenv("RHEL_HOST", "fe80::1")
+    monkeypatch.setenv("RHEL_SSH_PORT", "22")
+    monkeypatch.setenv("RHEL_SSH_USER", "opsuser")
+    monkeypatch.setenv("RHEL_SSH_PASSWORD", "Ipv6Secret!99")
+    rhel_ssh.resolve_connection_params()
+    assert rhel_ssh.CREDS_CACHE.get("RHEL_HOST") == "[fe80::1]"
+
+    auth_fail = SimpleNamespace(returncode=255, stdout="", stderr="Permission denied (publickey,password).")
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=auth_fail):
+        res_auth = rhel_mcp.rhel_system_overview(ssh_host="fe80::1")
+    assert "[CONN_AUTH]" in res_auth
+    assert rhel_ssh.CREDS_CACHE.get("RHEL_HOST") == ""
+    assert rhel_ssh.CREDS_CACHE.get_secret("RHEL_SSH_PASSWORD") == ""
+
+    _set_full_creds(monkeypatch)
+    partial_proc = SimpleNamespace(
+        returncode=0,
+        stdout="partial ok",
+        stderr="[ERROR] 查詢區段失敗 (exit 1)\nraw-secret-stderr",
+    )
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=partial_proc):
+        res_partial = rhel_mcp.rhel_system_overview()
+    assert res_partial.startswith("[ERROR]")
+    assert "partial ok" in res_partial
+    assert "raw-secret-stderr" not in res_partial
+    log_text = (tmp_path / "agent.log").read_text(encoding="utf-8")
+    assert "status=PARTIAL_ERROR" in log_text
