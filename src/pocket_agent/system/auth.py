@@ -48,6 +48,7 @@ from pocket_agent.system.constants import (
     DEFAULT_OPENAI_TOKEN_URL,
     OAUTH_TOKEN_URLS,
     PROVIDER_GEMINI_OAUTH,
+    PROVIDER_OPENAI_SIWC,
     SECRET_PLACEHOLDER_ENCRYPTED,
     SECRET_PLACEHOLDER_KEYRING,
 )
@@ -733,6 +734,10 @@ def get_access_token(provider: str = "openai", on_auth_url=None, cancel_event=No
             cancel_event = scope.cancelled
 
     norm_provider = _normalize_oauth_provider(provider)
+    if norm_provider == PROVIDER_OPENAI_SIWC:
+        from pocket_agent.system import siwc
+
+        return siwc.get_access_token(on_auth_url=on_auth_url, cancel_event=cancel_event)
     if norm_provider == PROVIDER_GEMINI_OAUTH:
         client_id = config.get("providers.gemini.client_id")
         client_secret = config.get("providers.gemini.client_secret", "")
@@ -796,11 +801,20 @@ def fetch_available_models(provider: str = "openai") -> list[str]:
     return strategy.fetch_models()
 
 
-def logout(provider: str = "openai") -> None:
-    norm_provider = _normalize_oauth_provider(provider)
+def logout(provider: str | None = None) -> None:
+    """清除本機 OAuth 憑證；未指定 provider 時依目前啟用之供應商決定登出目標。"""
+    if provider is None:
+        active = _normalize_oauth_provider(str(config.get("active_provider") or "openai"))
+        norm_provider = PROVIDER_OPENAI_SIWC if active == PROVIDER_OPENAI_SIWC else "openai"
+    else:
+        norm_provider = _normalize_oauth_provider(provider)
     keys_to_clear = [f"{norm_provider}-token"]
     if norm_provider == PROVIDER_GEMINI_OAUTH:
         keys_to_clear.append("gemini-oauth-token")
+    if norm_provider == PROVIDER_OPENAI_SIWC:
+        from pocket_agent.system import siwc
+
+        siwc.revoke()
 
     any_existed, failures = _token_store.delete_keys(keys_to_clear)
     legacy_existed, legacy_failure = _cleanup_legacy_token_entries(keys_to_clear)

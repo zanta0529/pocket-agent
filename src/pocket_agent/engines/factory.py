@@ -11,6 +11,7 @@ from pocket_agent.engines.groq_engine import GroqEngine
 from pocket_agent.engines.mistral_engine import MistralEngine
 from pocket_agent.engines.ollama_engine import OllamaChatEngine
 from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
+from pocket_agent.engines.openai_siwc_engine import OpenAISiwcEngine
 from pocket_agent.engines.openrouter_engine import OpenRouterEngine
 from pocket_agent.engines.sambanova_engine import SambaNovaEngine
 from pocket_agent.system.constants import (
@@ -25,6 +26,7 @@ from pocket_agent.system.constants import (
     PROVIDER_OPENAI,
     PROVIDER_OPENAI_API,
     PROVIDER_OPENAI_COMPATIBLE,
+    PROVIDER_OPENAI_SIWC,
     PROVIDER_OPENROUTER,
     PROVIDER_SAMBANOVA,
 )
@@ -37,6 +39,7 @@ ENGINE_MAP = {
     PROVIDER_OPENROUTER: OpenRouterEngine,
     PROVIDER_OPENAI: OpenAIResponsesEngine,
     PROVIDER_OPENAI_API: OpenAIResponsesEngine,
+    PROVIDER_OPENAI_SIWC: OpenAISiwcEngine,
     PROVIDER_GEMINI: GeminiEngine,
     PROVIDER_GEMINI_OAUTH: GeminiEngine,
     PROVIDER_GROQ: GroqEngine,
