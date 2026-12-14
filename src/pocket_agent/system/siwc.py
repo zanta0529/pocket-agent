@@ -266,6 +266,7 @@ def _login(on_auth_url=None, cancel_event=None) -> dict:
     client_id = resolve_issued_client_id(saved_client_id, bucket.get("client_id", ""))
     resp = httpx.post(
         SIWC_TOKEN_URL,
+        headers={"Accept": "application/json"},
         data={
             "grant_type": "authorization_code",
             "client_id": client_id,
@@ -278,7 +279,9 @@ def _login(on_auth_url=None, cancel_event=None) -> dict:
         verify=auth._SSL_VERIFY,
     )
     if resp.status_code != 200:
-        raise SiwcError(auth._format_oauth_token_error(resp))
+        err_msg = _format_siwc_token_error(resp)
+        log.warning("SIWC token exchange failed: %s", err_msg)
+        raise SiwcError(err_msg)
     token = resp.json()
 
     jwks_resp = httpx.get(SIWC_JWKS_URL, timeout=SIWC_MODELS_TIMEOUT_SEC, verify=auth._SSL_VERIFY)
@@ -294,6 +297,31 @@ def _login(on_auth_url=None, cancel_event=None) -> dict:
     token.update(scope=granted, client_id=client_id, sub=claims["sub"])
     token.pop("id_token", None)  # 驗證完即丟棄，不落地保存
     return token
+
+
+def _format_siwc_token_error(resp: httpx.Response) -> str:
+    """在既有 OAuth 錯誤摘要上補充去敏且截斷的 error_description，便於診斷拒絕原因。"""
+    base = auth._format_oauth_token_error(resp)
+    raw_desc: object = None
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            raw_desc = payload.get("error_description")
+            if not raw_desc and isinstance(payload.get("error"), dict):
+                err_obj = payload["error"]
+                raw_desc = err_obj.get("message") or err_obj.get("code")
+    except Exception:
+        return base
+
+    if not isinstance(raw_desc, str):
+        return base
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in raw_desc)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return base
+    if len(cleaned) > 200:
+        cleaned = f"{cleaned[:200]}..."
+    return f"{base} — {cleaned}"
 
 
 def _error_code(resp: httpx.Response) -> str:

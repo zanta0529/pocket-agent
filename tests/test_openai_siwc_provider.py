@@ -363,3 +363,23 @@ def test_logout_scopes_siwc_and_codex_independently(monkeypatch):
     auth.logout()
     assert revoked == [True]
     assert deleted_batches[-1] == [f"{PROVIDER_OPENAI_SIWC}-token"]
+
+
+def test_format_siwc_token_error_includes_sanitized_description():
+    req = httpx.Request("POST", "https://auth.openai.com/api/accounts/oauth/token")
+    long_desc = "Invalid\nredirect_uri\tparameter: " + ("x" * 220)
+    resp = httpx.Response(
+        400,
+        json={"error": "invalid_grant", "error_description": long_desc},
+        headers={"x-request-id": "req-siwc-1"},
+        request=req,
+    )
+    msg = siwc._format_siwc_token_error(resp)
+    assert "400" in msg
+    assert "invalid_grant" in msg
+    assert "req-siwc-1" in msg
+    assert "\n" not in msg
+    assert msg.endswith("...")
+
+    non_json = httpx.Response(400, text="bad gateway", request=req)
+    assert siwc._format_siwc_token_error(non_json) == auth._format_oauth_token_error(non_json)
