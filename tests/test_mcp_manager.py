@@ -566,3 +566,73 @@ def test_mcp_manager_strips_db_conn_params_and_prompts_missing(
     assert prompt_calls == [(server_name, list(resolved_reply.keys()))]
     _, sent_args = fake_session.call_tool.call_args.args
     assert sent_args == resolved_sent
+
+
+def test_runtime_conn_prompt_schema_note_and_sensitive_resolution():
+    """驗證帶連線／注入參數的 MCP 工具自動附加執行期連線提示註記，且不污染原 schema 或誤觸 MagicMock。"""
+    from pocket_agent.core.instructions import build_agent_instructions
+    from pocket_agent.extensions.mcp import _resolve_is_sensitive
+
+    assert _resolve_is_sensitive("prod_windows", {"args": ["mcp_servers/win_rdp_mcp.py"]}) is True
+
+    mgr = MCPManager()
+    tools = [
+        SimpleNamespace(
+            name="win_system_overview",
+            description="System overview",
+            inputSchema={
+                "type": "object",
+                "properties": {"rdp_host": {"type": "string"}, "rdp_password": {"type": "string"}},
+            },
+        ),
+        SimpleNamespace(
+            name="win_rdp_mouse_action",
+            description="Mouse action",
+            inputSchema={
+                "type": "object",
+                "properties": {"action": {"type": "string"}, "rdp_host": {"type": "string"}},
+            },
+        ),
+        SimpleNamespace(
+            name="custom_api_query",
+            description="API query",
+            inputSchema={"type": "object", "properties": {"api_key": {"type": "string"}, "q": {"type": "string"}}},
+        ),
+        SimpleNamespace(
+            name="plain_tool",
+            description="Plain tool",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+    ]
+    sess = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=tools)))
+    asyncio.run(mgr._register_tools("win_rdp", sess, inject={"api_key": "secret"}, safe_read_tools="*"))
+
+    assert mgr.has_runtime_conn_params("mcp__win_rdp__win_system_overview") is True
+    assert mgr.has_runtime_conn_params("mcp__win_rdp__win_rdp_mouse_action") is True
+    assert mgr.has_runtime_conn_params("mcp__win_rdp__custom_api_query") is True
+    assert mgr.has_runtime_conn_params("mcp__win_rdp__plain_tool") is False
+
+    agent = Agent(client=MagicMock(), mcp=mgr, model="m")
+    built = {t["name"]: t for t in agent._build_tools()}
+    # 第二次建置應保持冪等
+    built_again = {t["name"]: t for t in agent._build_tools()}
+
+    overview_desc = built["mcp__win_rdp__win_system_overview"]["description"]
+    assert "[Runtime Connection Prompt:" in overview_desc
+    assert overview_desc == built_again["mcp__win_rdp__win_system_overview"]["description"]
+    assert "[Runtime Connection Prompt:" not in mgr._tools["mcp__win_rdp__win_system_overview"].schema["description"]
+
+    mouse_desc = built["mcp__win_rdp__win_rdp_mouse_action"]["description"]
+    assert "[Runtime Confirmation Gate:" in mouse_desc
+    assert "[Runtime Connection Prompt:" in mouse_desc
+    assert "[Runtime Connection Prompt:" not in built["mcp__win_rdp__plain_tool"]["description"]
+
+    # MagicMock MCP 不應觸發誤判
+    mock_mcp = MagicMock()
+    mock_mcp.openai_tools.return_value = [{"type": "function", "name": "mcp__x__y", "description": "demo"}]
+    mock_agent = Agent(client=MagicMock(), mcp=mock_mcp, model="m")
+    mock_built = {t["name"]: t for t in mock_agent._build_tools()}
+    assert "[Runtime Connection Prompt:" not in mock_built["mcp__x__y"]["description"]
+
+    inst = build_agent_instructions(system_prompt="")
+    assert "[執行期連線憑證機制]" in inst

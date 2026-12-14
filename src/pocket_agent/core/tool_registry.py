@@ -254,11 +254,16 @@ class ActivateMcpServerHandler(ToolHandler):
                         f"若需使用請單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。）"
                     )
             else:
+                preview = ", ".join(tool_names[:15])
+                if len(tool_names) > 15:
+                    preview += f", ... (共 {len(tool_names)} 個)"
+                exec_tools_note = f"供交棒給 Executor 使用的實際工具名稱：{preview}。" if preview else ""
                 output = (
                     f"[SUCCESS] 已為本次會話啟用 MCP 服務 '{detail}'（共 {count} 個工具），"
                     "但唯讀 Planner 階段沒有可直接呼叫的唯讀工具。"
-                    "請勿在此階段嘗試呼叫其工具，若需使用請立即單獨呼叫 "
-                    f"`{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。"
+                    f"{exec_tools_note}"
+                    "請勿在此階段嘗試呼叫其工具，也勿自行猜測工具名稱或向使用者索取帳密／憑證；"
+                    f"若需使用請立即單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。"
                 )
             return ToolExecutionResult(output=output, refresh_tools=True)
 
@@ -267,8 +272,18 @@ class ActivateMcpServerHandler(ToolHandler):
             preview += f", ... (共 {len(tool_names)} 個)"
         elif not preview:
             preview = f"共 {count} 個工具"
+        has_conn_fn = getattr(mcp_mgr, "has_runtime_conn_params", None)
+        has_runtime_conn = callable(has_conn_fn) and any(has_conn_fn(n) is True for n in tool_names)
+        conn_note = (
+            "（連線參數與憑證由系統於呼叫時自動讀取或於終端機安全詢問，請直接呼叫工具，切勿向使用者索取帳密。）"
+            if has_runtime_conn
+            else ""
+        )
         return ToolExecutionResult(
-            output=f"[SUCCESS] 已啟用 MCP 服務 '{detail}'，載入 {count} 個工具：{preview}。現在可以直接呼叫這些工具。",
+            output=(
+                f"[SUCCESS] 已啟用 MCP 服務 '{detail}'，載入 {count} 個工具：{preview}。"
+                f"現在可以直接呼叫這些工具。{conn_note}"
+            ),
             refresh_tools=True,
         )
 
@@ -832,7 +847,7 @@ class McpToolHandler(ToolHandler):
         if hasattr(agent, "mcp") and hasattr(agent.mcp, "is_sensitive_tool"):
             return bool(agent.mcp.is_sensitive_tool(name))
         _, raw_name = parse_mcp_tool_name(name)
-        return raw_name.startswith(("rhel_", "win_rdp_", "mysql_", "mssql_"))
+        return raw_name.startswith(("rhel_", "win_", "mysql_", "mssql_"))
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
         if agent._needs_mcp_confirm(name, args):

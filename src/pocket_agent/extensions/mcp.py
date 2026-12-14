@@ -168,6 +168,7 @@ class ToolEntry:
     schema: dict  # 送給模型的 schema（已移除 inject 參數）
     inject: dict = field(default_factory=dict)  # 自動注入的參數值
     conn_params: dict[str, str] = field(default_factory=dict)
+    injected_schema_keys: frozenset[str] = field(default_factory=frozenset)
     is_sensitive: bool = False
     original_name: str = ""
 
@@ -243,6 +244,8 @@ def _resolve_is_sensitive(name: str, spec: dict) -> bool:
         name.lower() in ("rhel-ops", "rhel", "win-rdp", "win_rdp", "mysql", "mssql")
         or "rhel_mcp" in cmd_str
         or "rhel_mcp" in args_str
+        or "win_rdp_mcp" in cmd_str
+        or "win_rdp_mcp" in args_str
         or "mysql_mcp" in cmd_str
         or "mysql_mcp" in args_str
         or "mssql_mcp" in cmd_str
@@ -1017,6 +1020,13 @@ class MCPManager:
     def list_tools(self) -> list[str]:
         return list(self._tools.keys())
 
+    def has_runtime_conn_params(self, tool_name: str) -> bool:
+        """判斷 MCP 工具是否具有執行期自動注入／互動詢問之連線或機密參數。"""
+        entry = self.find_entry(tool_name)
+        if entry is None:
+            return False
+        return bool(entry.conn_params or entry.injected_schema_keys)
+
     def is_sensitive_tool(self, tool_name: str) -> bool:
         """依據本機受信任伺服器註冊中繼資料，判定指定工具是否屬於高敏感系統工具。"""
         entry = self.find_entry(tool_name)
@@ -1025,7 +1035,7 @@ class MCPManager:
         _, raw_name = parse_mcp_tool_name(tool_name)
         return (
             raw_name.startswith("rhel_")
-            or raw_name.startswith("win_rdp_")
+            or raw_name.startswith("win_")
             or raw_name.startswith("mysql_")
             or raw_name.startswith("mssql_")
         )
@@ -1303,6 +1313,7 @@ class MCPManager:
             raw_params = schema_attr or {"type": "object", "properties": {}}
             raw_props = raw_params.get("properties") or {}
             conn_params = {k: v for k, v in _CONN_PARAM_MAP.items() if k in raw_props and k not in inject}
+            injected_schema_keys = frozenset(k for k in inject if k in raw_props)
             strip_keys = {**inject, **conn_params}
             params = _strip_inject_params(raw_params, strip_keys)
 
@@ -1367,6 +1378,7 @@ class MCPManager:
                 schema=schema,
                 inject=inject,
                 conn_params=conn_params,
+                injected_schema_keys=injected_schema_keys,
                 is_sensitive=is_sensitive,
                 original_name=tool.name,
             )

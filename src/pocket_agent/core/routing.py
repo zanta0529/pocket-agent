@@ -985,6 +985,12 @@ def build_executor_instructions(
         "Planner has already applied workflow/review skills when designing the plan.",
         "- Before finishing, verify every planned step and target file is addressed without unapproved "
         "deviations, and concisely list the actually modified files and changes in your final reply.",
+        "- Tool Grounding & Runtime Credentials: Always invoke exact tool names from your actual "
+        "available tool schemas (if a blueprint mentions a mismatched/shortened tool name, map it to "
+        "the real available tool instead of quoting nonexistent names). For MCP tools carrying "
+        "`[Runtime Connection Prompt: ...]` (e.g., RDP/SSH/DB/GitHub tools), call the tool directly "
+        "and NEVER ask the user in chat for hosts, usernames, passwords, tokens, or SSH keys—PocketAgent "
+        "prompts securely at runtime when needed.",
     ]
     if enable_step_tracking:
         lines.append(
