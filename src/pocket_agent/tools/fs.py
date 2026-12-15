@@ -50,6 +50,7 @@ from pocket_agent.tools.fs_security import (  # noqa: F401
     _is_sensitive_part,
     _should_skip_fs_confirm,
     _validate_safe_path,
+    classify_fs_write_risk,
     escape_external_content_tags,
     evaluate_fs_confirmation,
     extract_refusal_instruction,

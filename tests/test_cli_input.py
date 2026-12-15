@@ -240,25 +240,40 @@ def test_selection_restores_chat_prompt_options():
 
 def test_shift_tab_toggles_accept_edits():
     state = CliState("openai", "model")
-    sub = SimpleNamespace(accept_edits=False)
-    agent = SimpleNamespace(accept_edits=False, active_subagents=[sub])
+    sub = SimpleNamespace(edit_policy="auto", accept_edits=True)
+    agent = SimpleNamespace(edit_policy="auto", accept_edits=True, active_subagents=[sub])
     bindings = key_bindings(lambda: False, state=state, agent=agent)
     event = SimpleNamespace(app=SimpleNamespace(invalidate=lambda: None))
     handler = bindings.get_bindings_for_keys((Keys.BackTab,))[-1].handler
 
-    assert state.accept_edits is False
-    assert agent.accept_edits is False
-    assert sub.accept_edits is False
-
-    handler(event)
+    assert state.edit_policy == "auto"
     assert state.accept_edits is True
     assert agent.accept_edits is True
     assert sub.accept_edits is True
 
+    # auto -> ask
     handler(event)
+    assert state.edit_policy == "ask"
     assert state.accept_edits is False
+    assert agent.edit_policy == "ask"
     assert agent.accept_edits is False
     assert sub.accept_edits is False
+
+    # ask -> strict
+    handler(event)
+    assert state.edit_policy == "strict"
+    assert state.accept_edits is False
+    assert agent.edit_policy == "strict"
+    assert agent.accept_edits is False
+    assert sub.accept_edits is False
+
+    # strict -> auto
+    handler(event)
+    assert state.edit_policy == "auto"
+    assert state.accept_edits is True
+    assert agent.edit_policy == "auto"
+    assert agent.accept_edits is True
+    assert sub.accept_edits is True
 
 
 def test_slash_command_arg_completions_jobs_and_other_commands(monkeypatch) -> None:

@@ -4,9 +4,11 @@ import asyncio
 import concurrent.futures
 import ipaddress
 import json
+import os
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,6 +22,7 @@ from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.frontend.cli.render import reset_live_render_shape, toolbar
 from pocket_agent.system.i18n import t
 from pocket_agent.system.permissions import add_command_to_allowlist, is_command_allowed
+from pocket_agent.tools.fs_security import classify_fs_write_risk
 
 
 def _classify_netdiag_target_scope(target: str) -> str:
@@ -254,46 +257,21 @@ class ConfirmationPolicy:
     is_fs_edit: bool = False
     allow_auto_approve: bool = True
     allow_allowlist: bool = True
+    allow_permanent_allowlist: bool = True
     allowlist_blocked_key: str | None = None
-
-
-def _format_browser_fill(tool_name: str, payload: dict[str, Any]) -> str:
-    ref = payload.get("ref", "?")
-    raw_text = payload.get("text")
-    length = len(str(raw_text)) if raw_text is not None else 0
-    return "\n".join(
-        [
-            t("confirmation.browser_fill_action"),
-            t("confirmation.browser_fill_tool", tool_name=tool_name),
-            t("confirmation.browser_fill_ref", ref=ref),
-            t("confirmation.browser_fill_hidden_text", length=length),
-            t("confirmation.browser_fill_boundary_notice"),
-        ]
-    )
 
 
 @dataclass(frozen=True)
 class ConfirmationRequest:
-    """結構化確認請求：同時攜帶顯示文字、安全政策與選用之工具識別。"""
+    """結構化確認請求：同時攜帶顯示文字、安全政策與選用之工具／檔案識別。"""
 
     display_text: str
     policy: ConfirmationPolicy = ConfirmationPolicy()
     tool_name: str | None = None
-
-
-def _format_browser_fill(tool_name: str, payload: dict[str, Any]) -> str:
-    ref = payload.get("ref", "?")
-    raw_text = payload.get("text")
-    length = len(str(raw_text)) if raw_text is not None else 0
-    return "\n".join(
-        [
-            t("confirmation.browser_fill_action"),
-            t("confirmation.browser_fill_tool", tool_name=tool_name),
-            t("confirmation.browser_fill_ref", ref=ref),
-            t("confirmation.browser_fill_hidden_text", length=length),
-            t("confirmation.browser_fill_boundary_notice"),
-        ]
-    )
+    target_path: str | None = None
+    risk_tier: str = "normal"
+    risk_reason_key: str = ""
+    out_of_plan: bool = False
 
 
 @dataclass(frozen=True)
@@ -305,7 +283,7 @@ class _McpConfirmSpec:
 
 
 _DEFAULT_POLICY = ConfirmationPolicy()
-_FS_EDIT_POLICY = ConfirmationPolicy(is_fs_edit=True)
+_FS_EDIT_POLICY = ConfirmationPolicy(is_fs_edit=True, allow_permanent_allowlist=False)
 _PR_CONFIRM_POLICY = ConfirmationPolicy(allow_auto_approve=False, allow_allowlist=False)
 _NETDIAG_CONFIRM_POLICY = ConfirmationPolicy(
     allow_auto_approve=False,
@@ -349,11 +327,45 @@ _MCP_CONFIRM_SPECS: dict[str, _McpConfirmSpec] = {
 }
 
 
-def _is_agent_untrusted_escalated(agent: Any) -> bool:
+def _is_agent_untrusted_escalated(agent: Any, *, for_fs_edit: bool = False) -> bool:
     if agent is None:
         return False
     fn = getattr(agent, "should_escalate_confirmation", None)
-    return bool(callable(fn) and fn() is True)
+    if not callable(fn):
+        return False
+    if for_fs_edit:
+        try:
+            return fn(for_fs_edit=True) is True
+        except TypeError:
+            return fn() is True
+    return fn() is True
+
+
+def _is_agent_non_fs_escalated(agent: Any) -> bool:
+    if agent is None:
+        return False
+    fn = getattr(agent, "is_untrusted_escalation_active", None)
+    if callable(fn):
+        return fn() is True
+    return _is_agent_untrusted_escalated(agent, for_fs_edit=False)
+
+
+def _normalize_fs_approval_path(raw_path: str) -> str:
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        resolved = str(Path(cleaned).expanduser().resolve(strict=False))
+    except Exception:
+        resolved = cleaned
+    return os.path.normcase(resolved)
+
+
+def _extract_fs_edit_target(command: str) -> str:
+    for prefix in _FS_EDIT_PREFIXES:
+        if command.startswith(prefix):
+            return command[len(prefix) :].strip()
+    return ""
 
 
 def _get_agent_untrusted_sources(agent: Any) -> str:
@@ -414,7 +426,22 @@ class ConfirmationBridge:
         if len(args_tuple) == 1 and isinstance(args_tuple[0], str):
             cmd = args_tuple[0]
             if ConfirmationBridge._is_fs_edit(cmd):
-                return ConfirmationRequest(display_text=_localize_fs_edit_text(cmd), policy=_FS_EDIT_POLICY)
+                raw_target = _extract_fs_edit_target(cmd)
+                norm_target = _normalize_fs_approval_path(raw_target)
+                risk_tier = "normal"
+                risk_reason_key = ""
+                if raw_target:
+                    try:
+                        risk_tier, risk_reason_key = classify_fs_write_risk(Path(raw_target))
+                    except Exception:
+                        risk_tier, risk_reason_key = "normal", ""
+                return ConfirmationRequest(
+                    display_text=_localize_fs_edit_text(cmd),
+                    policy=_FS_EDIT_POLICY,
+                    target_path=norm_target or None,
+                    risk_tier=risk_tier,
+                    risk_reason_key=risk_reason_key,
+                )
             return ConfirmationRequest(display_text=cmd, policy=_DEFAULT_POLICY)
         if len(args_tuple) == 2 and isinstance(args_tuple[0], str) and isinstance(args_tuple[1], dict):
             tool_name, payload = args_tuple[0], args_tuple[1]
@@ -435,30 +462,103 @@ class ConfirmationBridge:
         )
         return ConfirmationRequest(display_text=fallback_text, policy=_DEFAULT_POLICY)
 
+    def _enrich_request(self, request: ConfirmationRequest) -> ConfirmationRequest:
+        if request.policy.is_fs_edit and request.target_path:
+            agent = getattr(self, "agent", None)
+            in_plan_fn = getattr(agent, "is_target_file_in_active_plan", None) if agent is not None else None
+            if callable(in_plan_fn) and in_plan_fn(Path(request.target_path)) is False:
+                return replace(request, out_of_plan=True)
+        return request
+
+    def _current_edit_policy(self) -> str:
+        agent = getattr(self, "agent", None)
+        if agent is not None:
+            fn = getattr(agent, "effective_edit_policy", None)
+            if callable(fn):
+                res = fn()
+                if res in ("auto", "ask", "strict"):
+                    return res
+            if getattr(agent, "edit_policy", None) == "strict":
+                return "strict"
+        state = getattr(self, "state", None)
+        if state is not None:
+            if getattr(state, "edit_policy", None) == "strict" and getattr(state, "accept_edits", False) is not True:
+                return "strict"
+            if getattr(state, "accept_edits", False) is True:
+                return "auto"
+        return "ask"
+
+    def _current_untrusted_epoch(self) -> int:
+        agent = getattr(self, "agent", None)
+        raw = getattr(agent, "untrusted_epoch", 0) if agent is not None else 0
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+    def _is_fs_escalated(self) -> bool:
+        return _is_agent_untrusted_escalated(getattr(self, "agent", None), for_fs_edit=True)
+
+    def _is_non_fs_escalated(self) -> bool:
+        return _is_agent_non_fs_escalated(getattr(self, "agent", None))
+
     def _is_auto_allowed(self, request: ConfirmationRequest) -> bool:
-        if _is_agent_untrusted_escalated(getattr(self, "agent", None)):
-            return False
         policy = request.policy
         if not policy.allow_auto_approve:
             return False
-        if policy.is_fs_edit and getattr(self.state, "accept_edits", False):
-            return True
+
+        if policy.is_fs_edit:
+            current_policy = self._current_edit_policy()
+            if current_policy == "strict":
+                return False
+            current_epoch = self._current_untrusted_epoch()
+            approved_files = getattr(self.state, "session_approved_files", None)
+            if isinstance(approved_files, dict) and request.target_path:
+                if approved_files.get(request.target_path) == current_epoch:
+                    return True
+            if self._is_fs_escalated():
+                return False
+            if request.risk_tier != "normal" or request.out_of_plan:
+                return False
+            if current_policy == "auto" or getattr(self.state, "accept_edits", False) is True:
+                return True
+            return False
+
+        if self._is_non_fs_escalated():
+            return False
         if is_command_allowed(request.display_text):
             return True
-        return request.display_text.strip() in self.state.session_approved_commands
+        approved_cmds = getattr(self.state, "session_approved_commands", set())
+        return request.display_text.strip() in approved_cmds
 
-    def _enable_accept_edits(self) -> None:
+    def _enable_accept_edits(self, *, acknowledge_taint: bool = False) -> None:
+        self.state.edit_policy = "auto"
         self.state.accept_edits = True
-        setter = getattr(self.agent, "set_accept_edits", None)
+        setter = getattr(self.agent, "set_edit_policy", None)
         if callable(setter):
-            setter(True)
+            setter("auto")
         else:
-            self.agent.accept_edits = True
-            for sub in getattr(self.agent, "active_subagents", []):
-                sub.accept_edits = True
-        self.renderer.message(t("confirmation.accept_edits_enabled"), "green")
+            legacy_setter = getattr(self.agent, "set_accept_edits", None)
+            if callable(legacy_setter):
+                legacy_setter(True)
+            else:
+                self.agent.edit_policy = "auto"
+                self.agent.accept_edits = True
+                for sub in getattr(self.agent, "active_subagents", []):
+                    sub.edit_policy = "auto"
+                    sub.accept_edits = True
+        if acknowledge_taint:
+            ack_fn = getattr(self.agent, "acknowledge_untrusted_content", None)
+            if callable(ack_fn):
+                ack_fn()
+            self.renderer.message(t("confirmation.untrusted_acknowledged_accept_edits"), "green")
+        else:
+            self.renderer.message(t("confirmation.accept_edits_enabled"), "green")
 
-    def _render_confirm_panel(self, command: str, *, is_fs_edit: bool = False) -> Any:
+    def _render_confirm_panel(
+        self,
+        command: str,
+        *,
+        is_fs_edit: bool = False,
+        request: ConfirmationRequest | None = None,
+    ) -> Any:
         self.renderer._ensure_newline()
         status = getattr(self.renderer, "_active_status", None)
         if status:
@@ -474,11 +574,21 @@ class ConfirmationBridge:
             planned = t("confirmation.planned_command", command=command)
             border_style = "bold red"
             body_style = "yellow"
+
         agent = getattr(self, "agent", None)
-        if _is_agent_untrusted_escalated(agent):
-            notice = t("confirmation.untrusted_escalation_notice", sources=_get_agent_untrusted_sources(agent))
-            planned = f"{notice}\n\n{planned}"
+        notices: list[str] = []
+        escalated = self._is_fs_escalated() if is_fs_edit else self._is_non_fs_escalated()
+        if escalated:
+            notices.append(t("confirmation.untrusted_escalation_notice", sources=_get_agent_untrusted_sources(agent)))
+        if is_fs_edit and request is not None:
+            if request.risk_tier == "elevated" and request.risk_reason_key:
+                notices.append(t(request.risk_reason_key))
+            if request.out_of_plan:
+                notices.append(t("confirmation.fs_risk_out_of_plan"))
+        if notices:
+            planned = "\n".join(notices) + f"\n\n{planned}"
             border_style = "bold red"
+
         self.renderer.console.print(
             Panel(
                 Text(planned, style=body_style),
@@ -490,10 +600,35 @@ class ConfirmationBridge:
         )
         return status
 
+    def _build_prompt_options(self, request: ConfirmationRequest, *, is_sync: bool) -> tuple[str, bool]:
+        """依據安全政策與風險分級組裝誠實的確認提示文字與 Shift+Tab 允許旗標。"""
+        if request.policy.is_fs_edit:
+            current_policy = self._current_edit_policy()
+            is_strict = current_policy == "strict"
+            allow_file_session = not is_strict and request.policy.allow_allowlist and bool(request.target_path)
+            allow_shift_tab = not is_strict and request.risk_tier == "normal" and not request.out_of_plan
+            prompt = (
+                t("confirmation.prompt_options_file") if allow_file_session else t("confirmation.prompt_options_single")
+            )
+            if allow_shift_tab:
+                if self._is_fs_escalated():
+                    prompt += t("confirmation.prompt_ack_accept_edits")
+                elif is_sync:
+                    prompt += t("confirmation.prompt_accept_edits_sync")
+                else:
+                    prompt += t("confirmation.prompt_accept_edits_async")
+            return prompt, allow_shift_tab
+
+        if not request.policy.allow_allowlist or self._is_non_fs_escalated():
+            return t("confirmation.prompt_options_single"), False
+        return t("confirmation.prompt_options"), False
+
     def _apply_fixed_choice(self, answer: str, request: ConfirmationRequest) -> bool | None:
         """處理非自訂指示類的確認選項；若需進入自訂指示或直接輸入則回傳 None。"""
         if answer == "__ACCEPT_EDITS__":
-            self._enable_accept_edits()
+            if self._current_edit_policy() == "strict" or request.risk_tier != "normal" or request.out_of_plan:
+                return True
+            self._enable_accept_edits(acknowledge_taint=self._is_fs_escalated())
             return True
         if answer in ("y", "Y"):
             return True
@@ -502,13 +637,36 @@ class ConfirmationBridge:
                 if request.policy.allowlist_blocked_key:
                     self.renderer.message(t(request.policy.allowlist_blocked_key), "yellow")
                 return True
+            if request.policy.is_fs_edit:
+                if self._current_edit_policy() == "strict":
+                    self.renderer.message(t("confirmation.strict_single_only"), "yellow")
+                    return True
+                if request.target_path:
+                    approved_files = getattr(self.state, "session_approved_files", None)
+                    if not isinstance(approved_files, dict):
+                        approved_files = {}
+                        self.state.session_approved_files = approved_files
+                    approved_files[request.target_path] = self._current_untrusted_epoch()
+                    self.renderer.message(
+                        t("confirmation.session_file_approved", command=request.display_text),
+                        "green",
+                    )
+                    return True
+            if not request.policy.is_fs_edit and self._is_non_fs_escalated():
+                self.renderer.message(t("confirmation.untrusted_shell_single_only"), "yellow")
+                return True
             self.state.session_approved_commands.add(request.display_text.strip())
             self.renderer.message(t("confirmation.session_approved", command=request.display_text), "green")
             return True
         if answer == "A":
-            if not request.policy.allow_allowlist:
+            if not request.policy.allow_allowlist or not request.policy.allow_permanent_allowlist:
                 if request.policy.allowlist_blocked_key:
                     self.renderer.message(t(request.policy.allowlist_blocked_key), "yellow")
+                elif request.policy.is_fs_edit:
+                    self.renderer.message(t("confirmation.fs_permanent_allowlist_blocked"), "yellow")
+                return True
+            if not request.policy.is_fs_edit and self._is_non_fs_escalated():
+                self.renderer.message(t("confirmation.untrusted_shell_single_only"), "yellow")
                 return True
             allowed_cmd = add_command_to_allowlist(request.display_text)
             self.renderer._ensure_newline()
@@ -534,16 +692,16 @@ class ConfirmationBridge:
         import builtins
         import sys
 
-        request = self._build_request(args_tuple)
+        request = self._enrich_request(self._build_request(args_tuple))
         command = request.display_text
         is_fs_edit = request.policy.is_fs_edit
         if self._is_auto_allowed(request):
             return True
 
-        status = self._render_confirm_panel(command, is_fs_edit=is_fs_edit)
-        prompt_msg = t("confirmation.prompt_options")
+        status = self._render_confirm_panel(command, is_fs_edit=is_fs_edit, request=request)
+        prompt_msg, allow_shift_tab = self._build_prompt_options(request, is_sync=True)
         try:
-            if is_fs_edit and sys.stdin.isatty():
+            if allow_shift_tab and sys.stdin.isatty():
                 import prompt_toolkit
                 from prompt_toolkit.keys import Keys
 
@@ -553,9 +711,8 @@ class ConfirmationBridge:
                 def _accept_all(event: Any) -> None:
                     event.app.exit(result="__ACCEPT_EDITS__")
 
-                accept_hint = t("confirmation.prompt_accept_edits_sync")
                 ans = prompt_toolkit.prompt(
-                    prompt_msg + accept_hint,
+                    prompt_msg,
                     key_bindings=bindings,
                     bottom_toolbar=lambda: toolbar(self.state, shutil.get_terminal_size().columns),
                 )
@@ -590,24 +747,22 @@ class ConfirmationBridge:
         try:
             async with self.lock:
                 check_cancelled()
-                request = self._build_request(args)
+                request = self._enrich_request(self._build_request(args))
                 command = request.display_text
                 is_edit = request.policy.is_fs_edit
                 if self._is_auto_allowed(request):
                     return True
 
-                status = self._render_confirm_panel(command, is_fs_edit=is_edit)
+                status = self._render_confirm_panel(command, is_fs_edit=is_edit, request=request)
+                prompt, allow_shift_tab = self._build_prompt_options(request, is_sync=False)
                 bindings = KeyBindings()
-                if is_edit:
+                if allow_shift_tab:
 
                     @bindings.add("s-tab")
                     def accept_edits(event: Any) -> None:
                         event.app.exit(result="__ACCEPT_EDITS__")
 
                 session: PromptSession[str] = PromptSession()
-                prompt = t("confirmation.prompt_options")
-                if is_edit:
-                    prompt += t("confirmation.prompt_accept_edits_async")
                 answer = (
                     await session.prompt_async(
                         prompt,

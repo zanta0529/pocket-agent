@@ -92,13 +92,14 @@ class ConfigCommand(SysCommand):
 
         if len(parts) >= 3 and parts[0].lower() == "set":
             from pocket_agent.system.config import is_secret_config_key
+            from pocket_agent.system.constants import VALID_EDIT_POLICIES
 
             key = parts[1]
             val_str = " ".join(parts[2:])
 
             # 簡單型別轉換 (布林值、數字、None 或字串)
             if val_str.lower() in ("true", "yes"):
-                val = True
+                val: Any = True
             elif val_str.lower() in ("false", "no"):
                 val = False
             elif val_str.lower() in ("none", "null"):
@@ -111,6 +112,30 @@ class ConfigCommand(SysCommand):
                         val = int(val_str)
                 except ValueError:
                     val = val_str
+
+            if key == "system.edit_policy":
+                normalized = str(val or "").strip().lower()
+                if normalized not in VALID_EDIT_POLICIES:
+                    opts = "|".join(VALID_EDIT_POLICIES)
+                    return CommandResult("error", f"⚠ system.edit_policy 僅接受：{opts}")
+                val = normalized
+                config.set(key, val)
+                if agent is not None:
+                    setter = getattr(agent, "set_edit_policy", None)
+                    if callable(setter):
+                        setter(val)
+                    else:
+                        agent.edit_policy = val
+                        agent.accept_edits = val == "auto"
+                return CommandResult("success", f"✓ 已將 {key} 設定為 {val}")
+
+            if key == "system.trusted_mcp_servers":
+                if val is None or val == "" or val is False:
+                    val = []
+                elif isinstance(val, str):
+                    val = [item.strip() for item in val.split(",") if item.strip()]
+                config.set(key, val)
+                return CommandResult("success", f"✓ 已將 {key} 設定為 {val}")
 
             config.set(key, val)
             display_val = "********" if is_secret_config_key(key) else val

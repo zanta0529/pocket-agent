@@ -207,8 +207,11 @@ def test_new_command_cleans_context_and_saves_old_session(tmp_path, monkeypatch)
     state.session_tokens = 5000
     state.last_failed_input = "failed"
     state.session_approved_commands.add("git status")
-    state.accept_edits = True
-    agent.accept_edits = True
+    state.session_approved_files["/tmp/a.py"] = 1
+    state.edit_policy = "strict"
+    state.accept_edits = False
+    agent.edit_policy = "strict"
+    agent.accept_edits = False
 
     ctx = CommandContext(agent=agent, state=state, reader=reader, renderer=renderer, tools=[])
     cmd = NewCommand()
@@ -227,8 +230,11 @@ def test_new_command_cleans_context_and_saves_old_session(tmp_path, monkeypatch)
     assert state.session_tokens == 0
     assert state.last_failed_input == ""
     assert len(state.session_approved_commands) == 0
-    assert state.accept_edits is False
-    assert agent.accept_edits is False
+    assert len(state.session_approved_files) == 0
+    assert state.edit_policy == "auto"
+    assert state.accept_edits is True
+    assert agent.edit_policy == "auto"
+    assert agent.accept_edits is True
     assert agent.context_usage is None
     assert len(agent.last_images) == 0
     assert len(agent.last_files) == 0
@@ -367,7 +373,12 @@ def test_cli_confirm_with_custom_instruction(tmp_path, monkeypatch):
         assert res2 == direct_text
         assert direct_text in agent.user_instructions
 
-    # 3. 測試在檔案編輯確認提示當下按下 Shift+Tab：直接啟用 Accept-edits 並放行當下與後續檔案
+    # 3. 測試在 ask 模式下檔案編輯確認提示當下按下 Shift+Tab：直接啟用 Accept-edits 並放行當下與後續檔案
+    agent.edit_policy = "ask"
+    agent.accept_edits = False
+    confirm_func.state.edit_policy = "ask"
+    confirm_func.state.accept_edits = False
+
     def fake_pt_prompt(prompt_msg, key_bindings=None, **kwargs):
         from prompt_toolkit.keys import Keys
 

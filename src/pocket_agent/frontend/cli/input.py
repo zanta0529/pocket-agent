@@ -21,6 +21,7 @@ from pocket_agent.frontend.cli.render import plain, toolbar
 from pocket_agent.frontend.cli.state import CliState
 from pocket_agent.system.constants import PROVIDER_OPENAI
 from pocket_agent.system.i18n import t
+from pocket_agent.system.permissions import next_edit_policy
 
 BUILTIN_COMMAND_NAMES = (
     "activity",
@@ -33,6 +34,7 @@ BUILTIN_COMMAND_NAMES = (
     "code-search",
     "compact",
     "config",
+    "edit-policy",
     "exit",
     "file",
     "fork",
@@ -162,6 +164,7 @@ class SlashCommandCompleter(Completer):
         aliases = {
             "activity": "changes",
             "code-search": "cs",
+            "edit-policy": "edit",
             "exit": "quit",
             "mcp": "tools",
             "reasoning": "effort",
@@ -359,18 +362,36 @@ def key_bindings(
 
     @bindings.add("s-tab", filter=Condition(lambda: not selecting()))
     def toggle_accept_edits(event: KeyPressEvent) -> None:
-        """Shift+Tab：切換 Accept-edits mode（當次會話自動核准檔案新增與編輯）。"""
-        new_mode = False
+        """Shift+Tab：循環切換檔案編輯確認策略（auto -> ask -> strict -> auto）。"""
+        current_policy = "ask"
         if state is not None:
-            new_mode = not getattr(state, "accept_edits", False)
+            if getattr(state, "edit_policy", None) == "strict" and getattr(state, "accept_edits", False) is not True:
+                current_policy = "strict"
+            elif getattr(state, "accept_edits", False) is True:
+                current_policy = "auto"
+        elif agent is not None:
+            eff_fn = getattr(agent, "effective_edit_policy", None)
+            if callable(eff_fn):
+                current_policy = eff_fn()
+            elif getattr(agent, "edit_policy", None) == "strict":
+                current_policy = "strict"
+            elif getattr(agent, "accept_edits", False) is True:
+                current_policy = "auto"
+
+        new_policy = next_edit_policy(current_policy)
+        new_mode = new_policy == "auto"
+        if state is not None:
+            state.edit_policy = new_policy
             state.accept_edits = new_mode
         if agent is not None:
-            setter = getattr(agent, "set_accept_edits", None)
-            if callable(setter):
-                setter(new_mode)
+            policy_setter = getattr(agent, "set_edit_policy", None)
+            if callable(policy_setter):
+                policy_setter(new_policy)
             else:
+                agent.edit_policy = new_policy
                 agent.accept_edits = new_mode
                 for sub in getattr(agent, "active_subagents", []):
+                    sub.edit_policy = new_policy
                     sub.accept_edits = new_mode
         event.app.invalidate()
 

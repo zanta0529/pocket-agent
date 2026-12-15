@@ -362,9 +362,11 @@ class BackgroundSubagentManager:
         )
         # 背景子代理強制唯讀無互動，絕不搶佔終端機 stdin
         sub.on_confirm = None
+        sub.edit_policy = "strict"
         sub.accept_edits = False
         sub._non_interactive = True
         sub.scratch_note_filename = f"{job_id}_{clean_name}.md"
+        sub_initial_epoch = int(getattr(sub, "untrusted_epoch", 0) or 0)
 
         require_save = bool(sub_config.get("post_actions", {}).get("require_save_prompt"))
         job_scope = CancellationScope()
@@ -439,7 +441,11 @@ class BackgroundSubagentManager:
                     try:
                         job._draining = True
                         job.is_sensitive = bool(getattr(sub, "is_sensitive_session", False))
-                        job.has_untrusted_content = bool(getattr(sub, "has_untrusted_content", False))
+                        sub_end_epoch = int(getattr(sub, "untrusted_epoch", 0) or 0)
+                        job.has_untrusted_content = sub_end_epoch > sub_initial_epoch or (
+                            bool(getattr(sub, "has_untrusted_content", False))
+                            and not bool(getattr(self._parent, "has_untrusted_content", False))
+                        )
                         job.untrusted_content_sources = list(getattr(sub, "untrusted_content_sources", []) or [])
                         await job_scope.drain()
                     finally:

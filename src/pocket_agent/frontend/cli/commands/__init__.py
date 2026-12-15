@@ -42,6 +42,7 @@ from pocket_agent.frontend.cli.commands.subagents import (
 from pocket_agent.frontend.cli.commands.system import (
     AddDirCommand,
     ConfigCommand,
+    EditPolicyCommand,
     LearnCommand,
     ModelCommand,
     ReasoningCommand,
@@ -112,6 +113,9 @@ def _build_registry() -> CliCommandRegistry:
     registry.register("model", ModelCommand())
     registry.register("learn", LearnCommand())
     registry.register("config", ConfigCommand())
+    edit_policy_cmd = EditPolicyCommand()
+    registry.register("edit-policy", edit_policy_cmd)
+    registry.register("edit", edit_policy_cmd)
     registry.register("tune", TuneCommand())
     registry.register("undo", UndoCommand())
 

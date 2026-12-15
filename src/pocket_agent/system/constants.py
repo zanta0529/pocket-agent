@@ -456,6 +456,9 @@ SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
 
 DEFAULT_UNTRUSTED_CONTENT_ESCALATE = True  # 讀入不可信外部內容後強制升級為人工確認
 UNTRUSTED_CONTENT_MAX_SOURCES = 5  # 單一會話保留之不可信外部內容來源標籤上限
+VALID_EDIT_POLICIES: tuple[str, ...] = ("auto", "ask", "strict")  # 檔案編輯確認策略模式
+DEFAULT_EDIT_POLICY = "auto"  # 預設自動放行工作區內一般檔案編輯（敏感檔／跨出 CWD／新污染世代仍升級確認）
+DEFAULT_TRUSTED_MCP_SERVERS: tuple[str, ...] = ("memory", "sqlite")  # 預設受信任的本機自管型 MCP 伺服器名稱
 
 # 專案層 .env 禁止設定的危險環境變數（防止劫持直譯器、Shell、代理或 TLS 驗證）
 BLOCKED_DOTENV_EXACT_KEYS: frozenset[str] = frozenset(

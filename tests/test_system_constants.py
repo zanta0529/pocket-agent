@@ -18,7 +18,11 @@ def test_default_config_maps_to_constants():
     assert sys_cfg["repo_map_budget"] == constants.DEFAULT_REPO_MAP_BUDGET_TOKENS
     assert sys_cfg["max_tool_rounds"] == constants.DEFAULT_MAX_TOOL_ROUNDS
     assert sys_cfg["tool_profile"] == constants.DEFAULT_TOOL_PROFILE
+    assert sys_cfg["edit_policy"] == constants.DEFAULT_EDIT_POLICY
+    assert sys_cfg["trusted_mcp_servers"] == list(constants.DEFAULT_TRUSTED_MCP_SERVERS)
     assert sys_cfg["untrusted_content_escalate"] == constants.DEFAULT_UNTRUSTED_CONTENT_ESCALATE
+    assert config.EnvConfigProvider.ENV_MAP["system.edit_policy"] == "POCKET_AGENT_EDIT_POLICY"
+    assert config.EnvConfigProvider.ENV_MAP["system.trusted_mcp_servers"] == "POCKET_AGENT_TRUSTED_MCP_SERVERS"
     assert sys_cfg["max_truncated_turns"] == constants.DEFAULT_MAX_TRUNCATED_TURNS
     assert sys_cfg["git_snapshot_enabled"] == constants.DEFAULT_GIT_SNAPSHOT_ENABLED
     assert sys_cfg["stream_idle_timeout_sec"] is None

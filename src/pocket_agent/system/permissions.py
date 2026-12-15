@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import List
 
+from pocket_agent.system.constants import DEFAULT_EDIT_POLICY, VALID_EDIT_POLICIES
 from pocket_agent.system.paths import user_dir
 
 log = logging.getLogger("pocket-agent")
@@ -301,3 +302,29 @@ def add_command_to_allowlist(command: str) -> str:
             log.warning("儲存 allowlist.json 失敗: %s", e)
 
     return entry
+
+
+def normalize_edit_policy(raw: object) -> str:
+    """正規化檔案編輯確認策略為 'auto'、'ask' 或 'strict'；無效值退回預設值。"""
+    cleaned = str(raw or "").strip().lower()
+    if cleaned in VALID_EDIT_POLICIES:
+        return cleaned
+    return DEFAULT_EDIT_POLICY
+
+
+def next_edit_policy(current: object) -> str:
+    """依序循環切換檔案編輯確認策略：auto -> ask -> strict -> auto。"""
+    normalized = normalize_edit_policy(current)
+    idx = VALID_EDIT_POLICIES.index(normalized)
+    return VALID_EDIT_POLICIES[(idx + 1) % len(VALID_EDIT_POLICIES)]
+
+
+def parse_trusted_mcp_servers(raw: object) -> frozenset[str]:
+    """解析受信任本機 MCP 伺服器設定（支援 list/tuple/set 或逗號分隔字串），一律轉為小寫集合。"""
+    if isinstance(raw, str):
+        items = raw.split(",")
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = [str(item or "") for item in raw]
+    else:
+        return frozenset()
+    return frozenset(part.strip().lower() for part in items if isinstance(part, str) and part.strip())

@@ -38,6 +38,9 @@ def _load_session_into_context(ctx: CommandContext, session_id: str) -> None:
         ctx.state.reset_role_usage()
     ctx.state.context_used_tokens = 0
     ctx.state.last_failed_input = ""
+    approved_files = getattr(ctx.state, "session_approved_files", None)
+    if isinstance(approved_files, dict):
+        approved_files.clear()
     ctx.renderer.message(
         t(
             "session_cmd.loaded",
@@ -72,6 +75,9 @@ def _delete_session_by_id(ctx: CommandContext, session_id: str) -> None:
             ctx.state.reset_role_usage()
         ctx.state.context_used_tokens = 0
         ctx.state.last_failed_input = ""
+        approved_files = getattr(ctx.state, "session_approved_files", None)
+        if isinstance(approved_files, dict):
+            approved_files.clear()
     ctx.renderer.message(t("session_cmd.deleted", title=title))
 
 
@@ -396,13 +402,19 @@ class NewCommand(CliCommand):
         else:
             saved_msg = ""
 
+        from pocket_agent.system.config import config
+        from pocket_agent.system.constants import DEFAULT_EDIT_POLICY
+        from pocket_agent.system.permissions import normalize_edit_policy
+
+        default_policy = normalize_edit_policy(config.get("system.edit_policy", DEFAULT_EDIT_POLICY))
         # 徹底清空當前上下文與會話狀態
         if callable(getattr(type(ctx.agent), "reset_session", None)):
             ctx.agent.reset_session()
         else:
             ctx.agent.clear_history()
             ctx.agent.is_sensitive_session = False
-            ctx.agent.accept_edits = False
+            ctx.agent.edit_policy = default_policy
+            ctx.agent.accept_edits = default_policy == "auto"
             ctx.agent.context_usage = None
             ctx.agent.last_images.clear()
             ctx.agent.last_files.clear()
@@ -420,7 +432,11 @@ class NewCommand(CliCommand):
             ctx.state.reset_role_usage()
         ctx.state.context_used_tokens = 0
         ctx.state.session_approved_commands.clear()
-        ctx.state.accept_edits = False
+        approved_files = getattr(ctx.state, "session_approved_files", None)
+        if isinstance(approved_files, dict):
+            approved_files.clear()
+        ctx.state.edit_policy = getattr(ctx.agent, "edit_policy", default_policy)
+        ctx.state.accept_edits = bool(getattr(ctx.agent, "accept_edits", default_policy == "auto"))
 
         from pocket_agent.frontend.cli.commands.subagents import _sync_bg_counts
 

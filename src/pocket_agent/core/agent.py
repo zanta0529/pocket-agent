@@ -65,6 +65,7 @@ from pocket_agent.system.constants import (
     AUTO_ROUTE_REPORT_TOOL,
     AUTO_ROUTE_STEPS_TOOL,
     DEFAULT_COMPACT_TARGET_RATIO,
+    DEFAULT_EDIT_POLICY,
     DEFAULT_GIT_SNAPSHOT_ENABLED,
     DEFAULT_KEEP_RECENT_OUTPUTS,
     DEFAULT_MAX_PARALLEL_SUBAGENTS,
@@ -86,6 +87,7 @@ from pocket_agent.system.constants import (
     WEB_RESEARCH_HARD_LIMIT,
     WEB_RESEARCH_SOFT_LIMIT,
 )
+from pocket_agent.system.permissions import normalize_edit_policy
 from pocket_agent.tools.doc import DOC_TOOLS, call_doc_tool  # noqa: F401
 from pocket_agent.tools.document import DOCUMENT_TOOLS, call_document_tool  # noqa: F401
 from pocket_agent.tools.fs import (  # noqa: F401
@@ -283,6 +285,9 @@ class Agent:
         self.is_sensitive_session: bool = False  # 敏感工具呼叫後設為 True，防止對話內容與衍生內容落盤
         self.has_untrusted_content: bool = False  # 是否已讀入不可信外部內容（網頁／外部 MCP）
         self.untrusted_content_sources: list[str] = []
+        self.untrusted_epoch: int = 0
+        self._acknowledged_untrusted_epoch: int = 0
+        self._active_target_files: tuple[str, ...] = ()
         self.scratch_note_filename: str | None = None
         self.scratch_note_paths: list[str] = []
 
@@ -312,7 +317,8 @@ class Agent:
         # CLI 指令確認回呼：callable(command) -> bool | str。
         # None 時不確認直接執行；GUI 會掛上跳確認視窗的實作。
         self.on_confirm = None
-        self.accept_edits: bool = False  # Accept-edits mode：當次會話自動核准工作區內檔案新增與編輯
+        self.edit_policy: str = normalize_edit_policy(config.get("system.edit_policy", DEFAULT_EDIT_POLICY))
+        self.accept_edits: bool = self.edit_policy == "auto"  # Accept-edits mode：當次會話自動核准工作區內一般檔案編輯
         self.tool_profile: str = normalize_tool_profile(config.get("system.tool_profile", DEFAULT_TOOL_PROFILE))
         self.user_instructions: list[str] = []
         self.activity = SessionActivityTracker()
@@ -710,6 +716,8 @@ class Agent:
         self.activity.clear()
         self.has_untrusted_content = False
         self.untrusted_content_sources.clear()
+        self.untrusted_epoch = 0
+        self._acknowledged_untrusted_epoch = 0
         self._read_dedup.invalidate_all()
         self._session_git_snapshot = None
         self.turn_snapshots.clear()
@@ -723,6 +731,8 @@ class Agent:
         self.is_sensitive_session = False
         self.has_untrusted_content = False
         self.untrusted_content_sources.clear()
+        self.untrusted_epoch = 0
+        self._acknowledged_untrusted_epoch = 0
         self.context_usage = None
         self.user_instructions.clear()
         self.last_images.clear()
@@ -773,16 +783,45 @@ class Agent:
             "history_len": len(self.history),
         }
 
+    def effective_edit_policy(self) -> str:
+        """回傳目前實際生效之編輯確認策略（相容直接賦值 agent.accept_edits 的測試替身）。"""
+        raw_policy = getattr(self, "edit_policy", None)
+        if raw_policy == "strict":
+            return "strict"
+        if getattr(self, "accept_edits", False) is True:
+            return "auto"
+        return "ask"
+
+    def set_edit_policy(self, policy: str) -> str:
+        """統一設定主代理與所有執行中子代理的檔案編輯確認策略。"""
+        normalized = normalize_edit_policy(policy)
+        self.edit_policy = normalized
+        self.accept_edits = normalized == "auto"
+        for sub in list(getattr(self, "active_subagents", [])):
+            sub_setter = getattr(sub, "set_edit_policy", None)
+            if callable(sub_setter):
+                sub_setter(normalized)
+            else:
+                sub.edit_policy = normalized
+                sub.accept_edits = normalized == "auto"
+        return normalized
+
     def set_accept_edits(self, enabled: bool) -> None:
         """統一設定主代理與所有執行中子代理的 Accept-edits 模式。"""
-        flag = bool(enabled)
-        self.accept_edits = flag
-        for sub in list(self.active_subagents):
-            sub.accept_edits = flag
+        if bool(enabled):
+            self.set_edit_policy("auto")
+            return
+        if getattr(self, "edit_policy", None) == "strict":
+            self.accept_edits = False
+            for sub in list(getattr(self, "active_subagents", [])):
+                sub.accept_edits = False
+            return
+        self.set_edit_policy("ask")
 
     def mark_untrusted_content(self, source: str) -> None:
-        """標記目前會話已讀入不可信外部內容，用於動態升級後續寫入／執行確認。"""
+        """標記目前會話已讀入不可信外部內容並推進污染世代，用於動態升級後續寫入／執行確認。"""
         self.has_untrusted_content = True
+        self.untrusted_epoch = int(getattr(self, "untrusted_epoch", 0) or 0) + 1
         clean = str(source or "").strip() or "external_content"
         if clean in self.untrusted_content_sources:
             self.untrusted_content_sources.remove(clean)
@@ -790,9 +829,16 @@ class Agent:
         if len(self.untrusted_content_sources) > UNTRUSTED_CONTENT_MAX_SOURCES:
             del self.untrusted_content_sources[:-UNTRUSTED_CONTENT_MAX_SOURCES]
 
-    def should_escalate_confirmation(self) -> bool:
-        """是否因已接觸不可信外部內容而須強制升級為人工確認。"""
-        if not self.has_untrusted_content:
+    def acknowledge_untrusted_content(self) -> None:
+        """將目前污染世代標記為已由使用者確認過，並同步至進行中之子代理。"""
+        epoch = int(getattr(self, "untrusted_epoch", 0) or 0)
+        self._acknowledged_untrusted_epoch = epoch
+        for sub in list(getattr(self, "active_subagents", [])):
+            sub._acknowledged_untrusted_epoch = epoch
+
+    def is_untrusted_escalation_active(self) -> bool:
+        """目前會話是否因接觸不可信外部內容而啟用安全升級保護。"""
+        if not getattr(self, "has_untrusted_content", False):
             return False
         raw = config.get("system.untrusted_content_escalate", DEFAULT_UNTRUSTED_CONTENT_ESCALATE)
         if isinstance(raw, bool):
@@ -800,6 +846,33 @@ class Agent:
         if isinstance(raw, str):
             return raw.strip().lower() not in ("0", "false", "no", "off")
         return bool(raw)
+
+    def should_escalate_confirmation(self, *, for_fs_edit: bool = False) -> bool:
+        """是否因已接觸不可信外部內容而須強制升級為人工確認。"""
+        if not self.is_untrusted_escalation_active():
+            return False
+        if for_fs_edit:
+            if self.effective_edit_policy() == "strict":
+                return True
+            return int(getattr(self, "untrusted_epoch", 0) or 0) > int(
+                getattr(self, "_acknowledged_untrusted_epoch", 0) or 0
+            )
+        return True
+
+    def is_target_file_in_active_plan(self, target: Path | str) -> bool | None:
+        """在 Auto-Route Executor 階段檢查目標檔案是否屬於交棒計畫之 target_files。"""
+        if getattr(self, "_active_phase", None) != "executor":
+            return None
+        plan_files = getattr(self, "_active_target_files", ()) or ()
+        if not plan_files:
+            return None
+        target_keys = self._normalize_target_keys(str(target))
+        if not target_keys:
+            return None
+        plan_keys: set[str] = set()
+        for item in plan_files:
+            plan_keys.update(self._normalize_target_keys(str(item)))
+        return bool(target_keys & plan_keys)
 
     def untrusted_source_summary(self) -> str:
         """回傳最近接觸之不可信外部來源簡短摘要，供確認面板提示。"""
@@ -811,7 +884,7 @@ class Agent:
             self.session_id = session_id
         self.clear_history()
         self.is_sensitive_session = False
-        self.set_accept_edits(False)
+        self.set_edit_policy(config.get("system.edit_policy", DEFAULT_EDIT_POLICY))
         self.context_usage = None
         self.last_images.clear()
         self.last_files.clear()
@@ -905,10 +978,14 @@ class Agent:
         )
         sub.workspace_dirs = list(self.workspace_dirs)
         sub.on_confirm = self.on_confirm
+        sub.edit_policy = self.effective_edit_policy()
         sub.accept_edits = self.accept_edits
         sub.user_instructions = list(self.user_instructions)
         sub.has_untrusted_content = self.has_untrusted_content
         sub.untrusted_content_sources = list(self.untrusted_content_sources)
+        sub.untrusted_epoch = int(getattr(self, "untrusted_epoch", 0) or 0)
+        sub._acknowledged_untrusted_epoch = int(getattr(self, "_acknowledged_untrusted_epoch", 0) or 0)
+        sub._active_target_files = tuple(getattr(self, "_active_target_files", ()) or ())
         return sub
 
     def _readonly_safe_tool_set(self) -> set[str]:
@@ -1397,6 +1474,7 @@ class Agent:
             scratch_note_filename=self.scratch_note_filename,
             workspace_dirs=self.workspace_dirs,
             accept_edits=self.accept_edits,
+            edit_policy=self.effective_edit_policy(),
             user_instructions=self.user_instructions,
             repo_map_str=repo_map_str,
             skills_prompt=skills_prompt,
@@ -1458,10 +1536,13 @@ class Agent:
         )
         if enforce_readonly:
             sub.on_confirm = None
+            sub.edit_policy = "strict"
             sub.accept_edits = False
             sub._non_interactive = True
         else:
             sub._non_interactive = bool(non_interactive)
+
+        sub_initial_epoch = int(getattr(sub, "untrusted_epoch", 0) or 0)
 
         text_buffer = []
 
@@ -1557,7 +1638,10 @@ class Agent:
                         self.scratch_note_paths.append(note_path)
             if getattr(sub, "is_sensitive_session", False):
                 self.is_sensitive_session = True
-            if getattr(sub, "has_untrusted_content", False):
+            sub_end_epoch = int(getattr(sub, "untrusted_epoch", 0) or 0)
+            if sub_end_epoch > sub_initial_epoch or (
+                getattr(sub, "has_untrusted_content", False) and not self.has_untrusted_content
+            ):
                 sources = list(getattr(sub, "untrusted_content_sources", []) or [])
                 if not sources:
                     self.mark_untrusted_content(f"subagent:{name}")
@@ -1858,6 +1942,18 @@ class Agent:
         return ReplanSignal(issue=issue, completed_steps=completed, evidence=evidence)
 
     async def _run_loop(
+        self,
+        *,
+        options: "LoopRunOptions | None" = None,
+    ) -> tuple[str, str]:
+        prev_target_files = getattr(self, "_active_target_files", ())
+        self._active_target_files = tuple(options.expected_target_files or ()) if options is not None else ()
+        try:
+            return await self._run_loop_impl(options=options)
+        finally:
+            self._active_target_files = prev_target_files
+
+    async def _run_loop_impl(
         self,
         *,
         options: "LoopRunOptions | None" = None,

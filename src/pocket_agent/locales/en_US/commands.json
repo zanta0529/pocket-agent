@@ -10,6 +10,7 @@
     "code-search": "Search code snippets and inject into conversation context",
     "compact": "Summarize and compact conversation history to free context space",
     "config": "View or edit global configuration (/config set <key> <value>)",
+    "edit-policy": "Switch file edit confirmation policy at runtime (auto / ask / strict)",
     "exit": "Exit",
     "file": "Attach a file",
     "fork": "Duplicate current conversation into a new independent session (/fork [title])",
@@ -285,7 +286,13 @@
     "tune_opt_full": "full — All built-in tools, MCP, and full workspace context",
     "tune_opt_minimal": "minimal — Core file/shell/search tools with compact Repo Map (<= 32K window)",
     "tune_opt_nano": "nano — Minimal 6 tools; disables MCP, Repo Map, and skills index (<= 16K window)",
-    "tune_set": "✓ Tool profile set to: {profile} (effective: {effective}, {tools} tool(s) active)"
+    "tune_set": "✓ Tool profile set to: {profile} (effective: {effective}, {tools} tool(s) active)",
+    "edit_policy_usage": "Usage: /edit-policy [{policies}]",
+    "edit_policy_choose": "Select file edit confirmation policy (current: {current})",
+    "edit_policy_opt_auto": "auto — Auto-approve normal workspace files (sensitive/outside-CWD/new taint still confirm, recommended)",
+    "edit_policy_opt_ask": "ask — Prompt by default; press 'a' per file or Shift+Tab to switch",
+    "edit_policy_opt_strict": "strict — Always require manual confirmation for every file write",
+    "edit_policy_set": "✓ File edit policy set to: {policy}"
   },
   "misc_cmd": {
     "no_args_generic": "This command takes no arguments",
