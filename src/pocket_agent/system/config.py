@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from pocket_agent.system import paths
 from pocket_agent.system.constants import (
+    DEFAULT_ALLOWED_LOCAL_MCP_SERVERS,
     DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
     DEFAULT_AUTO_ROUTE_FINAL_REVIEW,
     DEFAULT_AUTO_ROUTE_MAX_REPLANS,
@@ -36,7 +37,6 @@ from pocket_agent.system.constants import (
     DEFAULT_SPILLOVER_TAIL_CHARS,
     DEFAULT_TOOL_OUTPUT_CHARS,
     DEFAULT_TOOL_PROFILE,
-    DEFAULT_TRUSTED_MCP_SERVERS,
     DEFAULT_UNTRUSTED_CONTENT_ESCALATE,
     MAX_STREAM_READ_TIMEOUT_SEC,
     MIN_STREAM_READ_TIMEOUT_SEC,
@@ -108,7 +108,7 @@ DEFAULT_CONFIG = {
         "auto_learn": False,
         "tool_profile": DEFAULT_TOOL_PROFILE,
         "edit_policy": DEFAULT_EDIT_POLICY,
-        "trusted_mcp_servers": list(DEFAULT_TRUSTED_MCP_SERVERS),
+        "trusted_mcp_servers": list(DEFAULT_ALLOWED_LOCAL_MCP_SERVERS),
         "untrusted_content_escalate": DEFAULT_UNTRUSTED_CONTENT_ESCALATE,
         "max_truncated_turns": DEFAULT_MAX_TRUNCATED_TURNS,
         "git_snapshot_enabled": DEFAULT_GIT_SNAPSHOT_ENABLED,

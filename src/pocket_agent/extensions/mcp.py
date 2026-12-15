@@ -269,15 +269,15 @@ def _resolve_is_trusted(name: str, spec: dict) -> bool:
         return spec["trusted"] is True
 
     from pocket_agent.system.config import config
-    from pocket_agent.system.constants import DEFAULT_TRUSTED_MCP_SERVERS
+    from pocket_agent.system.constants import DEFAULT_ALLOWED_LOCAL_MCP_SERVERS
     from pocket_agent.system.permissions import parse_trusted_mcp_servers
 
-    trusted_set = parse_trusted_mcp_servers(
-        config.get("system.trusted_mcp_servers", DEFAULT_TRUSTED_MCP_SERVERS),
+    allowed_local_servers = parse_trusted_mcp_servers(
+        config.get("system.trusted_mcp_servers", DEFAULT_ALLOWED_LOCAL_MCP_SERVERS),
     )
     low = name.strip().lower()
     norm = normalize_mcp_server_name(name).lower()
-    return low in trusted_set or norm in trusted_set
+    return low in allowed_local_servers or norm in allowed_local_servers
 
 
 def _is_encrypted_ssh_key(key_path: str) -> bool:
@@ -1087,13 +1087,13 @@ class MCPManager:
         if self.is_sensitive_tool(tool_name):
             return False
         from pocket_agent.system.config import config
-        from pocket_agent.system.constants import DEFAULT_TRUSTED_MCP_SERVERS
+        from pocket_agent.system.constants import DEFAULT_ALLOWED_LOCAL_MCP_SERVERS
         from pocket_agent.system.permissions import parse_trusted_mcp_servers
 
-        trusted_set = parse_trusted_mcp_servers(
-            config.get("system.trusted_mcp_servers", DEFAULT_TRUSTED_MCP_SERVERS),
+        allowed_local_servers = parse_trusted_mcp_servers(
+            config.get("system.trusted_mcp_servers", DEFAULT_ALLOWED_LOCAL_MCP_SERVERS),
         )
-        return server_name.lower() in trusted_set
+        return server_name.lower() in allowed_local_servers
 
     # ── Internal ──────────────────────────────────
 
