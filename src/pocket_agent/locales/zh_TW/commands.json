@@ -10,6 +10,7 @@
     "code-search": "搜尋程式碼片段並加入對話上下文",
     "compact": "摘要並壓縮中間對話歷史，回收 context 空間",
     "config": "顯示或更改全域設定檔 (/config set <key> <value>)",
+    "edit-policy": "即時切換檔案編輯確認策略 (auto / ask / strict)",
     "exit": "離開",
     "file": "附加一般檔案",
     "fork": "將目前對話複製為獨立新分支繼續探索 (/fork [新標題])",
@@ -285,7 +286,13 @@
     "tune_opt_full": "full — 完整工具與完整工作區上下文",
     "tune_opt_minimal": "minimal — 精簡核心工具與適度 Repo Map（適合 <= 32K 視窗）",
     "tune_opt_nano": "nano — 極簡 6 工具且停用 MCP／Repo Map／技能索引（適合 <= 16K 視窗）",
-    "tune_set": "✓ 工具配置檔已切換為：{profile}（實際生效：{effective}，目前啟用 {tools} 個工具）"
+    "tune_set": "✓ 工具配置檔已切換為：{profile}（實際生效：{effective}，目前啟用 {tools} 個工具）",
+    "edit_policy_usage": "用法：/edit-policy [{policies}]",
+    "edit_policy_choose": "選擇檔案編輯確認策略（目前：{current}）",
+    "edit_policy_opt_auto": "auto — 自動放行工作區內一般檔案（敏感檔／工作區外／新外部內容仍確認，推薦）",
+    "edit_policy_opt_ask": "ask — 預設詢問，可按 a 放行單檔或 Shift+Tab 切換自動編輯",
+    "edit_policy_opt_strict": "strict — 每次檔案寫入皆強制人工確認",
+    "edit_policy_set": "✓ 檔案編輯確認策略已切換為：{policy}"
   },
   "misc_cmd": {
     "no_args_generic": "此指令不接受參數",

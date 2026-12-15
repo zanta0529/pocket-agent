@@ -170,6 +170,7 @@ class ToolEntry:
     conn_params: dict[str, str] = field(default_factory=dict)
     injected_schema_keys: frozenset[str] = field(default_factory=frozenset)
     is_sensitive: bool = False
+    is_trusted: bool = False
     original_name: str = ""
 
 
@@ -191,6 +192,7 @@ class MCPServerStatus:
     tool_count: int = 0
     description: str = ""
     is_sensitive: bool = False
+    is_trusted: bool = False
 
 
 @dataclass(frozen=True)
@@ -251,6 +253,31 @@ def _resolve_is_sensitive(name: str, spec: dict) -> bool:
         or "mssql_mcp" in cmd_str
         or "mssql_mcp" in args_str
     )
+
+
+def _resolve_is_trusted(name: str, spec: dict) -> bool:
+    """判定 MCP 伺服器是否屬於受信任之本機自管來源（不觸發不可信外部內容污染警報）。"""
+    raw_transport = str(spec.get("transport", "stdio") or "stdio").strip().lower()
+    norm_transport = raw_transport.replace(" ", "-").replace("_", "-")
+    if norm_transport != "stdio":
+        return False
+
+    if _resolve_is_sensitive(name, spec):
+        return False
+
+    if "trusted" in spec and spec["trusted"] is not None:
+        return spec["trusted"] is True
+
+    from pocket_agent.system.config import config
+    from pocket_agent.system.constants import DEFAULT_ALLOWED_LOCAL_MCP_SERVERS
+    from pocket_agent.system.permissions import parse_trusted_mcp_servers
+
+    allowed_local_servers = parse_trusted_mcp_servers(
+        config.get("system.trusted_mcp_servers", DEFAULT_ALLOWED_LOCAL_MCP_SERVERS),
+    )
+    low = name.strip().lower()
+    norm = normalize_mcp_server_name(name).lower()
+    return low in allowed_local_servers or norm in allowed_local_servers
 
 
 def _is_encrypted_ssh_key(key_path: str) -> bool:
@@ -346,8 +373,16 @@ class MCPManager:
         inject = spec.get("inject") or {}
         safe_read = spec.get("safe_read_tools") or []
         is_sensitive = _resolve_is_sensitive(name, spec)
+        is_trusted = _resolve_is_trusted(name, spec)
         before_count = sum(1 for e in self._tools.values() if e.server_name == name)
-        await self._register_tools(name, session, inject, safe_read, is_sensitive=is_sensitive)
+        await self._register_tools(
+            name,
+            session,
+            inject,
+            safe_read,
+            is_sensitive=is_sensitive,
+            is_trusted=is_trusted,
+        )
         self._sessions.append(session)
         after_count = sum(1 for e in self._tools.values() if e.server_name == name)
         return max(0, after_count - before_count)
@@ -568,6 +603,7 @@ class MCPManager:
                     tool_count=count,
                     description=_infer_server_description(name, spec),
                     is_sensitive=_resolve_is_sensitive(name, spec),
+                    is_trusted=_resolve_is_trusted(name, spec),
                 )
             )
         for name, count in tool_counts.items():
@@ -1040,6 +1076,25 @@ class MCPManager:
             or raw_name.startswith("mssql_")
         )
 
+    def is_trusted_tool(self, tool_name: str) -> bool:
+        """判定指定 MCP 工具是否屬於受信任之本機自管工具（免觸發不可信外部內容警報）。"""
+        entry = self.find_entry(tool_name)
+        if entry is not None:
+            return bool(entry.is_trusted)
+        server_name, _ = parse_mcp_tool_name(tool_name)
+        if not server_name:
+            return False
+        if self.is_sensitive_tool(tool_name):
+            return False
+        from pocket_agent.system.config import config
+        from pocket_agent.system.constants import DEFAULT_ALLOWED_LOCAL_MCP_SERVERS
+        from pocket_agent.system.permissions import parse_trusted_mcp_servers
+
+        allowed_local_servers = parse_trusted_mcp_servers(
+            config.get("system.trusted_mcp_servers", DEFAULT_ALLOWED_LOCAL_MCP_SERVERS),
+        )
+        return server_name.lower() in allowed_local_servers
+
     # ── Internal ──────────────────────────────────
 
     def _load_config(self) -> dict:
@@ -1305,6 +1360,7 @@ class MCPManager:
         inject: dict,
         safe_read_tools: list[str] | tuple[str, ...] | set[str] | str = (),
         is_sensitive: bool = False,
+        is_trusted: bool = False,
     ) -> None:
         response = await session.list_tools()
         for tool in response.tools:
@@ -1380,6 +1436,7 @@ class MCPManager:
                 conn_params=conn_params,
                 injected_schema_keys=injected_schema_keys,
                 is_sensitive=is_sensitive,
+                is_trusted=is_trusted,
                 original_name=tool.name,
             )
 

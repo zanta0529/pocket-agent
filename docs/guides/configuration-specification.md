@@ -8,7 +8,7 @@
 
 Pocket Agent 採用階層式配置（Layered Configuration），載入優先順序如下（由高至低）：
 
-1. **CLI 執行期即時指令**（例如 `/model <provider> <model>`、`/reasoning`、`/config set <key> <value>`；其中 `/model` 與 `/reasoning` 除即時套用外，亦會同步持久化寫回 `config.json`）
+1. **CLI 執行期即時指令**（例如 `/model <provider> <model>`、`/reasoning`、`/edit-policy`、`/config set <key> <value>`；其中 `/model`、`/reasoning` 與 `/edit-policy` 除即時套用外，亦會同步持久化寫回 `config.json`）
 2. **環境變數 (Environment Variables)**（定義於系統環境或本機 `.env` 檔案中；`.env` 載入受 `env_guard.py` 保護，自動阻擋 `PATH`、`PYTHONPATH`、`LD_PRELOAD`、`HTTP(S)_PROXY` 等危險覆寫鍵）
 3. **使用者全域設定檔 (`config.json`)**：
    - Windows：`%USERPROFILE%\.pocket-agent\config.json`（例如 `C:\Users\<username>\.pocket-agent\config.json`）
@@ -42,6 +42,8 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
     "sandbox_container": "pocket_sandbox",
     "auto_learn": false,
     "tool_profile": "auto",
+    "edit_policy": "auto",
+    "trusted_mcp_servers": ["memory", "sqlite"],
     "untrusted_content_escalate": true,
     "max_truncated_turns": 2,
     "git_snapshot_enabled": true,
@@ -73,7 +75,9 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | `system.sandbox_container` | `string`  | `"pocket_sandbox"` | `SANDBOX_CONTAINER`             | 沙盒 Docker 容器名稱。                                                                                    |
 | `system.auto_learn`        | `boolean` | `false`            | `POCKET_AGENT_AUTO_LEARN`       | 是否在對話結束後自動分析萃取共用技能。                                                                    |
 | `system.tool_profile`      | `string`  | `"auto"`           | `POCKET_AGENT_TOOL_PROFILE`     | 工具表面與上下文精簡配置檔（`auto`、`full`、`minimal`、`nano`），亦可用 `/tune` 即時切換。               |
-| `system.untrusted_content_escalate` | `boolean` | `true`    | `POCKET_AGENT_UNTRUSTED_CONTENT_ESCALATE` | 讀入不可信網頁或外部 MCP 內容後，是否即使在 `Accept-edits` 模式下仍強制升級為人工確認。        |
+| `system.edit_policy`       | `string`  | `"auto"`           | `POCKET_AGENT_EDIT_POLICY`      | 檔案編輯確認策略（`auto`、`ask`、`strict`），預設自動放行工作區內一般檔案，亦可用 `/edit-policy` 或 `Shift+Tab` 即時切換。 |
+| `system.trusted_mcp_servers` | `array` | `["memory", "sqlite"]` | `POCKET_AGENT_TRUSTED_MCP_SERVERS` | 視為受信任之本機自管型 Stdio MCP 伺服器名稱清單（可免觸發外部內容污染警報；遠端與高敏感伺服器仍固定視為不可信）。 |
+| `system.untrusted_content_escalate` | `boolean` | `true`    | `POCKET_AGENT_UNTRUSTED_CONTENT_ESCALATE` | 讀入不可信網頁或外部 MCP 內容後，是否於新污染世代暫停自動放行並升級為人工確認（`strict` 模式下固定強制詢問）。 |
 | `system.max_truncated_turns` | `integer` | `2`              | `POCKET_AGENT_MAX_TRUNCATED_TURNS` | 串流回覆因達輸出長度上限被截斷時（`EventIncomplete`），自動接續輸出的最大次數上限（設為 `0` 停用）。   |
 | `system.git_snapshot_enabled` | `boolean` | `true`          | `POCKET_AGENT_GIT_SNAPSHOT`     | 會話啟動時是否於 Prompt 靜態前綴注入一次性唯讀 Git 快照（非 Git 目錄自動略過，不啟動子行程）。           |
 | `system.stream_idle_timeout_sec` | `number` \| `null` | `null` | `POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC` | LLM 串流讀取與無實質事件閒置逾時秒數（有效範圍 `15`～`1800` 秒），同步套用於底層 HTTP Socket 讀取與事件流守衛。設為 `null` 時採用自動預設：雲端供應商 `120` 秒、本機 Ollama／loopback `300` 秒；當有效 `reasoning_effort` 為 `"high"` 且啟用推理參數時自動放寬至 `300` 秒。 |
@@ -268,6 +272,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | :--------------------------- | :---------------------- | :----- | :--------------------------------------------------------------------------------------------------- |
 | `servers.<name>.enabled`     | `boolean \| "lazy"`     | `true` | `true`（省略預設）：啟動立即連線並載入 Schema；`"lazy"`：啟動略過連線，於對話中由 AI 按需呼叫 `activate_mcp_server` 或手動 `/mcp enable` 熱掛載；`false`：停用（AI 不可自行啟用，僅限人類 `/mcp enable`）。誤填無效值時記錄警告並停用。 |
 | `servers.<name>.description` | `string`                | `""`   | 選填簡短說明；設為 `enabled: lazy` 時注入系統提示詞目錄，協助 AI 判斷啟用時機（隨附伺服器另有內建預設說明）。 |
+| `servers.<name>.trusted`     | `boolean`               | 依 `system.trusted_mcp_servers` | 選填，標記該本機非敏感 Stdio 伺服器是否受信任（免觸發不可信外部內容警報）；遠端傳輸（`streamable-http`／`sse`）與高敏感伺服器一律視為不可信。 |
 
 ```yaml
 servers:

@@ -261,6 +261,7 @@ def build_agent_instructions(
     scratch_note_filename: str | None = None,
     workspace_dirs: list[str] | None = None,
     accept_edits: bool = False,
+    edit_policy: str | None = None,
     user_instructions: list[str] | None = None,
     repo_map_str: str = "",
     skills_prompt: str = "",
@@ -369,10 +370,12 @@ def build_agent_instructions(
             extra += f"- {wd}\n"
         dynamic_parts.append(extra.rstrip())
 
-    if accept_edits and allow_write_file:
+    effective_policy = edit_policy or ("auto" if accept_edits else "ask")
+    if (accept_edits or effective_policy == "auto") and allow_write_file:
         dynamic_parts.append(
             "[權限狀態] 使用者已啟用 Accept-edits mode（自動允許檔案編輯模式），"
-            "本次會話中在允許工作區內的檔案新增與修改操作將自動核准。"
+            "本次會話中在工作區內的一般檔案新增與修改將自動核准（敏感／設定／腳本檔、"
+            "工作區外路徑，以及讀入新外部內容後的首次寫入仍須人工確認）。"
             "在此模式下若要使用 write_to_file 整檔覆寫既有檔案，必須明確設定 overwrite=true；"
             "若僅需局部修改，請優先改用 replace_file_content。"
         )

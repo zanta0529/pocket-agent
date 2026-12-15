@@ -513,15 +513,16 @@ def test_renderer_phase_change_and_toolbar():
     assert "⚡ gemini · gemini-4-neon (H) → gemini-4-hydrogen (M)" in tb_text
     assert "待送 0" not in tb_text
     assert "/help" in tb_text
-    assert "Accept-edits: OFF" in tb_text
+    assert "⏵⏵ Edit: AUTO" in tb_text
     assert cell_len(tb_text) <= 118
 
     state.pending_files = ["a.txt"]
-    state.accept_edits = True
+    state.edit_policy = "ask"
+    state.accept_edits = False
     state.session_tokens = 12800
     tb_active = fragment_list_to_text(toolbar(state, 120))
     assert "待送 1" in tb_active
-    assert "⏵⏵ Accept-edits: ON" in tb_active
+    assert "Edit: ASK" in tb_active
     assert "12k/128k (10%)" in tb_active
 
 
@@ -996,7 +997,8 @@ def test_auto_route_replan_resets_stale_working_items_and_preserves_ledger(tmp_p
     assert "target.py" in joined
 
 
-def test_auto_route_blocks_same_round_read_and_handoff(tmp_path):
+def test_auto_route_blocks_same_round_read_and_handoff(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     target = tmp_path / "app.py"
     target.write_text("x = 1\n", encoding="utf-8")
     read_args = json.dumps({"path": str(target)})
@@ -1134,7 +1136,8 @@ def test_auto_route_clean_handoff_deduplicates_plan_and_preserves_skill_query(tm
     assert combined_payload.count(token) == 1
 
 
-def test_auto_route_executor_action_audit_catches_no_op_and_missing_target_file(tmp_path):
+def test_auto_route_executor_action_audit_catches_no_op_and_missing_target_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     target = tmp_path / "audited.py"
     target.write_text("a = 1\n", encoding="utf-8")
     handoff_args = json.dumps(
@@ -1710,7 +1713,8 @@ def test_internal_ephemeral_subagents_default_to_auto_reasoning_effort(monkeypat
     assert recorded_efforts == ["auto"]
 
 
-def test_auto_route_planner_blocked_write_guides_handoff_and_narrows_after_consecutive_errors(tmp_path):
+def test_auto_route_planner_blocked_write_guides_handoff_and_narrows_after_consecutive_errors(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     target = tmp_path / "mini_tool.py"
     handoff_args = json.dumps(
         {
@@ -1768,7 +1772,8 @@ def test_auto_route_planner_blocked_write_guides_handoff_and_narrows_after_conse
     assert target.read_text(encoding="utf-8") == "print(1)\n"
 
 
-def test_auto_route_planner_missing_tool_excuse_triggers_single_handoff_audit(tmp_path):
+def test_auto_route_planner_missing_tool_excuse_triggers_single_handoff_audit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     assert detect_planner_missing_tool_excuse("我目前沒有寫入檔案的工具，只能先提供以下程式碼。") is True
     assert detect_planner_missing_tool_excuse("目前處於唯讀模式，無法建立檔案。") is True
     assert detect_planner_missing_tool_excuse("I do not have write_to_file in this phase.") is True
@@ -1850,7 +1855,8 @@ def test_auto_route_planner_web_checkpoint_omits_write_and_scratch_reminders(mon
     assert "write_scratch_note" not in joined
 
 
-def test_auto_route_handoff_rejects_empty_steps_and_recovers(tmp_path):
+def test_auto_route_handoff_rejects_empty_steps_and_recovers(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     target = tmp_path / "script.py"
     bad_handoff = json.dumps(
         {
@@ -2184,10 +2190,11 @@ def test_plan_step_tracker_unit_behavior():
     assert "2/3 完成" in msg
 
 
-def test_auto_route_step_tracking_single_vs_multi_step_and_clean_history(tmp_path):
+def test_auto_route_step_tracking_single_vs_multi_step_and_clean_history(tmp_path, monkeypatch):
     """單一步驟交棒不注入 update_plan_steps；多步驟交棒支援同輪更新進度、Re-plan 重置且不殘留歷史。"""
     from pocket_agent.system.constants import AUTO_ROUTE_STEPS_TOOL
 
+    monkeypatch.chdir(tmp_path)
     target = tmp_path / "app.py"
     single_handoff = json.dumps(
         {

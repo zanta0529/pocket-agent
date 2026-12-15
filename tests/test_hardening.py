@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -371,3 +371,255 @@ def test_read_dedup_standalone_clear(tmp_path: Path):
     assert dedup.check_unchanged(f, "a.txt", {}) is not None
     dedup.invalidate_all()
     assert dedup.check_unchanged(f, "a.txt", {}) is None
+
+
+# ==============================================================================
+# 5. 分級編輯策略、污染世代 (Taint Epoch)、單檔放行與受信任本機 MCP 測試
+# ==============================================================================
+
+
+def test_taint_epoch_file_approval_and_shift_tab_acknowledge(tmp_path: Path, monkeypatch):
+    """污染後按 'a' 僅放行該檔、按 Shift+Tab 確認該世代；讀入新外部內容時重設並再問一次。"""
+    monkeypatch.chdir(tmp_path)
+
+    async def _run():
+        agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+        state = SimpleNamespace(
+            edit_policy="auto",
+            accept_edits=True,
+            session_approved_commands=set(),
+            session_approved_files={},
+        )
+        renderer = MagicMock()
+        bridge = ConfirmationBridge(agent, state, renderer)
+
+        # 1. 讀入外部內容 -> untrusted_epoch=1，一般檔案升級確認
+        agent.mark_untrusted_content("read_url_content")
+        assert agent.untrusted_epoch == 1
+        req_readme = bridge._build_request(("局部修改檔案：vision/README.md",))
+        req_other = bridge._build_request(("建立新檔：vision/other.md",))
+        assert bridge._is_auto_allowed(req_readme) is False
+        assert bridge._is_auto_allowed(req_other) is False
+
+        # 2. 按 'a' 放行 vision/README.md -> 同一檔案在同世代自動放行，其他檔案仍須確認
+        assert bridge._apply_fixed_choice("a", req_readme) is True
+        assert bridge._is_auto_allowed(req_readme) is True
+        assert bridge._is_auto_allowed(bridge._build_request(("覆寫既有檔案：vision/README.md",))) is True
+        assert bridge._is_auto_allowed(req_other) is False
+
+        # 3. 檔案編輯按 'A' 不得寫入 Shell 指令白名單
+        with patch("pocket_agent.frontend.cli.confirmation.add_command_to_allowlist") as mock_allow:
+            assert bridge._apply_fixed_choice("A", req_other) is True
+        assert mock_allow.call_count == 0
+
+        # 4. 按 Shift+Tab 確認當前世代 -> 同世代內所有一般檔案皆放行
+        assert bridge._apply_fixed_choice("__ACCEPT_EDITS__", req_other) is True
+        assert agent._acknowledged_untrusted_epoch == 1
+        assert bridge._is_auto_allowed(req_other) is True
+
+        # 5. 讀入新的外部內容 -> epoch=2，先前的單檔放行與世代確認全部失效，必須再次確認
+        agent.mark_untrusted_content("search_web")
+        assert agent.untrusted_epoch == 2
+        assert bridge._is_auto_allowed(req_readme) is False
+        assert bridge._is_auto_allowed(req_other) is False
+
+    asyncio.run(_run())
+
+
+def test_l2_sensitive_and_outside_cwd_files_escalate_even_in_auto_mode(tmp_path: Path, monkeypatch):
+    """auto 模式下一般 CWD 檔案自動放行；隱藏設定目錄、代理控制檔與工作區外仍須確認。"""
+    cwd_dir = tmp_path / "repo"
+    cwd_dir.mkdir()
+    outside_dir = tmp_path / "extra"
+    outside_dir.mkdir()
+    monkeypatch.chdir(cwd_dir)
+
+    agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+    agent.workspace_dirs = [str(outside_dir)]
+    assert agent.effective_edit_policy() == "auto"
+
+    confirm_prompts: list[str] = []
+    agent.on_confirm = lambda desc: (confirm_prompts.append(desc), False)[1]
+
+    # 1. 一般 CWD 檔案（包含建置檔、腳本與根目錄 dotfile）在 auto 模式直接通過
+    normal_targets = [
+        cwd_dir / "src_demo.py",
+        cwd_dir / "pyproject.toml",
+        cwd_dir / "deploy.sh",
+        cwd_dir / ".gitignore",
+    ]
+    for idx, normal_file in enumerate(normal_targets):
+        res_normal = asyncio.run(
+            FsToolHandler().execute("write_to_file", {"path": str(normal_file), "content": "x = 1\n"}, f"n{idx}", agent)
+        )
+        assert "[SUCCESS]" in res_normal.output
+    assert confirm_prompts == []
+
+    # 2. 隱藏設定目錄（任意層級）、代理控制檔與 CWD 外檔案在 auto 模式仍必須走 on_confirm
+    elevated_targets = [
+        cwd_dir / ".github" / "workflows" / "ci.yml",
+        cwd_dir / "packages" / "app" / ".vscode" / "tasks.json",
+        cwd_dir / "AGENTS.md",
+        cwd_dir / "hooks.json",
+        cwd_dir / "mcp_config.yaml",
+        outside_dir / "outside.txt",
+    ]
+    for idx, target in enumerate(elevated_targets):
+        res = asyncio.run(
+            FsToolHandler().execute("write_to_file", {"path": str(target), "content": "bad\n"}, f"e{idx}", agent)
+        )
+        assert "使用者拒絕" in res.output
+        assert not target.exists()
+    assert len(confirm_prompts) == len(elevated_targets)
+
+
+def test_auto_route_out_of_plan_file_escalates_in_auto_mode(tmp_path: Path, monkeypatch):
+    """Auto-Route Executor 階段寫入不在 target_files 規劃清單中的檔案時，應強制升級確認。"""
+    monkeypatch.chdir(tmp_path)
+    agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+    agent._active_phase = "executor"
+    agent._active_target_files = ("planned.md",)
+    prompts: list[str] = []
+    agent.on_confirm = lambda desc: (prompts.append(desc), False)[1]
+
+    res_in = asyncio.run(
+        FsToolHandler().execute("write_to_file", {"path": "planned.md", "content": "ok\n"}, "p1", agent)
+    )
+    assert "[SUCCESS]" in res_in.output
+    assert prompts == []
+
+    res_out = asyncio.run(
+        FsToolHandler().execute("write_to_file", {"path": "unexpected.py", "content": "x=1\n"}, "p2", agent)
+    )
+    assert "使用者拒絕" in res_out.output
+    assert len(prompts) == 1
+
+
+def test_strict_edit_policy_blocks_auto_allow_and_hides_shortcuts(tmp_path: Path, monkeypatch):
+    """strict 模式下永遠要求逐次確認，且確認選項不顯示 a 或 Shift+Tab。"""
+    monkeypatch.chdir(tmp_path)
+
+    async def _run():
+        agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+        agent.set_edit_policy("strict")
+        state = SimpleNamespace(
+            edit_policy="strict",
+            accept_edits=False,
+            session_approved_commands=set(),
+            session_approved_files={},
+        )
+        bridge = ConfirmationBridge(agent, state, MagicMock())
+        req = bridge._build_request(("建立新檔：demo.md",))
+
+        assert bridge._is_auto_allowed(req) is False
+        prompt_str, allow_shift_tab = bridge._build_prompt_options(req, is_sync=True)
+        assert allow_shift_tab is False
+        assert "Shift+Tab" not in prompt_str
+        assert "a:" not in prompt_str
+
+        # 即使強行傳入 a 或 __ACCEPT_EDITS__ 也不寫入放行狀態
+        bridge._apply_fixed_choice("a", req)
+        bridge._apply_fixed_choice("__ACCEPT_EDITS__", req)
+        assert state.session_approved_files == {}
+        assert agent.effective_edit_policy() == "strict"
+        assert bridge._is_auto_allowed(req) is False
+
+    asyncio.run(_run())
+
+
+def test_trusted_local_mcp_skips_taint_while_external_mcp_taints(tmp_path: Path):
+    """預設受信任本機 MCP（memory/sqlite）不觸發污染警報；github/browser/遠端 MCP 仍標記不可信。"""
+    cfg_path = tmp_path / "mcp_config.yaml"
+    cfg_path.write_text(
+        "servers:\n"
+        "  memory:\n"
+        "    transport: stdio\n"
+        "    command: python\n"
+        "  sqlite:\n"
+        "    transport: stdio\n"
+        "    command: python\n"
+        "  custom_untrusted_sqlite:\n"
+        "    transport: stdio\n"
+        "    command: python\n"
+        "    trusted: false\n"
+        "  remote_http:\n"
+        "    transport: streamable-http\n"
+        "    url: https://example.com/mcp\n"
+        "    trusted: true\n",
+        encoding="utf-8",
+    )
+    mgr = MCPManager(config_path=cfg_path)
+    mgr._reload_configured_specs()
+    assert mgr.is_trusted_tool("mcp__memory__memory_search") is True
+    assert mgr.is_trusted_tool("mcp__sqlite__sqlite_run_select_query") is True
+    assert mgr.is_trusted_tool("mcp__github__list_issues") is False
+    assert mgr.is_trusted_tool("mcp__browser__browser_get_text") is False
+    # 遠端傳輸即使設 trusted: true 仍不信任
+    from pocket_agent.extensions.mcp import _resolve_is_trusted
+
+    specs = mgr._configured_specs
+    assert _resolve_is_trusted("remote_http", specs["remote_http"]) is False
+    assert _resolve_is_trusted("custom_untrusted_sqlite", specs["custom_untrusted_sqlite"]) is False
+
+    # McpToolHandler 整合驗證
+    agent = Agent(client=MagicMock(), mcp=mgr, model="test-model", provider="openai")
+    agent._safe_read_tools = {"mcp__memory__memory_search", "mcp__github__list_issues"}
+    agent.mcp.call = AsyncMock(return_value="ok")
+
+    asyncio.run(McpToolHandler().execute("mcp__memory__memory_search", {}, "m1", agent))
+    assert agent.has_untrusted_content is False
+    assert agent.untrusted_epoch == 0
+
+    asyncio.run(McpToolHandler().execute("mcp__github__list_issues", {}, "m2", agent))
+    assert agent.has_untrusted_content is True
+    assert agent.untrusted_epoch == 1
+
+
+def test_subagent_without_new_taint_does_not_bump_parent_epoch():
+    """父代理已確認第 1 世代污染後，子代理若未讀入新外部內容，不應誤升父代理的污染世代。"""
+    parent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+    parent.mark_untrusted_content("read_url_content")
+    parent.acknowledge_untrusted_content()
+    assert parent.untrusted_epoch == 1
+    assert parent.should_escalate_confirmation(for_fs_edit=True) is False
+
+    sub = parent.create_ephemeral_subagent("prompt")
+    assert sub.untrusted_epoch == 1
+    assert sub._acknowledged_untrusted_epoch == 1
+    # 模擬子代理僅做本地唯讀操作，未推進 untrusted_epoch
+    assert int(getattr(sub, "untrusted_epoch", 0)) == parent.untrusted_epoch
+    assert parent.should_escalate_confirmation(for_fs_edit=True) is False
+
+
+def test_edit_policy_command_switches_runtime_and_persists():
+    """/edit-policy（與 /edit 別名）應即時更新 Agent、CliState 與全域 config，無須重啟。"""
+    from pocket_agent.frontend.cli.commands import CommandHandler
+    from pocket_agent.frontend.cli.state import CliState
+    from pocket_agent.system.config import config
+
+    agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+    sub = SimpleNamespace(edit_policy="auto", accept_edits=True)
+    agent.active_subagents.append(sub)
+    state = CliState("openai", "test-model")
+    renderer = MagicMock()
+    handler = CommandHandler(agent, state, MagicMock(), renderer, [])
+
+    asyncio.run(handler.dispatch("/edit-policy strict"))
+    assert agent.effective_edit_policy() == "strict"
+    assert agent.accept_edits is False
+    assert sub.edit_policy == "strict"
+    assert state.edit_policy == "strict"
+    assert state.accept_edits is False
+    assert config.get("system.edit_policy") == "strict"
+
+    asyncio.run(handler.dispatch("/edit ask"))
+    assert agent.effective_edit_policy() == "ask"
+    assert state.edit_policy == "ask"
+    assert config.get("system.edit_policy") == "ask"
+
+    asyncio.run(handler.dispatch("/edit-policy auto"))
+    assert agent.effective_edit_policy() == "auto"
+    assert agent.accept_edits is True
+    assert state.edit_policy == "auto"
+    assert state.accept_edits is True
+    assert config.get("system.edit_policy") == "auto"

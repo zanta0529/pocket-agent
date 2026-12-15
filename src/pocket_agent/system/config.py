@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from pocket_agent.system import paths
 from pocket_agent.system.constants import (
+    DEFAULT_ALLOWED_LOCAL_MCP_SERVERS,
     DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS,
     DEFAULT_AUTO_ROUTE_FINAL_REVIEW,
     DEFAULT_AUTO_ROUTE_MAX_REPLANS,
@@ -18,6 +19,7 @@ from pocket_agent.system.constants import (
     DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE,
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_COMPACT_TARGET_RATIO,
+    DEFAULT_EDIT_POLICY,
     DEFAULT_GIT_SNAPSHOT_ENABLED,
     DEFAULT_HOUSEKEEPING_BACKUP_MAX_SIZE_MB,
     DEFAULT_HOUSEKEEPING_MAX_FILES,
@@ -105,6 +107,8 @@ DEFAULT_CONFIG = {
         "sandbox_container": "pocket_sandbox",
         "auto_learn": False,
         "tool_profile": DEFAULT_TOOL_PROFILE,
+        "edit_policy": DEFAULT_EDIT_POLICY,
+        "trusted_mcp_servers": list(DEFAULT_ALLOWED_LOCAL_MCP_SERVERS),
         "untrusted_content_escalate": DEFAULT_UNTRUSTED_CONTENT_ESCALATE,
         "max_truncated_turns": DEFAULT_MAX_TRUNCATED_TURNS,
         "git_snapshot_enabled": DEFAULT_GIT_SNAPSHOT_ENABLED,
@@ -223,6 +227,8 @@ class EnvConfigProvider(ConfigProvider):
         "system.sandbox_container": "SANDBOX_CONTAINER",
         "system.auto_learn": "POCKET_AGENT_AUTO_LEARN",
         "system.tool_profile": "POCKET_AGENT_TOOL_PROFILE",
+        "system.edit_policy": "POCKET_AGENT_EDIT_POLICY",
+        "system.trusted_mcp_servers": "POCKET_AGENT_TRUSTED_MCP_SERVERS",
         "system.untrusted_content_escalate": "POCKET_AGENT_UNTRUSTED_CONTENT_ESCALATE",
         "system.max_truncated_turns": "POCKET_AGENT_MAX_TRUNCATED_TURNS",
         "system.git_snapshot_enabled": "POCKET_AGENT_GIT_SNAPSHOT",

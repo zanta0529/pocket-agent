@@ -85,7 +85,8 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - **禁止**讀取、列印或提交真實 `.env`、token、私人 session 或 `agent.log`。
 - **確認回呼與指令白名單（`on_confirm`、`permissions.py`）**：
   - 檔案寫入與敏感操作**僅在 `decision is True`** 時放行，任何非 `True` 回傳均視為拒絕（`fail-closed`）。
-  - `Accept-edits` 須同步套用至 `active_subagents`。
+  - `edit_policy`（`auto`／`ask`／`strict`）與 `Accept-edits` 須同步套用至 `active_subagents`；不可信外部內容採世代（`untrusted_epoch`）升級確認，受信任 MCP 豁免僅限本機 Stdio 伺服器，遠端或外部服務一律不可豁免。
+  - 檔案寫入分級（`classify_fs_write_risk`）採**結構性邊界（CWD 外路徑、任意層級隱藏設定目錄）＋極小代理自身控制檔**原則，**禁止**列舉各程式語言／生態系建置檔名或腳本副檔名（程式碼執行風險統一由 `run_command` 閘門把關）。
   - `github_create_pr` 強制完整預覽確認，且不提供自動 Merge。
   - 新增安全或確認判定須採結構化欄位／常數，**禁止**依賴顯示文案前綴反推政策。
   - `permissions.py` 指令白名單須保留外層 `strip()` 後之參數與引號邊界（大小寫敏感），`shlex` 失敗時一律 `fail-closed` 拒絕。

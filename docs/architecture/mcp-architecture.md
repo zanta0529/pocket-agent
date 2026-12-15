@@ -73,6 +73,7 @@ Pocket Agent 的解決方案：
 - **白名單自動放行**：工具名稱帶有特定前綴（如 `_safe_read`），或在 `mcp_config.yaml` 的伺服器設定中明確列於 `safe_read_tools` 清單內的唯讀安全工具（系統會在 Schema 標記 `"_is_safe_read": True`），在被 LLM 呼叫時會自動放行執行。
 - **未知工具攔截**：對於所有未在白名單內或不具備安全標記的工具，系統預設視為高風險操作。當 LLM 試圖呼叫這些工具時，執行緒會被暫停，並在 CLI 介面強制要求使用者互動確認 (`[y/N]`)。若使用者拒絕，該次工具呼叫會被直接攔截並回傳錯誤給 LLM，保障系統安全。
 - **強制預覽工具執行期閘門註記（`ALWAYS_CONFIRM_MCP_TOOLS`）**：針對 `github_create_pr`、`github_update_pr`、`github_create_pr_review` 等禁止自動放行的外部寫入工具，`Agent._build_tools()` 會在傳送給模型的 Tool Schema 副本上自動附加 `[Runtime Confirmation Gate]` 說明（不修改原清單且具備冪等性），並搭配系統指令的 `[確認閘門機制]`，讓模型直接發起工具呼叫以觸發 CLI 預覽確認面板，而非因過度謹慎而在未呼叫工具前即文字拒絕。
+- **受信任本機 MCP 豁免與不可信內容污染邊界（`trusted` / `untrusted_epoch`）**：可透過 `mcp_config.yaml` 的 `servers.<name>.trusted` 或全域 `system.trusted_mcp_servers`（預設 `["memory", "sqlite"]`）將本機自管型非敏感 Stdio 伺服器標記為受信任來源，讀取這類工具結果時不推進 `untrusted_epoch`（避免誤觸寫檔升級確認）；遠端傳輸（`streamable-http`、`sse`）與高敏感伺服器（`rhel`、`win_rdp`、`mysql`、`mssql`）無論是否設定 `trusted: true` 一律視為不可信外部來源。
 
 ### 4. 彈性連線參數配置與執行期互動詢問機制
 

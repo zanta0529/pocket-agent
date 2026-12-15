@@ -13,6 +13,10 @@
 #
 # description：選填簡短說明，供 AI 在 enabled: lazy 時判斷何時該按需啟用（隨附伺服器另有內建預設說明）。
 #
+# trusted：選填布林值（true / false）。設為 true 代表此本機 stdio 伺服器為自管可信來源，
+#   呼叫其工具不會觸發「不可信外部內容」污染警報（遠端與高敏感伺服器固定不信任）。
+#   未設定時依 config.json 的 system.trusted_mcp_servers（預設 ["memory", "sqlite"]）判定。
+#
 # inject：自動注入到工具呼叫的參數，模型看不到也不需要填寫。
 # 適合用於 api_key、auth_token 等認證參數。
 

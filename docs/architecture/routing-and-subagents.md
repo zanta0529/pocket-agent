@@ -50,7 +50,7 @@ flowchart TD
 - **獨立 Session 與乾淨上下文**：無論透過 `/<name>` 捷徑或 `run_subagent` 觸發，系統皆啟動全新 `Agent(is_subagent=True)` 實例，子代理看不到主對話歷史，強制明確定義任務範圍與驗收標準。
 - **進度串流轉發 (Stream Forwarding)**：子代理的思考過程與工具呼叫會加上專屬前綴（如 `[researcher]`）即時串流至終端機，兼顧隔離與可觀測性。
 - **安全防失控邊界**：子代理執行時不會觸發全域 Hooks，亦禁止無限遞迴再開子代理；任務結束後僅回傳摘要成果，維持主會話上下文乾淨。
-- **權限確認同步**：CLI 端透過 `ConfirmationBridge` 統一橋接確認流程，啟用 `Accept-edits` 時會同步套用至主代理與所有 `active_subagents`。
+- **權限確認同步與污染世代傳播**：CLI 端透過 `ConfirmationBridge` 統一橋接確認流程，切換 `edit_policy`（`auto`／`ask`／`strict`）或 `Accept-edits` 時會同步套用至主代理與所有 `active_subagents`；子代理僅於實際讀入新的不可信外部內容時才推進父代理的 `untrusted_epoch`（單純執行本機唯讀操作不會誤觸父代理再次確認）。
 - **內建子代理分工**：
   - `researcher`（`subagents/researcher.md`）：專職跨網路與本機的深度調研與架構分析（含 `write_scratch_note` 與 `require_save_prompt`）。
   - `finder`（`subagents/finder.md`）：純本機唯讀極速定位專家（`search_files` 跨 CWD ＋ `/add-dir`、檔名模糊搜尋、純文字檔全文檢索，`max_tool_rounds: 6`，無 `require_save_prompt`）。

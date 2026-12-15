@@ -129,7 +129,7 @@
 - **用法**：`/goal <長期目標描述>`（未提供參數時會報錯並保留待送附件；支援搭配 `/file`、`Alt+V` 待送附件與行內 `@路徑` 引用）。
 - **運作方式**：屬於**提示詞結構化包裝（Prompt Wrapper）**，不修改核心代理迴圈架構；會在目標前注入步驟拆解、自主排錯、沙盒筆記防遺忘、嚴守安全規範與固定收尾彙整等作業紀律。
 - **顯示、標題與歷史回放**：送出當下畫面顯示為精簡的 `/goal <目標>`；若為新對話首句，自動會話標題亦會擷取 `/goal <實際目標>`（上限 40 字元），歷史回放（`-c`／`--resume`／`/session load`）同樣還原為 `/goal <目標>`，不暴露內部系統前綴。
-- **執行邊界與限制**：仍為**前景單輪對話**，受 `system.max_tool_rounds`（單模型預設 `20` 輪；Auto-Route 模式下為 Planner `25` 輪／Executor `50` 輪與最多 `3` 次內部 Re-plan）、安全確認閘道（`on_confirm`、MCP Default-Deny、禁止自動執行測試）與防發散保護（`DivergenceGuard`、連續 2 輪工具全錯強制收斂）約束。若需跨多檔連續編輯，可按 `Shift+Tab` 顯式啟用 `Accept-edits`；若需背景非同步執行或定時巡檢，請改用 `/bg` 或 `/schedule`。
+- **執行邊界與限制**：仍為**前景單輪對話**，受 `system.max_tool_rounds`（單模型預設 `20` 輪；Auto-Route 模式下為 Planner `25` 輪／Executor `50` 輪與最多 `3` 次內部 Re-plan）、安全確認閘道（`on_confirm`、MCP Default-Deny、禁止自動執行測試）與防發散保護（`DivergenceGuard`、連續 2 輪工具全錯強制收斂）約束。一般工作區檔案在預設 `auto` 模式下可直接連續編輯（亦可用 `Shift+Tab` 或 `/edit-policy` 即時切換 `auto`／`ask`／`strict`）；若需背景非同步執行或定時巡檢，請改用 `/bg` 或 `/schedule`。
 
 ## 程式碼檢索與上下文注入 (Code Search)
 
@@ -171,7 +171,7 @@
 
 | 工具／執行模式                                 | 使用者批准了什麼                                                           | 實際在哪裡執行                                                          | 技術上限制了什麼（與未限制什麼）                                                                                                              |
 | :--------------------------------------------- | :------------------------------------------------------------------------- | :---------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- |
-| **原生檔案工具 (`fs`)**                        | 依 `Accept-edits` 與工作區路徑規則放行讀寫                                 | **本機主行程**（Python 直接 I/O）                                       | 限制工作區邊界、敏感路徑黑名單與編碼／大小上限；**不受 `system.use_sandbox`（Docker／WSL）隔離**。                                            |
+| **原生檔案工具 (`fs`)**                        | 依 `edit_policy`（`auto`／`ask`／`strict`）、結構性風險邊界（CWD 外／隱藏設定目錄／代理控制檔）與 `untrusted_epoch` 放行讀寫 | **本機主行程**（Python 直接 I/O）                                       | 限制工作區邊界、敏感路徑黑名單與編碼／大小上限；**不受 `system.use_sandbox`（Docker／WSL）隔離**。                                            |
 | **本機 Shell (`run_command`)**                 | 單次指令內容（或白名單前綴／`CAUTION` 警示）                               | 預設為**本機子行程**；設 `system.use_sandbox` 時為 `wsl`／`docker exec` | 預設具備本機行程樹清理（Windows Job Object／POSIX PGID）、逾時與 1 MB 緩衝熔斷，**非檔案或網路沙盒**；`wsl` 預設仍可存取掛載之 Windows 磁碟。 |
 | **內建／外部 MCP 伺服器**                      | Default-Deny 逐次確認（僅 `safe_read_tools` 免確認；寫入／高風險強制確認） | 本機 Stdio 子行程或遠端 HTTP／SSE 端點                                  | 受各伺服器自身策略約束（如唯讀 SQL Guard、`GITHUB_ALLOWED_REPOS`、URL 守衛、記憶機密攔截）；**不受 `system.use_sandbox` 隔離**。              |
 | **唯讀子代理（前景 `/<name>` vs 背景 `/bg`）** | 前景共用確認橋接；背景模式**嚴格唯讀免確認**（`on_confirm=None`）          | 主程序獨立 `Agent` 會話（獨立 `CancellationScope`）                     | 上下文隔離、禁止無限遞迴再開子代理；背景模式自動排除寫入、Shell 與非 `safe_read_tools` 工具，**仍與主程序共用本機檔案系統檢視權限**。         |
@@ -187,6 +187,7 @@
 - **`/update`**：檢查並預載 GitHub 最新發佈更新，僅支援 Windows Modern Portable 打包版（原始碼開發模式會顯示不支援提示）；下載就緒後會自動儲存當前對話並結束程序以觸發重啟套用，無須手動執行 `/exit`。
 - **其他設定、查詢與離開指令**：
   - `/config [set <key> <value>]`：互動式編輯全域設定或直接設定鍵值（機密欄位顯示時遮罩處理）。
+  - `/edit-policy [auto|ask|strict]`（別名 `/edit`）：即時切換並持久化檔案編輯確認策略（預設 `auto` 自動放行 CWD 內一般檔案，`ask` 逐次確認，`strict` 永遠逐次確認且不提供會話記憶）。
   - `/skills [name]` 與 `/learn`：列出／檢視工作區、全域與內建技能，或從近期對話萃取並儲存為 `SKILL.md`（可直接使用 `/<技能名>` 觸發）。
   - `/pr [參數]`、`/ci [參數]`、`/issue [參數]`：內建於 `commands/` 的英文 GitHub 指令巨集（支援 Lazy `github` MCP 自動啟用、無長期記憶時自動推斷儲存庫，並相容 Auto-Route）；亦可於 `~/.pocket-agent/commands/*.md` 或 `.agents/commands/*.md` 新增或覆寫自訂巨集。
   - `/agents`：列出所有已註冊子代理的描述、指定模型、工具權限與最大輪次。

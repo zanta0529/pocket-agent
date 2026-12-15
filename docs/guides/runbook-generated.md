@@ -153,7 +153,7 @@ flowchart TD
 | **OAuth 登入失敗**  | 瀏覽器未開啟、Port 1455 被佔用、網路不通     | `netstat -an \| findstr 1455`、防火牆規則、瀏覽器彈窗攔截 | 手動開啟授權 URL、關閉佔用埠的程序、允許防火牆、關閉彈窗攔截          | 中       |
 | **模型無回應/超時** | API 金鑰無效、額度耗盡、網路不穩、模型過載   | `/usage` 檢查額度、`agent.log` 連線錯誤、重試機制         | 更新 API Key、等待額度恢復、檢查網路、降低 `reasoning_effort`         | 中       |
 | **工具執行被攔截**  | Default-Deny 政策、未在 safe_read_tools      | CLI 顯示 `[y/N]` 確認提示、`mcp_config.yaml` 白名單       | 加入 `safe_read_tools`、或輸入 `y` 確認、`A` 加入允許清單             | 低       |
-| **檔案寫入失敗**    | 權限不足、路徑不存在、Artifact 重導向        | `agent.log` WARNING/ERROR、檢查路徑、確認確認回呼         | 以管理員執行、確認路徑、輸入 `y`/`a`/`A` 允許                         | 中       |
+| **檔案寫入失敗**    | 權限不足、路徑不存在、Artifact 重導向        | `agent.log` WARNING/ERROR、檢查路徑、確認確認回呼         | 以管理員執行、確認路徑、輸入 `y`/`a` 允許，或透過 `Shift+Tab`／`/edit-policy` 調整編輯策略 | 中       |
 | **中文顯示亂碼**    | 終端機編碼非 UTF-8、字體不支援               | `chcp 65001` (Windows)、終端機設定 UTF-8、安裝中文字體    | 設定終端機 UTF-8、使用支援中文的字體 (如 Cascadia Code)               | 低       |
 | **MCP 連線失敗**    | SSH/RDP/DB 參數錯誤、防火牆、服務未啟動      | `agent.log` `[ERROR]`、工具回傳錯誤訊息、手動測試連線     | 修正 `mcp_config.yaml` env、開放防火牆、啟動目標服務、重新輸入密碼    | 中       |
 | **上下文超載**      | `Context Overflow`、模型報 400 錯誤          | `/usage` 顯示 ratio > 90%、`agent.log` compaction 記錄    | 輸入 `/compact`、調大 `context_window`、減少附件/工具輸出             | 高       |

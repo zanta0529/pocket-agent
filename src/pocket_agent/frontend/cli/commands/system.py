@@ -767,12 +767,16 @@ class ConfigCommand(CliCommand):
 
     async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
         from pocket_agent.system.config import config
+        from pocket_agent.system.constants import VALID_EDIT_POLICIES
         from pocket_agent.system.sys_commands import sys_registry
 
         if args.strip():
             res = sys_registry.execute(f"/config {args}", ctx.agent)
             if res is None or res.status == "error":
                 raise ValueError(res.message if res else t("system_cmd.config_cmd_failed"))
+            if ctx.agent is not None and hasattr(ctx.agent, "edit_policy"):
+                ctx.state.edit_policy = getattr(ctx.agent, "edit_policy", ctx.state.edit_policy)
+                ctx.state.accept_edits = bool(getattr(ctx.agent, "accept_edits", ctx.state.accept_edits))
             ctx.renderer.console.print(res.message)
             return CommandResult()
 
@@ -822,6 +826,11 @@ class ConfigCommand(CliCommand):
 
                 available_locales = get_available_locales()
                 new_val = await ctx.reader.choose(t("system_cmd.config_choose_key", key=key), available_locales)
+            elif key == "system.edit_policy":
+                new_val = await ctx.reader.choose(
+                    t("system_cmd.config_choose_key", key=key),
+                    list(VALID_EDIT_POLICIES),
+                )
             else:
                 prompt_msg = (
                     t("system_cmd.config_edit_secret", key=key)
@@ -835,6 +844,9 @@ class ConfigCommand(CliCommand):
             if new_val is not None and new_val.strip() and new_val != current_val:
                 res = sys_registry.execute(f"/config set {key} {new_val.strip()}", ctx.agent)
                 if res:
+                    if ctx.agent is not None and hasattr(ctx.agent, "edit_policy"):
+                        ctx.state.edit_policy = getattr(ctx.agent, "edit_policy", ctx.state.edit_policy)
+                        ctx.state.accept_edits = bool(getattr(ctx.agent, "accept_edits", ctx.state.accept_edits))
                     ctx.renderer.message(res.message, "cyan")
 
 
@@ -881,4 +893,59 @@ class TuneCommand(CliCommand):
             t("system_cmd.tune_set", profile=chosen, effective=effective_spec.name, tools=tool_count),
             "green",
         )
+        return CommandResult()
+
+
+class EditPolicyCommand(CliCommand):
+    """即時切換檔案編輯確認策略（/edit-policy [auto|ask|strict]）。"""
+
+    _CHOICE_KEYS = (
+        ("auto", "system_cmd.edit_policy_opt_auto"),
+        ("ask", "system_cmd.edit_policy_opt_ask"),
+        ("strict", "system_cmd.edit_policy_opt_strict"),
+    )
+
+    async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
+        from pocket_agent.system.config import config
+        from pocket_agent.system.constants import DEFAULT_EDIT_POLICY, VALID_EDIT_POLICIES
+        from pocket_agent.system.permissions import normalize_edit_policy
+
+        raw = args.strip().lower()
+        if not raw:
+            eff_fn = getattr(ctx.agent, "effective_edit_policy", None)
+            current = (
+                eff_fn()
+                if callable(eff_fn)
+                else normalize_edit_policy(getattr(ctx.state, "edit_policy", DEFAULT_EDIT_POLICY))
+            )
+            choices_resolved = [(key, t(i18n_key)) for key, i18n_key in self._CHOICE_KEYS]
+            labels = [label for _, label in choices_resolved]
+            selected = await ctx.reader.choose(
+                t("system_cmd.edit_policy_choose", current=current),
+                labels,
+            )
+            if not selected:
+                return CommandResult()
+            chosen = next((key for key, label in choices_resolved if label == selected), None)
+            if not chosen:
+                return CommandResult()
+        else:
+            if raw not in VALID_EDIT_POLICIES:
+                raise ValueError(t("system_cmd.edit_policy_usage", policies="|".join(VALID_EDIT_POLICIES)))
+            chosen = raw
+
+        setter = getattr(ctx.agent, "set_edit_policy", None)
+        if callable(setter):
+            setter(chosen)
+        else:
+            ctx.agent.edit_policy = chosen
+            ctx.agent.accept_edits = chosen == "auto"
+            for sub in getattr(ctx.agent, "active_subagents", []):
+                sub.edit_policy = chosen
+                sub.accept_edits = chosen == "auto"
+
+        ctx.state.edit_policy = chosen
+        ctx.state.accept_edits = chosen == "auto"
+        config.set("system.edit_policy", chosen)
+        ctx.renderer.message(t("system_cmd.edit_policy_set", policy=chosen), "green")
         return CommandResult()

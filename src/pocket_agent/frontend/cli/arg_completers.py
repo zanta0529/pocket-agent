@@ -289,6 +289,12 @@ def _reasoning_items(_ctx: ArgCompletionContext) -> list[tuple[str, str]]:
     return [(lvl, t(f"system_cmd.reasoning_{lvl}")) for lvl in VALID_REASONING_EFFORTS]
 
 
+def _edit_policy_items(_ctx: ArgCompletionContext) -> list[tuple[str, str]]:
+    from pocket_agent.system.constants import VALID_EDIT_POLICIES
+
+    return [(policy, t(f"system_cmd.edit_policy_opt_{policy}")) for policy in VALID_EDIT_POLICIES]
+
+
 class ReasoningArgCompleter(ArgCompleterStrategy):
     """依是否啟用 Auto-Route 動態切換單角色或雙角色（planner/executor）補全。"""
 
@@ -403,6 +409,7 @@ def _build_default_registry() -> ArgCompleterRegistry:
     registry.register("bg", ChoiceArgCompleter(lambda ctx: _subagent_items(ctx, readonly_only=True)))
     registry.register("subagent", ChoiceArgCompleter(lambda ctx: _subagent_items(ctx, readonly_only=False)))
     registry.register("reasoning", ReasoningArgCompleter(), aliases=("effort",))
+    registry.register("edit-policy", ChoiceArgCompleter(_edit_policy_items), aliases=("edit",))
     registry.register("session", ChoiceArgCompleter(_i18n_choices(_SESSION_SUBCOMMANDS)))
     registry.register(
         "attachments",

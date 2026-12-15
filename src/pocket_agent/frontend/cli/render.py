@@ -393,9 +393,14 @@ def toolbar(state: CliState, width: int) -> FormattedText:
     if pending_count > 0:
         status_parts.append(f" · {t('cli.toolbar_pending', count=pending_count)}")
 
-    status_parts.append(
-        t("cli.toolbar_accept_on") if getattr(state, "accept_edits", False) else t("cli.toolbar_accept_off")
-    )
+    edit_policy = getattr(state, "edit_policy", None)
+    accept_edits = getattr(state, "accept_edits", False)
+    if edit_policy == "strict" and accept_edits is not True:
+        status_parts.append(t("cli.toolbar_edit_strict"))
+    elif accept_edits is True:
+        status_parts.append(t("cli.toolbar_edit_auto"))
+    else:
+        status_parts.append(t("cli.toolbar_edit_ask"))
 
     if getattr(state, "staged_update_version", None):
         status_parts.append(t("cli.toolbar_update_ready", version=state.staged_update_version))

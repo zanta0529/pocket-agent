@@ -42,6 +42,7 @@ from pocket_agent.tools.fs import (
     _validate_safe_path,
     call_fs_tool,
     call_scratch_tool,
+    classify_fs_write_risk,
     is_fs_tool,
     is_safe_read_fs_tool,
     is_scratch_tool,
@@ -696,10 +697,46 @@ def _callable_accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
     )
 
 
-def _is_confirmation_escalated(agent: Any) -> bool:
+def _is_confirmation_escalated(agent: Any, *, for_fs_edit: bool = False) -> bool:
     """安全查詢 Agent 是否因不可信外部內容而須升級為人工確認（相容 MagicMock）。"""
     fn = getattr(agent, "should_escalate_confirmation", None)
-    return bool(callable(fn) and fn() is True)
+    if not callable(fn):
+        return False
+    if _callable_accepts_kwarg(fn, "for_fs_edit"):
+        return fn(for_fs_edit=for_fs_edit) is True
+    return fn() is True
+
+
+def _resolve_agent_edit_policy(agent: Any) -> str:
+    """安全解析 Agent 目前之檔案編輯確認策略（相容精簡測試替身與 MagicMock）。"""
+    fn = getattr(agent, "effective_edit_policy", None)
+    if callable(fn):
+        res = fn()
+        if res in ("auto", "ask", "strict"):
+            return res
+    if getattr(agent, "edit_policy", None) == "strict":
+        return "strict"
+    if getattr(agent, "accept_edits", False) is True:
+        return "auto"
+    return "ask"
+
+
+def _should_auto_allow_fs_write(agent: Any, target_path: Path | None) -> bool:
+    """綜合編輯策略、污染世代、檔案風險分級與 Auto-Route target_files 判定是否免確認放行。"""
+    if getattr(agent, "_non_interactive", False) is True and getattr(agent, "on_confirm", None) is None:
+        return False
+    if _resolve_agent_edit_policy(agent) != "auto":
+        return False
+    if _is_confirmation_escalated(agent, for_fs_edit=True):
+        return False
+    if target_path is not None:
+        risk_tier, _ = classify_fs_write_risk(target_path)
+        if risk_tier != "normal":
+            return False
+        in_plan_fn = getattr(agent, "is_target_file_in_active_plan", None)
+        if callable(in_plan_fn) and in_plan_fn(target_path) is False:
+            return False
+    return True
 
 
 class FsToolHandler(ToolHandler):
@@ -711,12 +748,21 @@ class FsToolHandler(ToolHandler):
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
         existed_before: bool | None = None
+        resolved_write_target: Path | None = None
         is_write_op = name in ("write_to_file", "append_to_file", "replace_file_content")
         if is_write_op:
             target_p = args.get("path") or args.get("target_file") or args.get("file") or ""
             existed_before = agent.activity.inspect_file_before_tool(target_p)
-        accept_edits = bool(getattr(agent, "accept_edits", False))
-        effective_accept_edits = accept_edits and not _is_confirmation_escalated(agent)
+            if str(target_p).strip():
+                try:
+                    resolved_write_target = _validate_safe_path(
+                        str(target_p),
+                        getattr(agent, "workspace_dirs", None),
+                        is_write=True,
+                    )
+                except ValueError:
+                    resolved_write_target = None
+        effective_accept_edits = _should_auto_allow_fs_write(agent, resolved_write_target) if is_write_op else False
         is_sensitive = bool(getattr(agent, "is_sensitive_session", False))
         fs_confirm = (lambda _desc: True) if effective_accept_edits else agent.on_confirm
         fn = _resolve_callable("call_fs_tool", call_fs_tool)
@@ -801,7 +847,7 @@ class DocGenToolHandler(ToolHandler):
         return is_doc_tool(name)
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
-        effective_accept_edits = bool(getattr(agent, "accept_edits", False)) and not _is_confirmation_escalated(agent)
+        effective_accept_edits = _should_auto_allow_fs_write(agent, None)
         doc_confirm = (lambda _desc: True) if effective_accept_edits else agent.on_confirm
         fn = _resolve_callable("call_doc_tool", call_doc_tool)
         result, fpath = await run_sync(
@@ -872,10 +918,12 @@ class McpToolHandler(ToolHandler):
                 agent.is_sensitive_session = True
 
         result = await agent.mcp.call(name, args)
-        marker = getattr(agent, "mark_untrusted_content", None)
-        if callable(marker):
-            server_name, raw_name = parse_mcp_tool_name(name)
-            marker(f"mcp:{server_name or raw_name}")
+        is_trusted_fn = getattr(agent.mcp, "is_trusted_tool", None) if hasattr(agent, "mcp") else None
+        if not (callable(is_trusted_fn) and is_trusted_fn(name) is True):
+            marker = getattr(agent, "mark_untrusted_content", None)
+            if callable(marker):
+                server_name, raw_name = parse_mcp_tool_name(name)
+                marker(f"mcp:{server_name or raw_name}")
         return ToolExecutionResult(output=result)
 
 

@@ -143,6 +143,9 @@ class ClearCommand(CliCommand):
             raise ValueError(t("misc_cmd.clear_no_args"))
         ctx.agent.clear_history()
         ctx.state.context_used_tokens = 0
+        approved_files = getattr(ctx.state, "session_approved_files", None)
+        if isinstance(approved_files, dict):
+            approved_files.clear()
         ctx.renderer.message(t("misc_cmd.clear_done"))
         return CommandResult()
 

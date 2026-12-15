@@ -19,6 +19,16 @@ log = logging.getLogger("pocket-agent")
 _ALLOWED_GLOBAL_SUBDIRS = frozenset({"workspaces", "scratch", "backups", "skills"})
 _READONLY_GLOBAL_SUBDIRS = frozenset({"backups"})
 _EXTERNAL_TAG_RE = re.compile(r"<\s*/?\s*external_content(?:\s+[^>]*)?\s*>", re.IGNORECASE)
+# 代理自身自動載入之控制檔（不列舉各語言生態建置檔，由 run_command 閘門把關執行）
+_AGENT_CONTROL_FILENAMES = frozenset(
+    {
+        "agents.md",
+        "claude.md",
+        "hooks.json",
+        "mcp_config.yaml",
+        "mcp_config.yml",
+    }
+)
 
 
 def is_sensitive_part(part: str) -> bool:
@@ -147,6 +157,27 @@ def validate_safe_path(
 
 # 向後相容別名
 _validate_safe_path = validate_safe_path
+
+
+def classify_fs_write_risk(target: Path, *, cwd: Path | None = None) -> tuple[str, str]:
+    """將檔案寫入目標分類為 ('normal', '') 或 ('elevated', reason_key)。"""
+    try:
+        active_cwd = (cwd or Path.cwd()).resolve(strict=False)
+        resolved = target.expanduser().resolve(strict=False)
+    except OSError, ValueError:
+        return "elevated", "confirmation.fs_risk_outside_cwd"
+
+    if not resolved.is_relative_to(active_cwd):
+        return "elevated", "confirmation.fs_risk_outside_cwd"
+
+    rel_parts = tuple(p.lower() for p in resolved.relative_to(active_cwd).parts)
+    if len(rel_parts) >= 2 and any(part.startswith(".") for part in rel_parts[:-1]):
+        return "elevated", "confirmation.fs_risk_sensitive_file"
+
+    if resolved.name.lower() in _AGENT_CONTROL_FILENAMES:
+        return "elevated", "confirmation.fs_risk_sensitive_file"
+
+    return "normal", ""
 
 
 def load_gitignore_file(gitignore_path: Path) -> Any | None:

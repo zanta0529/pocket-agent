@@ -919,6 +919,8 @@ class CliFrontend(FrontendStrategy):
                 session_id=state.session_id,
             )
             state.reasoning_effort = getattr(agent, "reasoning_effort", "auto")
+            state.edit_policy = getattr(agent, "edit_policy", state.edit_policy)
+            state.accept_edits = bool(getattr(agent, "accept_edits", state.edit_policy == "auto"))
 
             if startup_auto_route is not None:
                 agent.set_auto_route(startup_auto_route)
