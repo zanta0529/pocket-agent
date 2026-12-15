@@ -170,6 +170,7 @@ Once started, the CLI displays an interactive conversation prompt with a live bo
 | **Esc then Enter** (Meta+Enter) | Insert a newline (multi-line paste is also preserved in the buffer).                                     |
 | **Alt+V**                       | Smart clipboard paste: supports files selected in Explorer, text paths, and **in-memory screenshots**.   |
 | **Tab / Arrow Keys**            | Auto-complete commands/paths and navigate interactive selection menus.                                   |
+| **Shift+Tab**                   | Cycle file-edit confirmation policy (`auto` / `ask` / `strict`) on the fly, or acknowledge the current untrusted-content epoch at a file prompt. |
 | **Ctrl+L**                      | Clear terminal screen while preserving conversation history.                                             |
 | **Ctrl+C**                      | While typing: clear input buffer (keeps attachments); during execution: interrupt active foreground agent/subagent (does not cancel `/bg` jobs; use `/jobs cancel`). |
 | **Ctrl+D** or `/exit`           | Safely close and exit the application (prints a `-c <session_id>` resume command when the session is saved). |
@@ -227,6 +228,7 @@ Type any of the following `/` commands at the prompt:
 #### 🔧 System Settings & Maintenance
 
 - `/config`: Launch the interactive global configuration editor (`locale` provides a live selector of available languages).
+- `/edit-policy [auto|ask|strict]` (or `/edit`): Switch and persist the file-edit confirmation policy on the fly (`auto` default auto-allows normal CWD files while gating out-of-CWD paths, hidden config directories, and agent control files; `ask` prompts per edit/file; `strict` prompts every edit).
 - `/clean`: Manually trigger Housekeeping to clean expired logs, temporary screenshots, and spillover files.
 - `/update`: Check and apply the latest GitHub commit update with auto-save and restart (Windows Modern Portable only).
 - `/logout`: Clear locally stored OAuth credentials.
@@ -406,11 +408,11 @@ flowchart TB
 
 ### 4. Enterprise Governance & Zero Project Pollution
 
-- **CLI Execution Confirmation**: Prompts `[y: once | a: session | A: allowlist | c: custom | N: deny]` before executing shell commands or file writes.
+- **CLI Execution Confirmation**: Shell commands prompt `[y: once | a: session | A: allowlist | c: custom | N: deny]`. File writes follow tiered `edit_policy` (`auto` default auto-allows normal workspace files, while escalating outside-CWD paths, hidden config directories, agent control files, and out-of-plan Auto-Route targets with `[y: once | a: this file for session | c: custom | N: deny]`, without adding file edits to the shell allowlist).
 - **MCP Default-Deny Policy**: External MCP tools require explicit user confirmation unless listed in `safe_read_tools`.
 - **Secret Injection & Interactive Prompting**: Passwords and API keys can be entered securely at runtime (in-memory only, never logged or sent to LLM context) or masked from LLM schemas via `inject`.
 - **Shell Sandbox**: Optional Docker isolation via `USE_SANDBOX=docker`.
-- **Safe `.env` & Untrusted Content Guard**: Blocks dangerous `.env` overrides (`PATH`, `PYTHONPATH`, `LD_PRELOAD`, proxies, etc.), and escalates file/document confirmation gates automatically whenever untrusted web or external MCP content enters the session (even with `Accept-edits` enabled).
+- **Safe `.env` & Untrusted Content Guard**: Blocks dangerous `.env` overrides (`PATH`, `PYTHONPATH`, `LD_PRELOAD`, proxies, etc.), and advances `untrusted_epoch` whenever untrusted web or external MCP content enters the session—requiring one-time confirmation per taint generation (`a` for a single file or `Shift+Tab` to acknowledge the current epoch). Trusted local Stdio MCP servers (such as `memory` and `sqlite`, configurable via `system.trusted_mcp_servers` or `trusted` in `mcp_config.yaml`) do not trigger false alarms, while remote and sensitive servers remain untrusted.
 - **Context Budget & Recovery Pipeline**: Dynamically manages context window usage with tool-output spillover to disk (plus `Failure Capsule` error summaries), history compaction (`HistoryCompactor`), truncated-turn auto-continuation, `read_file` repeat-read deduplication, structured `[EDIT_RECOVERY]` mismatch hints, and a multi-language PageRank Repo Map.
 - **Zero Project Pollution**: All runtime spillover files, screenshots, and notes are isolated under `~/.pocket-agent/scratch/<session_id>/` (with logs centralized in `~/.pocket-agent/logs/`), keeping your repository's `git status` clean.
 

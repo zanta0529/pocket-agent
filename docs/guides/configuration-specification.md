@@ -8,7 +8,7 @@
 
 Pocket Agent 採用階層式配置（Layered Configuration），載入優先順序如下（由高至低）：
 
-1. **CLI 執行期即時指令**（例如 `/model <provider> <model>`、`/reasoning`、`/config set <key> <value>`；其中 `/model` 與 `/reasoning` 除即時套用外，亦會同步持久化寫回 `config.json`）
+1. **CLI 執行期即時指令**（例如 `/model <provider> <model>`、`/reasoning`、`/edit-policy`、`/config set <key> <value>`；其中 `/model`、`/reasoning` 與 `/edit-policy` 除即時套用外，亦會同步持久化寫回 `config.json`）
 2. **環境變數 (Environment Variables)**（定義於系統環境或本機 `.env` 檔案中；`.env` 載入受 `env_guard.py` 保護，自動阻擋 `PATH`、`PYTHONPATH`、`LD_PRELOAD`、`HTTP(S)_PROXY` 等危險覆寫鍵）
 3. **使用者全域設定檔 (`config.json`)**：
    - Windows：`%USERPROFILE%\.pocket-agent\config.json`（例如 `C:\Users\<username>\.pocket-agent\config.json`）
@@ -272,6 +272,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | :--------------------------- | :---------------------- | :----- | :--------------------------------------------------------------------------------------------------- |
 | `servers.<name>.enabled`     | `boolean \| "lazy"`     | `true` | `true`（省略預設）：啟動立即連線並載入 Schema；`"lazy"`：啟動略過連線，於對話中由 AI 按需呼叫 `activate_mcp_server` 或手動 `/mcp enable` 熱掛載；`false`：停用（AI 不可自行啟用，僅限人類 `/mcp enable`）。誤填無效值時記錄警告並停用。 |
 | `servers.<name>.description` | `string`                | `""`   | 選填簡短說明；設為 `enabled: lazy` 時注入系統提示詞目錄，協助 AI 判斷啟用時機（隨附伺服器另有內建預設說明）。 |
+| `servers.<name>.trusted`     | `boolean`               | 依 `system.trusted_mcp_servers` | 選填，標記該本機非敏感 Stdio 伺服器是否受信任（免觸發不可信外部內容警報）；遠端傳輸（`streamable-http`／`sse`）與高敏感伺服器一律視為不可信。 |
 
 ```yaml
 servers:

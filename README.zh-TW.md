@@ -170,6 +170,7 @@ pocket setup
 | **Esc 後 Enter** (Meta+Enter) | 插入換行符號（多行貼上時亦會保留於編輯緩衝區）。                                                       |
 | **Alt+V**                     | 從剪貼簿智慧貼上：支援檔案總管選取的實體檔案、文字路徑，以及**記憶體截圖（免存檔自動轉入待送附件）**。 |
 | **Tab / 方向鍵**              | 候選詞自動補齊、在互動選單中移動光棒。                                                                 |
+| **Shift+Tab**                 | 即時循環切換檔案編輯模式（`auto`／`ask`／`strict`），或於外部內容污染提示當下確認本世代並繼續自動編輯。 |
 | **Ctrl+L**                    | 清除終端機畫面顯示，保留歷史對話脈絡。                                                                 |
 | **Ctrl+C**                    | 輸入文字時：清空當前輸入框（不清除待送附件）；長任務執行時：中斷前景執行中的子代理或主代理（不影響背景 `/bg` 工作，取消背景工作請用 `/jobs cancel`）。 |
 | **Ctrl+D** 或 `/exit`         | 關閉並安全退出應用程式（若對話已存檔，將顯示 `-c <session_id>` 快速恢復指令）。                         |
@@ -227,6 +228,7 @@ pocket setup
 #### 🔧 系統設定與維護
 
 - `/config`：啟動全域設定檔互動式編輯器（`locale` 項目提供可用語系光棒選單）。
+- `/edit-policy [auto|ask|strict]`（或 `/edit`）：即時切換並持久化檔案編輯確認策略（預設 `auto` 自動放行 CWD 內一般檔案，工作區外路徑、隱藏設定目錄與代理控制檔仍強制確認；`ask` 逐次詢問；`strict` 永遠逐次確認）。
 - `/clean`：手動觸發自動管家 (Housekeeping)，批次清理過期日誌、臨時截圖與溢出暫存。
 - `/update`：檢查並立即套用 GitHub 最新 Commit 更新，自動儲存並重啟（僅限 Windows Modern Portable 版）。
 - `/logout`：清除本機儲存的 OAuth 憑證。
@@ -406,11 +408,11 @@ flowchart TB
 
 ### 4. 企業級安全治理與工作區零污染 (Enterprise Governance)
 
-- **CLI 指令執行確認**：當 AI 嘗試呼叫 Shell 執行指令時，強制彈出確認視窗 `[y: 單次 | a: 本次對話 | A: 加入白名單 | c: 自訂指示 | N: 拒絕]`，嚴防非預期動作。
+- **CLI 指令與分級寫檔確認**：Shell 指令強制彈出確認視窗 `[y: 單次 | a: 本次對話 | A: 加入白名單 | c: 自訂指示 | N: 拒絕]`；檔案編輯依 `edit_policy` 分級管控（預設 `auto` 自動放行工作區 CWD 內一般檔案，對 CWD 外、隱藏設定目錄、代理控制檔與 Auto-Route 規劃外目標強制升級確認，僅提供 `[y: 單次 | a: 本檔本次對話 | c: 自訂指示 | N: 拒絕]`，不寫入指令白名單）。
 - **MCP Default-Deny 授權**：外部 MCP 工具預設強制要求使用者確認，僅有列於 `safe_read_tools` 清單的唯讀操作方可免確認放行。
 - **敏感資訊注入 (Inject) 與動態詢問**：連線密碼或 API Key 支援於執行期由終端機隱藏輸入（僅存於記憶體，不寫入 Context 與日誌），或透過 `inject` 自動抹除 LLM Schema 中的機密欄位。
 - **指令沙盒 (Shell Sandbox)**：支援透過設定 `USE_SANDBOX=docker`，將終端機指令隔離於容器內執行。
-- **安全 `.env` 載入與不可信內容升級閘門**：自動攔截 `.env` 中的高風險環境變數覆寫（`PATH`、`PYTHONPATH`、`LD_PRELOAD`、Proxy 等）；一旦對話讀入不可信網頁或外部 MCP 回應，即使啟用 `Accept-edits`，所有檔案寫入與文件產出仍強制升級為人工確認。
+- **安全 `.env` 載入與不可信內容世代升級閘門**：自動攔截 `.env` 中的高風險環境變數覆寫（`PATH`、`PYTHONPATH`、`LD_PRELOAD`、Proxy 等）；一旦對話讀入不可信網頁或外部 MCP 回應，會推進 `untrusted_epoch` 並於當世代首次寫檔時升級確認（確認 `a` 放行單檔或 `Shift+Tab` 確認本世代後，同世代內免重複詢問）。受信任本機 Stdio MCP（如 `memory`、`sqlite`，可透過 `system.trusted_mcp_servers` 或 `mcp_config.yaml` 的 `trusted` 欄位設定）不誤觸警報，遠端與高敏感 MCP 則維持不可信。
 - **Context Budget 與復原管線**：動態控管視窗水位，整合巨量輸出落盤虛擬化（含 `Failure Capsule` 失敗摘要）、歷史壓縮（`HistoryCompactor`）、截斷自動續接、`read_file` 同區段去重、結構化 `[EDIT_RECOVERY]` 復原證據與多語言 PageRank Repo Map。
 - **工作區零污染 (Zero Project Pollution)**：所有執行期產生的工具溢出檔案、截圖與筆記暫存，一律自動隔離於全域 `~/.pocket-agent/scratch/<session_id>/` 沙盒中（系統日誌集中於 `~/.pocket-agent/logs/`），專案目錄絕不產生未受追蹤的暫存檔案，確保 Git 狀態絕對乾淨。
 
