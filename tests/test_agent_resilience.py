@@ -902,3 +902,85 @@ def test_agent_run_loop_does_not_auto_continue_on_unexpected_eof_and_blocks_part
         fs_spy.assert_not_called()
 
     asyncio.run(_test())
+
+
+def test_agent_stream_retry_skips_system_error_for_transient_transport_errors(monkeypatch):
+    """TimeoutError / httpx.ReadTimeout / ConnectionError / 503 重試時不應注入 [System Error] 破壞 Prompt Cache。"""
+    import httpx
+
+    class _Fake503Error(Exception):
+        status_code = 503
+
+    for transient_exc in (
+        TimeoutError("LLM stream idle timeout: no meaningful event received within 120s"),
+        httpx.ReadTimeout("timed out"),
+        ConnectionError("connection reset"),
+        _Fake503Error("service unavailable"),
+    ):
+
+        def _round_fn(round_no, _items, _inst, _tools, exc=transient_exc):
+            if round_no == 1:
+                raise exc
+            return [EventText("重試成功。")]
+
+        engine = _ScriptedEngine(_round_fn, model="test-transport-retry")
+        mock_mcp = MagicMock()
+        mock_mcp.openai_tools.return_value = []
+        agent = Agent(
+            client=MagicMock(),
+            mcp=mock_mcp,
+            model="test-model",
+            max_tool_rounds=3,
+            provider="openai",
+        )
+        agent.stream_retry_base_sec = 0.0
+        monkeypatch.setattr(Agent, "engine", property(lambda self: engine))
+
+        _thinking, reply, _usage = asyncio.run(agent.chat("測試傳輸重試"))
+        assert reply == "重試成功。"
+        assert engine.call_count == 2
+        second_attempt_msgs = engine.received_messages[1]
+        assert not any("[System Error]" in str(m.get("content")) for m in second_attempt_msgs)
+
+    # 非暫時性錯誤仍應正常分類為 False（維持現有行為）
+    assert BaseEngine.is_transient_transport_error(RuntimeError("generic error")) is False
+
+
+def test_agent_run_loop_uses_resolved_stream_idle_timeout(monkeypatch):
+    """Agent._run_loop 應依有效推理強度與參數呼叫 resolve_stream_idle_timeout。"""
+
+    def _round_fn(_round_no, _items, _inst, _tools):
+        return [EventText("ok")]
+
+    engine = _ScriptedEngine(_round_fn, model="gpt-6.3-astra")
+    resolve_calls: list[tuple[str | None, object]] = []
+    engine.resolve_stream_idle_timeout = lambda reasoning_effort=None, reasoning_param=None: (
+        resolve_calls.append((reasoning_effort, reasoning_param)) or 300.0
+    )
+
+    recorded_timeouts: list[float | None] = []
+    orig_iter = __import__("pocket_agent.engines.base", fromlist=["iter_stream_with_idle_timeout"])
+
+    async def _spy_iter(stream, idle_timeout_sec, **kwargs):
+        recorded_timeouts.append(idle_timeout_sec)
+        async for ev in orig_iter.iter_stream_with_idle_timeout(stream, idle_timeout_sec, **kwargs):
+            yield ev
+
+    monkeypatch.setattr("pocket_agent.core.agent.iter_stream_with_idle_timeout", _spy_iter)
+
+    mock_mcp = MagicMock()
+    mock_mcp.openai_tools.return_value = []
+    agent = Agent(
+        client=MagicMock(),
+        mcp=mock_mcp,
+        model="gpt-6.3-astra",
+        reasoning_effort="high",
+        provider="openai",
+    )
+    monkeypatch.setattr(Agent, "engine", property(lambda self: engine))
+
+    _thinking, reply, _usage = asyncio.run(agent.chat("測試逾時解析"))
+    assert reply == "ok"
+    assert len(resolve_calls) == 1
+    assert resolve_calls[0][0] == "high"
+    assert recorded_timeouts == [300.0]

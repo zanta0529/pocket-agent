@@ -7,7 +7,14 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from pocket_agent.engines.base import BaseEngine, EventIncomplete, EventText, EventUsage
+from pocket_agent.engines.base import (
+    BaseEngine,
+    EventIncomplete,
+    EventStreamProgress,
+    EventText,
+    EventThinking,
+    EventUsage,
+)
 from pocket_agent.engines.factory import EngineFactory
 from pocket_agent.engines.openai_engine import (
     CodexOAuthQuotaStrategy,
@@ -506,3 +513,70 @@ def test_openai_responses_cancel_and_partial_tool_call_on_eof():
         assert not any(type(e).__name__ == "EventToolCallDone" for e in tc_events)
 
     asyncio.run(_run())
+
+
+def test_openai_responses_emits_reasoning_text_and_progress_events():
+    """Responses API 應轉發 reasoning_text.delta 並將生命週期／推理項目事件轉為 EventStreamProgress。"""
+
+    async def _run():
+        raw_events = [
+            SimpleNamespace(type="response.created"),
+            SimpleNamespace(type="response.in_progress"),
+            SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(type="reasoning")),
+            SimpleNamespace(type="response.reasoning_summary_part.added"),
+            SimpleNamespace(type="response.reasoning_text.delta", delta="原生推理"),
+            SimpleNamespace(type="response.output_item.done", item=SimpleNamespace(type="reasoning")),
+            SimpleNamespace(type="response.output_text.delta", delta="正文"),
+            SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None)),
+        ]
+        fake_stream = _ResponsesFakeStream(raw_events)
+        mock_client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=fake_stream)))
+        engine = OpenAIResponsesEngine(client=mock_client, model="gpt-6.3-astra")
+
+        events = [
+            ev async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+        assert [e.stage for e in events if isinstance(e, EventStreamProgress)] == [
+            "response.created",
+            "response.in_progress",
+            "reasoning.added",
+            "response.reasoning_summary_part.added",
+            "reasoning.done",
+        ]
+        assert [e for e in events if isinstance(e, EventThinking)] == [EventThinking("原生推理")]
+        assert [e for e in events if isinstance(e, EventText)] == [EventText("正文")]
+
+    asyncio.run(_run())
+
+
+def test_openai_resolve_stream_idle_timeout_and_request_timeout():
+    """high 推理強度應放寬至 300s，並僅對真實 AsyncOpenAI Client 同步調整 per-request timeout。"""
+    from openai import NOT_GIVEN, AsyncOpenAI
+    from openai import Timeout as OpenAITimeout
+
+    mock_client = SimpleNamespace(base_url="https://api.openai.com/v1")
+    engine_mock = OpenAIResponsesEngine(client=mock_client, model="gpt-6.3-astra")
+
+    with patch("pocket_agent.engines.base.get_configured_stream_timeout_sec", return_value=None):
+        assert engine_mock.resolve_stream_idle_timeout("high", {"effort": "high", "summary": "auto"}) == 300.0
+        assert engine_mock.resolve_stream_idle_timeout("medium", {"effort": "medium", "summary": "auto"}) == 120.0
+        assert engine_mock.resolve_stream_idle_timeout("high", NOT_GIVEN) == 120.0
+        assert engine_mock._build_request_timeout({"effort": "high", "summary": "auto"}) is None
+
+    with patch("pocket_agent.engines.base.get_configured_stream_timeout_sec", return_value=480.0):
+        assert engine_mock.resolve_stream_idle_timeout("high", {"effort": "high", "summary": "auto"}) == 480.0
+
+    real_client = AsyncOpenAI(
+        api_key="sk-test",
+        timeout=OpenAITimeout(timeout=1800.0, connect=15.0, read=120.0),
+    )
+    try:
+        engine_real = OpenAIResponsesEngine(client=real_client, model="gpt-6.3-astra")
+        with patch("pocket_agent.engines.base.get_configured_stream_timeout_sec", return_value=None):
+            high_timeout = engine_real._build_request_timeout({"effort": "high", "summary": "auto"})
+            assert isinstance(high_timeout, OpenAITimeout)
+            assert high_timeout.read == 300.0
+            assert high_timeout.connect == 15.0
+            assert engine_real._build_request_timeout({"effort": "medium", "summary": "auto"}) is None
+    finally:
+        asyncio.run(real_client.close())

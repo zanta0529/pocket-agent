@@ -11,6 +11,7 @@ from pocket_agent.engines.base import (
     BaseEngine,
     EventImageGenerationDone,
     EventIncomplete,
+    EventStreamProgress,
     EventText,
     EventThinking,
     EventToolCallDelta,
@@ -495,6 +496,17 @@ class OpenAIApiQuotaStrategy(OpenAIErrorQuotaStrategy):
 class OpenAIResponsesEngine(BaseEngine):
     supports_image_generation = True
     supports_reasoning_effort = True
+    _PROGRESS_EVENT_TYPES: frozenset[str] = frozenset(
+        {
+            "response.created",
+            "response.in_progress",
+            "response.reasoning_summary_part.added",
+            "response.reasoning_summary_part.done",
+            "response.reasoning_summary_text.done",
+            "response.reasoning_text.done",
+            "response.content_part.added",
+        }
+    )
 
     def __init__(self, client: Any, model: str, provider: str | None = None):
         super().__init__(client=client, model=model, provider=provider)
@@ -635,17 +647,21 @@ class OpenAIResponsesEngine(BaseEngine):
         input_items = self.sanitize_input_items(input_items)
         effective_reasoning = NOT_GIVEN if reasoning_param is None else reasoning_param
 
+        request_kwargs = self._build_request_kwargs(input_items, instructions, tools, effective_reasoning)
+        req_timeout = self._build_request_timeout(effective_reasoning)
+        if req_timeout is not None:
+            request_kwargs["timeout"] = req_timeout
+
         try:
-            stream = await self.client.responses.create(
-                **self._build_request_kwargs(input_items, instructions, tools, effective_reasoning)
-            )
+            stream = await self.client.responses.create(**request_kwargs)
         except Exception as e:
             if self._is_recoverable_image_tool_model_error(e, tools):
                 disable_model_param()
                 retry_tools = self._strip_image_tool_model_param(tools)
-                stream = await self.client.responses.create(
-                    **self._build_request_kwargs(input_items, instructions, retry_tools, effective_reasoning)
-                )
+                retry_kwargs = self._build_request_kwargs(input_items, instructions, retry_tools, effective_reasoning)
+                if req_timeout is not None:
+                    retry_kwargs["timeout"] = req_timeout
+                stream = await self.client.responses.create(**retry_kwargs)
             else:
                 raise
 
@@ -662,18 +678,23 @@ class OpenAIResponsesEngine(BaseEngine):
 
                 etype = getattr(event, "type", "")
 
-                if etype == "response.reasoning_summary_text.delta":
-                    yield EventThinking(getattr(event, "delta", ""))
+                if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                    delta = getattr(event, "delta", "")
+                    if isinstance(delta, str) and delta:
+                        yield EventThinking(delta)
 
                 elif etype == "response.output_text.delta":
                     yield EventText(getattr(event, "delta", ""))
 
                 elif etype == "response.output_item.added":
                     item = getattr(event, "item", None)
-                    if item and getattr(item, "type", "") == "function_call":
+                    item_type = getattr(item, "type", "") if item else ""
+                    if item_type == "function_call":
                         cid = item.call_id
                         func_calls[cid] = {"name": item.name, "args": getattr(item, "arguments", "") or ""}
                         yield EventToolCallStart(cid, item.name)
+                    elif item_type == "reasoning":
+                        yield EventStreamProgress("reasoning.added")
 
                 elif etype == "response.function_call_arguments.delta":
                     cid = getattr(event, "call_id", None)
@@ -684,17 +705,23 @@ class OpenAIResponsesEngine(BaseEngine):
 
                 elif etype == "response.output_item.done":
                     item = getattr(event, "item", None)
-                    if item and getattr(item, "type", "") == "function_call":
+                    item_type = getattr(item, "type", "") if item else ""
+                    if item_type == "function_call":
                         cid = item.call_id
                         full_args = getattr(item, "arguments", "") or ""
                         if cid in func_calls:
                             func_calls[cid]["args"] = full_args
                             yield EventToolCallDone(cid, item.name, full_args)
 
-                    elif item and getattr(item, "type", "") == "image_generation_call":
+                    elif item_type == "image_generation_call":
                         b64 = getattr(item, "result", None)
                         if b64:
                             yield EventImageGenerationDone(b64)
+                    elif item_type == "reasoning":
+                        yield EventStreamProgress("reasoning.done")
+
+                elif etype in self._PROGRESS_EVENT_TYPES:
+                    yield EventStreamProgress(etype)
 
                 elif etype in ("response.failed", "error"):
                     err = getattr(event, "error", None) or getattr(event, "response", None)

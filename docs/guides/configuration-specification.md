@@ -45,6 +45,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
     "untrusted_content_escalate": true,
     "max_truncated_turns": 2,
     "git_snapshot_enabled": true,
+    "stream_idle_timeout_sec": null,
     "context_window": null,
     "context_reserve_output": 4096,
     "context_safety_margin": 1024,
@@ -75,6 +76,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | `system.untrusted_content_escalate` | `boolean` | `true`    | `POCKET_AGENT_UNTRUSTED_CONTENT_ESCALATE` | 讀入不可信網頁或外部 MCP 內容後，是否即使在 `Accept-edits` 模式下仍強制升級為人工確認。        |
 | `system.max_truncated_turns` | `integer` | `2`              | `POCKET_AGENT_MAX_TRUNCATED_TURNS` | 串流回覆因達輸出長度上限被截斷時（`EventIncomplete`），自動接續輸出的最大次數上限（設為 `0` 停用）。   |
 | `system.git_snapshot_enabled` | `boolean` | `true`          | `POCKET_AGENT_GIT_SNAPSHOT`     | 會話啟動時是否於 Prompt 靜態前綴注入一次性唯讀 Git 快照（非 Git 目錄自動略過，不啟動子行程）。           |
+| `system.stream_idle_timeout_sec` | `number` \| `null` | `null` | `POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC` | LLM 串流讀取與無實質事件閒置逾時秒數（有效範圍 `15`～`1800` 秒），同步套用於底層 HTTP Socket 讀取與事件流守衛。設為 `null` 時採用自動預設：雲端供應商 `120` 秒、本機 Ollama／loopback `300` 秒；當有效 `reasoning_effort` 為 `"high"` 且啟用推理參數時自動放寬至 `300` 秒。 |
 
 #### 上下文預算控制 (Context Budget)
 

@@ -2143,8 +2143,19 @@ class Agent:
                         ),
                     )
 
-                    idle_timeout = getattr(engine, "stream_idle_timeout_sec", None)
-                    if isinstance(idle_timeout, (int, float)) and idle_timeout > 0:
+                    resolve_timeout = getattr(engine, "resolve_stream_idle_timeout", None)
+                    if callable(resolve_timeout):
+                        idle_timeout = resolve_timeout(
+                            reasoning_effort=effective_effort,
+                            reasoning_param=reasoning_param,
+                        )
+                    else:
+                        idle_timeout = getattr(engine, "stream_idle_timeout_sec", None)
+                    if (
+                        isinstance(idle_timeout, (int, float))
+                        and not isinstance(idle_timeout, bool)
+                        and idle_timeout > 0
+                    ):
                         stream = iter_stream_with_idle_timeout(stream, float(idle_timeout))
 
                     async with aclosing(stream):
@@ -2294,8 +2305,14 @@ class Agent:
                             and "[System Error]" in str(m.get("content", ""))
                         )
                     ]
-                    err_msg = {"role": "system", "content": f"[System Error] 串流執行時發生例外：{e}。請換個方式重試。"}
-                    input_items.append(err_msg)
+                    is_transport_fn = getattr(engine, "is_transient_transport_error", None)
+                    is_transport_err = is_transport_fn(e) is True if callable(is_transport_fn) else False
+                    if not is_transport_err:
+                        err_msg = {
+                            "role": "system",
+                            "content": f"[System Error] 串流執行時發生例外：{e}。請換個方式重試。",
+                        }
+                        input_items.append(err_msg)
                     base_sec = float(getattr(self, "stream_retry_base_sec", DEFAULT_STREAM_RETRY_BASE_SEC))
                     backoff_sec = (
                         min(base_sec * (2 ** (stream_consecutive_errors - 1)) + random.uniform(0.0, 0.25), 10.0)
