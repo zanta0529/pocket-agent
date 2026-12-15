@@ -40,7 +40,7 @@
     "mcp_seg_disabled": "{disabled} disabled",
     "welcome_status": "[ {provider} ] {model} · Ready",
     "welcome_status_auto_route": "[ {provider} ] Auto-Route (Planner: {planner} [{planner_effort}] → Executor: {executor} [{executor_effort}]) · Ready",
-    "welcome_shortcuts": "/ Commands · @ Files · Tab Complete · Shift+Tab Edit policy (auto/ask/strict) · Enter Send · Esc+Enter Newline",
+    "welcome_shortcuts": "/ Commands · @ Files · Tab Complete · Shift+Tab Edit policy (auto/ask/strict) · Esc+Enter Newline",
     "reply_footer": "Completed in {seconds:.1f}s · {tokens} tokens",
     "reply_footer_context": " · ctx {used}/{window} ({pct}%)",
     "reply_footer_route": " · Auto-Route ({summary})",
