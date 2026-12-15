@@ -6,7 +6,11 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Optional
 
-from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
+from pocket_agent.system.config import get_configured_stream_timeout_sec
+from pocket_agent.system.constants import (
+    DEFAULT_HIGH_REASONING_STREAM_TIMEOUT_SEC,
+    DEFAULT_STREAM_READ_TIMEOUT_SEC,
+)
 
 log = logging.getLogger("pocket-agent")
 
@@ -69,6 +73,13 @@ class ReasoningCapability:
     allowed_efforts: frozenset[str] | None = None
     rejected_efforts: frozenset[str] = frozenset()
     expire_ts: float = 0.0
+
+
+@dataclass
+class EventStreamProgress:
+    """供應商回傳之非正文生命週期／推理進度事件（不寫入歷史、不計為實質輸出）。"""
+
+    stage: str
 
 
 @dataclass
@@ -436,6 +447,80 @@ class BaseEngine:
             )
             return self.format_reasoning_param("auto")
         return self.format_reasoning_param(reasoning_effort)
+
+    def resolve_stream_idle_timeout(
+        self,
+        reasoning_effort: str | None = None,
+        reasoning_param: Any = None,
+    ) -> float | None:
+        """解析本次請求的有效串流閒置逾時秒數（支援全域設定與高推理強度放寬）。"""
+        base = self.stream_idle_timeout_sec
+        if not isinstance(base, (int, float)) or isinstance(base, bool) or base <= 0:
+            return None
+        configured = get_configured_stream_timeout_sec()
+        if configured is not None:
+            return configured
+        effective = float(base)
+        effort = (reasoning_effort or self._extract_reasoning_effort(reasoning_param) or "").strip().lower()
+        if effort == "high" and (reasoning_param is None or self.is_reasoning_param_active(reasoning_param)):
+            effective = max(effective, DEFAULT_HIGH_REASONING_STREAM_TIMEOUT_SEC)
+        return effective
+
+    @staticmethod
+    def _extract_reasoning_effort(reasoning_param: Any) -> str | None:
+        if isinstance(reasoning_param, dict):
+            raw = reasoning_param.get("effort")
+            return raw.strip().lower() if isinstance(raw, str) and raw.strip() else None
+        if isinstance(reasoning_param, str):
+            return reasoning_param.strip().lower() or None
+        return None
+
+    def _build_request_timeout(self, reasoning_param: Any) -> Any | None:
+        """為真實 OpenAI SDK Client 產生與本次閒置逾時同步的 per-request Timeout。"""
+        client = getattr(self, "client", None)
+        client_mod = type(client).__module__ if client is not None else ""
+        if client is None or (client_mod != "openai" and not client_mod.startswith("openai.")):
+            return None
+        desired_read = self.resolve_stream_idle_timeout(reasoning_param=reasoning_param)
+        if desired_read is None or desired_read <= 0:
+            return None
+
+        cur_timeout = getattr(client, "timeout", None)
+        cur_read = getattr(cur_timeout, "read", None)
+        if isinstance(cur_read, (int, float)) and abs(float(cur_read) - desired_read) <= 1e-6:
+            return None
+        cur_connect = getattr(cur_timeout, "connect", None)
+        cur_total = getattr(cur_timeout, "timeout", None)
+        connect_val = float(cur_connect) if isinstance(cur_connect, (int, float)) and cur_connect > 0 else 15.0
+        total_val = float(cur_total) if isinstance(cur_total, (int, float)) and cur_total > 0 else 1800.0
+
+        from openai import Timeout as OpenAITimeout
+
+        return OpenAITimeout(timeout=max(total_val, desired_read), connect=connect_val, read=desired_read)
+
+    @classmethod
+    def is_transient_transport_error(cls, exc: Exception) -> bool:
+        """判斷例外是否為暫時性傳輸／逾時／5xx 錯誤（重試時不應注入對話系統提示）。"""
+        if isinstance(exc, (TimeoutError, ConnectionError)):
+            return True
+        status_code = getattr(exc, "status_code", None)
+        if status_code in (408, 500, 502, 503, 504):
+            return True
+        try:
+            import httpx
+
+            if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
+                return True
+        except Exception:
+            pass
+        try:
+            from openai import APIConnectionError, APITimeoutError, InternalServerError
+
+            if isinstance(exc, (APITimeoutError, APIConnectionError, InternalServerError)):
+                return True
+        except Exception:
+            pass
+        return False
 
     def is_reasoning_param_active(self, reasoning_param: Any) -> bool:
         """判斷目前解析後的推理參數是否會實際隨請求送出。"""
@@ -820,23 +905,60 @@ class BaseEngine:
 async def iter_stream_with_idle_timeout(
     stream: AsyncGenerator[Any, None],
     idle_timeout_sec: float | None,
+    *,
+    max_progress_wait_sec: float | None = None,
 ) -> AsyncGenerator[Any, None]:
     """包裝引擎事件串流，防止長期僅收到 SSE 心跳或無實質事件時無限掛起。"""
     if idle_timeout_sec is None or idle_timeout_sec <= 0:
         async with aclosing(stream):
             async for event in stream:
+                if isinstance(event, EventStreamProgress):
+                    continue
                 yield event
         return
+
+    base_timeout = float(idle_timeout_sec)
+    progress_cap = (
+        float(max_progress_wait_sec)
+        if (max_progress_wait_sec is not None and max_progress_wait_sec > 0)
+        else base_timeout * 2.5
+    )
+    loop = asyncio.get_running_loop()
+    last_stage: str | None = None
+    progress_deadline: float | None = None
 
     async with aclosing(stream):
         aiter = stream.__aiter__()
         while True:
+            wait_sec = base_timeout
+            hit_progress_cap = False
+            if progress_deadline is not None:
+                remaining = progress_deadline - loop.time()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"LLM stream idle timeout: no meaningful event received within {progress_cap:.0f}s "
+                        f"(last_event={last_stage or 'none'})"
+                    )
+                if remaining < wait_sec:
+                    wait_sec = remaining
+                    hit_progress_cap = True
             try:
-                event = await asyncio.wait_for(aiter.__anext__(), timeout=idle_timeout_sec)
+                event = await asyncio.wait_for(aiter.__anext__(), timeout=wait_sec)
             except StopAsyncIteration:
                 break
             except asyncio.TimeoutError as exc:
+                reported_sec = progress_cap if hit_progress_cap else base_timeout
                 raise TimeoutError(
-                    f"LLM stream idle timeout: no meaningful event received within {idle_timeout_sec:.0f}s"
+                    f"LLM stream idle timeout: no meaningful event received within {reported_sec:.0f}s "
+                    f"(last_event={last_stage or 'none'})"
                 ) from exc
+
+            if isinstance(event, EventStreamProgress):
+                last_stage = event.stage
+                if progress_deadline is None:
+                    progress_deadline = loop.time() + progress_cap
+                continue
+
+            last_stage = None
+            progress_deadline = None
             yield event

@@ -4,7 +4,7 @@ from typing import Any, List
 import httpx
 from openai import AsyncOpenAI
 
-from pocket_agent.system.config import config
+from pocket_agent.system.config import config, resolve_stream_timeout_sec
 from pocket_agent.system.constants import DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC
 from pocket_agent.system.providers.base import BaseProvider
 
@@ -37,7 +37,8 @@ class OllamaLocalProvider(BaseProvider):
         else:
             base_url = "http://localhost:11434/v1"
 
-        timeout = httpx.Timeout(timeout=1800.0, connect=60.0, read=DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC)
+        read_timeout = resolve_stream_timeout_sec(DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC)
+        timeout = httpx.Timeout(timeout=max(1800.0, read_timeout), connect=60.0, read=read_timeout)
         http_client = httpx.AsyncClient(trust_env=False, timeout=timeout)
         return AsyncOpenAI(
             api_key="ollama",

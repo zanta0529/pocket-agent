@@ -9,7 +9,7 @@ import httpx
 from openai import AsyncAzureOpenAI as _DefaultAsyncAzureOpenAI
 from openai import AsyncOpenAI as _DefaultAsyncOpenAI
 
-from pocket_agent.system.config import MissingKeyException, config
+from pocket_agent.system.config import MissingKeyException, config, resolve_stream_timeout_sec
 from pocket_agent.system.i18n import t
 from pocket_agent.system.providers.base import OpenAICompatibleProvider
 
@@ -92,10 +92,16 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
             raise ValueError(t("provider_setup.azure_missing_key"))
 
         api_version = self._resolve_api_version()
+        read_timeout = (
+            resolve_stream_timeout_sec(self.read_timeout_seconds) if self.read_timeout_seconds is not None else None
+        )
+        effective_timeout = (
+            max(self.timeout_seconds, read_timeout) if read_timeout is not None else self.timeout_seconds
+        )
         timeout = httpx.Timeout(
-            timeout=self.timeout_seconds,
+            timeout=effective_timeout,
             connect=self.connect_timeout_seconds,
-            read=self.read_timeout_seconds,
+            read=read_timeout,
         )
         http_client = self.build_async_http_client(timeout)
         mod = sys.modules.get(self.__class__.__module__)

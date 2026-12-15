@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import math
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -35,6 +36,8 @@ from pocket_agent.system.constants import (
     DEFAULT_TOOL_OUTPUT_CHARS,
     DEFAULT_TOOL_PROFILE,
     DEFAULT_UNTRUSTED_CONTENT_ESCALATE,
+    MAX_STREAM_READ_TIMEOUT_SEC,
+    MIN_STREAM_READ_TIMEOUT_SEC,
     OPTIONAL_SECRET_CONFIG_KEYS,
     SECRET_CONFIG_EXACT_LEAVES,
     SECRET_CONFIG_SUFFIXES,
@@ -113,6 +116,7 @@ DEFAULT_CONFIG = {
         "process_buffer_bytes": DEFAULT_PROCESS_BUFFER_BYTES,
         "read_file_lines": DEFAULT_READ_FILE_LINES,
         "cli_timeout_sec": DEFAULT_CLI_TIMEOUT_SEC,
+        "stream_idle_timeout_sec": None,
         "spillover_threshold_chars": None,
         "spillover_head_chars": DEFAULT_SPILLOVER_HEAD_CHARS,
         "spillover_tail_chars": DEFAULT_SPILLOVER_TAIL_CHARS,
@@ -229,6 +233,7 @@ class EnvConfigProvider(ConfigProvider):
         "system.process_buffer_bytes": "POCKET_AGENT_PROCESS_BUFFER_BYTES",
         "system.read_file_lines": "POCKET_AGENT_READ_FILE_LINES",
         "system.cli_timeout_sec": "POCKET_AGENT_CLI_TIMEOUT_SEC",
+        "system.stream_idle_timeout_sec": "POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC",
         "system.repo_map_budget": "POCKET_AGENT_REPO_MAP_BUDGET",
         "system.housekeeping_enabled": "POCKET_AGENT_HOUSEKEEPING_ENABLED",
         "system.housekeeping_ttl_days": "POCKET_AGENT_HOUSEKEEPING_TTL_DAYS",
@@ -678,3 +683,30 @@ class ConfigManager:
 
 # 全域單例（延遲載入，避免匯入模組時即讀寫磁碟）
 config = ConfigManager(eager_load=False)
+
+
+def get_configured_stream_timeout_sec(config_mgr: ConfigManager | None = None) -> float | None:
+    """讀取使用者設定的串流讀取／閒置逾時秒數；未設定或無效時回傳 None。"""
+    mgr = config_mgr or config
+    raw = mgr.get("system.stream_idle_timeout_sec")
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return None
+    try:
+        val = float(raw)
+    except TypeError, ValueError:
+        return None
+    if math.isnan(val) or math.isinf(val) or val <= 0:
+        return None
+    return max(MIN_STREAM_READ_TIMEOUT_SEC, min(MAX_STREAM_READ_TIMEOUT_SEC, val))
+
+
+def resolve_stream_timeout_sec(default: float, *, config_mgr: ConfigManager | None = None) -> float:
+    """回傳有效串流讀取逾時秒數（優先採用使用者設定，否則回退預設值）。"""
+    configured = get_configured_stream_timeout_sec(config_mgr)
+    if configured is not None:
+        return configured
+    return float(default)

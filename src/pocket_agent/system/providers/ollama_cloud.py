@@ -4,7 +4,7 @@ from typing import Any, List
 import httpx
 from openai import AsyncOpenAI
 
-from pocket_agent.system.config import config
+from pocket_agent.system.config import config, resolve_stream_timeout_sec
 from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
 from pocket_agent.system.providers.base import BaseProvider
 
@@ -35,7 +35,8 @@ class OllamaCloudProvider(BaseProvider):
         if not api_key:
             raise ValueError("未設定 Ollama Cloud API Key。請先透過設定檔加入。")
 
-        timeout = httpx.Timeout(timeout=1800.0, connect=60.0, read=DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        timeout = httpx.Timeout(timeout=max(1800.0, read_timeout), connect=60.0, read=read_timeout)
         http_client = httpx.AsyncClient(trust_env=False, timeout=timeout)
         return AsyncOpenAI(
             api_key=api_key,

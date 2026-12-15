@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from pocket_agent.system.config import resolve_stream_timeout_sec
 from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
 
 log = logging.getLogger("pocket-agent")
@@ -327,21 +328,27 @@ class OpenAICompatibleProvider(BaseProvider):
             raise ValueError(self._resolve_missing_key_message())
         api_key = str(api_key).strip()
 
+        read_timeout = (
+            resolve_stream_timeout_sec(self.read_timeout_seconds) if self.read_timeout_seconds is not None else None
+        )
+        effective_timeout = (
+            max(self.timeout_seconds, read_timeout) if read_timeout is not None else self.timeout_seconds
+        )
         sdk_timeout = self.build_sdk_timeout(
-            timeout=self.timeout_seconds,
+            timeout=effective_timeout,
             connect=self.connect_timeout_seconds,
-            read=self.read_timeout_seconds,
+            read=read_timeout,
         )
         http_client: httpx.AsyncClient | None = None
         if self.use_shared_http_client:
-            if self.read_timeout_seconds is not None:
+            if read_timeout is not None:
                 http_timeout = httpx.Timeout(
-                    timeout=self.timeout_seconds,
+                    timeout=effective_timeout,
                     connect=self.connect_timeout_seconds,
-                    read=self.read_timeout_seconds,
+                    read=read_timeout,
                 )
             else:
-                http_timeout = httpx.Timeout(timeout=self.timeout_seconds, connect=self.connect_timeout_seconds)
+                http_timeout = httpx.Timeout(timeout=effective_timeout, connect=self.connect_timeout_seconds)
             http_client = self.build_async_http_client(http_timeout)
 
         kwargs: dict[str, Any] = {

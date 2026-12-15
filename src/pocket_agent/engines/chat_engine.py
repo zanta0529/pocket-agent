@@ -325,6 +325,9 @@ class StandardChatCompletionsEngine(BaseEngine):
         extra_body = self._build_extra_body(reasoning_param)
         if extra_body:
             create_kwargs["extra_body"] = extra_body
+        req_timeout = self._build_request_timeout(reasoning_param)
+        if req_timeout is not None:
+            create_kwargs["timeout"] = req_timeout
 
         try:
             completions = self.client.chat.completions

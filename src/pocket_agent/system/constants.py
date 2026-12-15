@@ -108,6 +108,9 @@ DEFAULT_ALLOWED_SSRF_DOMAINS: tuple[str, ...] = (
 )  # 預設允許企業代理解析之受信任網域
 DEFAULT_STREAM_READ_TIMEOUT_SEC = 120.0  # LLM SSE 串流單區塊最大閒置讀取逾時秒數
 DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC = 300.0  # 本機推論（Ollama / loopback）串流讀取逾時秒數
+DEFAULT_HIGH_REASONING_STREAM_TIMEOUT_SEC = 300.0  # 高推理強度（reasoning_effort="high"）首段思考期串流逾時秒數
+MIN_STREAM_READ_TIMEOUT_SEC = 15.0  # 使用者自訂串流讀取／閒置逾時最小允許秒數
+MAX_STREAM_READ_TIMEOUT_SEC = 1800.0  # 使用者自訂串流讀取／閒置逾時最大允許秒數
 
 # 網站與網路診斷 MCP (netdiag) 限流與安全常數
 NETDIAG_DEFAULT_TIMEOUT_SEC = 10.0  # netdiag 單階段預設逾時秒數

@@ -5,6 +5,7 @@ from typing import Any, List
 import httpx
 from openai import AsyncOpenAI
 
+from pocket_agent.system.config import resolve_stream_timeout_sec
 from pocket_agent.system.constants import (
     DEFAULT_STREAM_READ_TIMEOUT_SEC,
     PROVIDER_OPENAI_SIWC,
@@ -56,10 +57,12 @@ class OpenAISiwcProvider(BaseProvider):
         from pocket_agent.system import siwc
 
         api_key = siwc.get_access_token()
-        http_timeout = httpx.Timeout(timeout=1800.0, connect=15.0, read=DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        effective_timeout = max(1800.0, read_timeout)
+        http_timeout = httpx.Timeout(timeout=effective_timeout, connect=15.0, read=read_timeout)
         http_client = self.build_async_http_client(http_timeout)
         http_client.event_hooks = {"request": [_attach_fresh_token]}
-        sdk_timeout = self.build_sdk_timeout(timeout=1800.0, connect=15.0, read=DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        sdk_timeout = self.build_sdk_timeout(timeout=effective_timeout, connect=15.0, read=read_timeout)
         return AsyncOpenAI(
             api_key=api_key,
             base_url=SIWC_RESOURCE,

@@ -4,7 +4,7 @@ from typing import Any, List
 import httpx
 from openai import AsyncOpenAI
 
-from pocket_agent.system.config import config
+from pocket_agent.system.config import config, resolve_stream_timeout_sec
 from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC, PROVIDER_OPENAI
 from pocket_agent.system.providers.base import BaseProvider, OpenAICompatibleProvider
 
@@ -47,7 +47,8 @@ class OpenAIProvider(BaseProvider):
         if account_id:
             extra_headers["chatgpt-account-id"] = account_id
 
-        timeout = httpx.Timeout(timeout=1800.0, connect=15.0, read=DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
+        timeout = httpx.Timeout(timeout=max(1800.0, read_timeout), connect=15.0, read=read_timeout)
         return AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,

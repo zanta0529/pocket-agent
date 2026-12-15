@@ -11,7 +11,7 @@ from openai import AsyncOpenAI
 from openai import Timeout as OpenAITimeout
 
 from pocket_agent.engines.azure_engine import AzureEngine
-from pocket_agent.engines.base import iter_stream_with_idle_timeout
+from pocket_agent.engines.base import EventStreamProgress, EventText, iter_stream_with_idle_timeout
 from pocket_agent.engines.cerebras_engine import CerebrasEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
 from pocket_agent.engines.factory import EngineFactory
@@ -716,3 +716,109 @@ def test_iter_stream_with_idle_timeout_raises_and_closes_stream():
     collected = asyncio.run(_run())
     assert collected == ["chunk-1"]
     assert closed is True
+
+
+def test_stream_timeout_config_resolution_and_clamping(monkeypatch):
+    """驗證 system.stream_idle_timeout_sec 解析、環境變數覆寫、邊界裁切與無效值防呆。"""
+    from pocket_agent.system.config import get_configured_stream_timeout_sec, resolve_stream_timeout_sec
+
+    with patch.object(config, "get", return_value=None):
+        assert get_configured_stream_timeout_sec() is None
+        assert resolve_stream_timeout_sec(120.0) == 120.0
+
+    for invalid_val in (True, False, "", "  ", "openai", "-5", "0", "nan", "inf"):
+        with patch.object(config, "get", return_value=invalid_val):
+            assert get_configured_stream_timeout_sec() is None
+            assert resolve_stream_timeout_sec(120.0) == 120.0
+
+    with patch.object(config, "get", return_value="5"):
+        assert get_configured_stream_timeout_sec() == 15.0
+        assert resolve_stream_timeout_sec(120.0) == 15.0
+
+    with patch.object(config, "get", return_value=9999):
+        assert get_configured_stream_timeout_sec() == 1800.0
+        assert resolve_stream_timeout_sec(120.0) == 1800.0
+
+    monkeypatch.setenv("POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC", "420")
+    assert EnvConfigProvider().get("system.stream_idle_timeout_sec") == "420"
+    assert resolve_stream_timeout_sec(120.0) == 420.0
+
+
+def test_providers_apply_configured_stream_timeout():
+    """驗證 OpenAI / OpenRouter / Ollama / OpenAIApi Provider 同步套用 stream_idle_timeout_sec。"""
+    from pocket_agent.system.providers.ollama import OllamaLocalProvider
+    from pocket_agent.system.providers.openai_provider import OpenAIApiProvider, OpenAIProvider
+    from pocket_agent.system.providers.openrouter import OpenRouterProvider
+
+    def fake_get(key: str, default=None):
+        mapping = {
+            "system.stream_idle_timeout_sec": 450,
+            "providers.openrouter.base_url": "https://openrouter.ai/api/v1",
+            "providers.openrouter.api_key": "or-key",
+            "providers.openai-api.api_key": "sk-test",
+            "providers.ollama.base_url": "http://localhost:11434",
+        }
+        return mapping.get(key, default)
+
+    with (
+        patch("pocket_agent.system.config.config.get", side_effect=fake_get),
+        patch("pocket_agent.system.auth.get_access_token", return_value="codex-tok"),
+        patch("pocket_agent.system.auth._extract_account_id", return_value="acc-1"),
+    ):
+        oai_client = OpenAIProvider().get_client()
+        oai_api_client = OpenAIApiProvider().get_client()
+        or_client = OpenRouterProvider().get_client()
+        ol_client = OllamaLocalProvider().get_client()
+
+    try:
+        for client in (oai_client, oai_api_client, or_client, ol_client):
+            assert client.timeout.read == 450.0
+    finally:
+        for client in (oai_client, oai_api_client, or_client, ol_client):
+            asyncio.run(client.close())
+
+
+def test_iter_stream_with_idle_timeout_handles_progress_events_and_cap():
+    """EventStreamProgress 應重置單段等待且不往下游拋出，但仍受總進度上限保護。"""
+
+    async def progress_then_text():
+        await asyncio.sleep(0.03)
+        yield EventStreamProgress("response.in_progress")
+        await asyncio.sleep(0.03)
+        yield EventStreamProgress("reasoning.added")
+        await asyncio.sleep(0.03)
+        yield EventText("ok")
+
+    async def endless_progress():
+        while True:
+            await asyncio.sleep(0.02)
+            yield EventStreamProgress("response.in_progress")
+
+    async def silent_stream():
+        await asyncio.sleep(1.0)
+        yield EventText("never")
+
+    async def _run():
+        items = [
+            ev
+            async for ev in iter_stream_with_idle_timeout(
+                progress_then_text(),
+                0.05,
+                max_progress_wait_sec=0.3,
+            )
+        ]
+        assert items == [EventText("ok")]
+
+        with pytest.raises(TimeoutError, match=r"idle timeout.*last_event=response\.in_progress"):
+            async for _ in iter_stream_with_idle_timeout(
+                endless_progress(),
+                0.05,
+                max_progress_wait_sec=0.09,
+            ):
+                pass
+
+        with pytest.raises(TimeoutError, match=r"idle timeout.*last_event=none"):
+            async for _ in iter_stream_with_idle_timeout(silent_stream(), 0.03):
+                pass
+
+    asyncio.run(_run())
