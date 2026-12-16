@@ -188,6 +188,35 @@ MSSQL_MISSING_INDEX_DEFAULT_TOP = 20  # mssql_inspect_missing_indexes 預設回�
 MSSQL_MISSING_INDEX_MAX_TOP = 50  # mssql_inspect_missing_indexes 最大回傳缺索引筆數
 MSSQL_BACKUP_WARN_DAYS = 7  # mssql_backup_and_ag_status 完整備份超過天數之預警門檻
 
+# 遠端 MongoDB 唯讀檢索與維運診斷 MCP (mongodb) 連線、逾時與體檢常數
+MONGODB_CREDS_CACHE_TTL_SEC = 600.0  # 執行期記憶體憑證快取閒置 TTL 秒數 (10 分鐘)
+MONGODB_DEFAULT_CONNECT_TIMEOUT_SEC = 10  # MongoDB 連線與節點探索預設逾時秒數
+MONGODB_MIN_CONNECT_TIMEOUT_SEC = 3  # MongoDB 連線最小逾時秒數
+MONGODB_MAX_CONNECT_TIMEOUT_SEC = 60  # MongoDB 連線最大逾時秒數
+MONGODB_DEFAULT_QUERY_TIMEOUT_MS = 10_000  # MongoDB 伺服器端單次查詢預設 maxTimeMS (毫秒)
+MONGODB_MIN_QUERY_TIMEOUT_MS = 1_000  # MongoDB 查詢逾時最小允許毫秒數
+MONGODB_MAX_QUERY_TIMEOUT_MS = 60_000  # MongoDB 查詢逾時最大允許毫秒數
+MONGODB_FIND_DEFAULT_LIMIT = 50  # mongodb_run_find_query / aggregate 預設回傳文件上限
+MONGODB_FIND_MAX_LIMIT = 500  # mongodb_run_find_query / aggregate 單次最大回傳文件數
+MONGODB_FIND_MAX_SKIP = 100_000  # mongodb_run_find_query 最大允許 skip 偏移量（防深分頁 DoS）
+MONGODB_SCHEMA_SAMPLE_DEFAULT = 100  # mongodb_describe_collection 預設結構推斷抽樣文件數
+MONGODB_SCHEMA_SAMPLE_MAX = 500  # mongodb_describe_collection 最大結構推斷抽樣文件數
+MONGODB_MAX_PIPELINE_STAGES = 20  # mongodb_run_aggregate 單次管線最大階段數上限
+MONGODB_MAX_QUERY_DEPTH = 12  # 查詢／管線 JSON 與文件遮罩遞迴最大深度上限
+MONGODB_MAX_REGEX_LENGTH = 500  # 查詢 $regex 模式最大字元長度（防 ReDoS）
+MONGODB_CURRENT_OP_MAX_ROWS = 50  # mongodb_inspect_current_ops 單次最多回傳活動操作數
+MONGODB_CURRENT_OP_INFO_MAX_CHARS = 200  # 單筆活動操作／慢查詢指令摘要最大字元數
+MONGODB_INDEX_USAGE_DEFAULT_TOP = 20  # mongodb_inspect_index_usage 預設回傳筆數
+MONGODB_INDEX_USAGE_MAX_TOP = 50  # mongodb_inspect_index_usage 最大回傳筆數
+MONGODB_SLOW_QUERY_DEFAULT_TOP = 20  # mongodb_inspect_slow_queries 預設回傳筆數
+MONGODB_SLOW_QUERY_MAX_TOP = 50  # mongodb_inspect_slow_queries 最大回傳筆數
+MONGODB_AVG_DOC_SIZE_WARN_BYTES = 2 * 1024 * 1024  # 2 MB: 集合平均文件大小偏大預警門檻
+MONGODB_LARGE_COLL_MIN_DOCS = 10_000  # 缺少次級索引預警之大型集合最小文件數門檻
+MONGODB_MAX_INDEXES_WARN = 10  # 單一集合索引數量偏高預警門檻
+MONGODB_WT_CACHE_WARN_RATIO = 0.80  # WiredTiger Cache 使用率預警水位 (80%)
+MONGODB_WT_DIRTY_WARN_RATIO = 0.05  # WiredTiger Cache Dirty 比例預警水位 (5%)
+MONGODB_OPLOG_WARN_HOURS = 24.0  # Replica Set Oplog 保留時間視窗低於 24 小時預警門檻
+
 # 本機 SQLite 唯讀檢索與維運診斷 MCP (sqlite) 逾時、快取與統計常數
 SQLITE_CREDS_CACHE_TTL_SEC = 600.0  # 執行期記憶體 DB_PATH 快取閒置 TTL 秒數 (10 分鐘)
 SQLITE_DEFAULT_QUERY_TIMEOUT_SEC = 15  # SQLite progress_handler 單次查詢預設逾時秒數

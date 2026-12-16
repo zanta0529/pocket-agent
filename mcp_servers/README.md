@@ -31,6 +31,7 @@ mcp_servers/
 ├── sqlite/               # SQLite 領域子套件（sql_guard、adapter、server、tools/）
 ├── mysql/                # MySQL / MariaDB 領域子套件（sql_guard、adapter、server、tools/）
 ├── mssql/                # Microsoft SQL Server 領域子套件（sql_guard、adapter、server、tools/）
+├── mongodb/              # MongoDB 領域子套件（query_guard、serializer、adapter、server、tools/）
 ├── github/               # GitHub 領域子套件（security、client、templates、server、tools/）
 ├── rhel/                 # RHEL SSH 領域子套件（security、ssh_client、server、tools/）
 ├── win_rdp/              # Windows RDP 領域子套件（security、win32_api、session、server、tools/）
@@ -39,6 +40,7 @@ mcp_servers/
 ├── sqlite_mcp.py         # 薄入口（對應 sqlite/）
 ├── mysql_mcp.py          # 薄入口（對應 mysql/）
 ├── mssql_mcp.py          # 薄入口（對應 mssql/）
+├── mongodb_mcp.py        # 薄入口（對應 mongodb/）
 ├── github_mcp.py         # 薄入口（對應 github/）
 ├── rhel_mcp.py           # 薄入口（對應 rhel/）
 ├── win_rdp_mcp.py        # 薄入口（對應 win_rdp/）
@@ -50,13 +52,13 @@ mcp_servers/
 
 - **Factory（工廠）**：透過 `mcp_servers._shared.create_mcp_server(name, registrars)` 統一建立 `MCPServer` 實例並依序掛載工具群組。
 - **Command / Registrar（指令註冊）**：各領域在 `tools/*.py` 依功能切分工具群組，每個模組提供 `register(mcp)` 函式，新增工具時無須修改既有工具檔案。
-- **Adapter（轉接器）**：資料庫（`SqliteAdapter`、`MysqlAdapter`、`MssqlAdapter`）、外部 API（`GitHubClient`）、遠端傳輸（`rhel/ssh_client.py`、`win_rdp/win32_api.py`、`win_rdp/session.py`）將底層協定差異封裝於獨立層，與工具介面解耦。
-- **Strategy（策略）**：資料庫 SQL 唯讀守門員（`SqlGuard` + 各方言策略）、稽核策略與輸出遮罩規則皆集中於共用層或領域 `security.py`／`sql_guard.py`。
+- **Adapter（轉接器）**：資料庫（`SqliteAdapter`、`MysqlAdapter`、`MssqlAdapter`、`MongoReadOnlyAdapter`）、外部 API（`GitHubClient`）、遠端傳輸（`rhel/ssh_client.py`、`win_rdp/win32_api.py`、`win_rdp/session.py`）將底層協定差異封裝於獨立層，與工具介面解耦。
+- **Strategy（策略）**：資料庫 SQL 唯讀守門員（`SqlGuard` + 各方言策略）、`MongoQueryGuard`、`MongoDocumentSerializer`、稽核策略與輸出遮罩規則皆集中於共用層或領域 `security.py`／`sql_guard.py`／`query_guard.py`。
 - **i18n 相容**：統一由 `mcp_servers._shared.t(key, **kwargs)` 代理 `pocket_agent.system.i18n.t`，獨立執行缺少主套件時自動降級為純鍵值回傳，不硬編碼備援文案。
 
 ---
 
-## 目前提供的 MCP 伺服器清單（共 9 座）
+## 目前提供的 MCP 伺服器清單（共 10 座）
 
 ### 1. 瀏覽器自動化（Browser MCP）
 
@@ -88,17 +90,22 @@ mcp_servers/
 - **入口**：`mssql_mcp.py` → `mcp_servers/mssql/`
 - **用途**：透過 `pymssql`／`pyodbc`（含 `conn.timeout` 與 `SET LOCK_TIMEOUT`）提供結構探查與 `sys.sql_modules` 物件定義、雙軌字面值遮罩防注入之 `SELECT`／`WITH` 與 `SHOWPLAN_TEXT` 計畫分析、零鎖定 DMV 健康／缺索引巡檢，以及伺服器狀態、阻塞請求鏈與備份／Always On AG 診斷。
 
-### 7. 遠端 RHEL 主機維運巡檢（RHEL MCP）
+### 7. 遠端 MongoDB 資料庫（MongoDB MCP）
+
+- **入口**：`mongodb_mcp.py` → `mcp_servers/mongodb/`
+- **用途**：透過 `pymongo`（支援分散欄位與 `mongodb+srv://` URI 雙模式、TLS 與 `secondaryPreferred` 分流）提供集合結構／索引／抽樣型別推斷、階段白名單防護之唯讀 `find`／`aggregate` 與 `queryPlanner` 執行計畫分析、零鎖定 WiredTiger／冗餘索引體檢、`$indexStats` 未使用索引盤點，以及 `serverStatus`、`$currentOp`、Replica Set／Oplog／Sharded Cluster 與 `system.profile` 慢查詢診斷。
+
+### 8. 遠端 RHEL 主機維運巡檢（RHEL MCP）
 
 - **入口**：`rhel_mcp.py` → `mcp_servers/rhel/`
 - **用途**：透過系統 OpenSSH（支援指定私鑰與 `SSH_ASKPASS` 密碼驗證）執行 12 項結構化唯讀巡檢（系統概況、儲存、網路、服務、日誌、SELinux／防火牆與設定檔安全讀取）。
 
-### 8. 遠端 Windows 主機 RDP 操控與巡檢（Win RDP MCP）
+### 9. 遠端 Windows 主機 RDP 操控與巡檢（Win RDP MCP）
 
 - **入口**：`win_rdp_mcp.py` → `mcp_servers/win_rdp/`
 - **用途**：透過 Port 3389 與系統可信 `mstsc.exe` 提供 Layer A 視覺截圖與前景保護鍵鼠操作，以及 Layer B 剪貼簿 Enveloped Sentinel 唯讀巡檢（自動備份與還原剪貼簿）。
 
-### 9. 網站與網路跨單位舉證診斷（NetDiag MCP）
+### 10. 網站與網路跨單位舉證診斷（NetDiag MCP）
 
 - **入口**：`netdiag_mcp.py` → `mcp_servers/netdiag/`
 - **用途**：預設停用（`enabled: false`）且強制逐次人工確認，提供階段式 `DNS → TCP → TLS 憑證鏈 → HTTP` 唯讀診斷與多解析器 DNS 比對，支援公開 HTTP／HTTPS 與受控內網私有 IP 站點（含 `host_header` SNI／Host 指定、雙軌 CA 對照與過期憑證公開欄位擷取）。

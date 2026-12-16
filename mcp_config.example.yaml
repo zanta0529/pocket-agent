@@ -207,6 +207,43 @@ servers:
   #     MSSQL_ENCRYPT: "yes"                  # 選填：pyodbc TLS 加密（yes / no）
   #     MSSQL_TRUST_SERVER_CERTIFICATE: "no"  # 選填：正式環境建議設為 no 以驗證伺服器憑證
 
+  # 遠端 MongoDB 資料庫唯讀檢索、執行計畫與健康體檢（需安裝 pymongo；未設定項將於執行時動態詢問）
+  # （註：mongodb_inspect_current_ops 與 mongodb_inspect_slow_queries 可能含查詢條件片段，預設不列入 safe_read_tools 以保留使用者互動確認）
+  # mongodb:
+  #   enabled: lazy
+  #   transport: stdio
+  #   command: python
+  #   args: ["mcp_servers/mongodb_mcp.py"]
+  #   safe_read_tools:
+  #     - mongodb_list_databases
+  #     - mongodb_list_collections
+  #     - mongodb_describe_collection
+  #     - mongodb_run_find_query
+  #     - mongodb_run_aggregate
+  #     - mongodb_explain_query
+  #     - mongodb_inspect_health
+  #     - mongodb_inspect_index_usage
+  #     - mongodb_server_status
+  #     - mongodb_replication_and_sharding_status
+  #   env:
+  #     MONGODB_HOST: ""                    # 選填：主機 IP、位址或逗號分隔多節點 seedlist（留空將於執行時詢問）
+  #     MONGODB_PORT: ""                    # 選填：連接埠，預設 27017（留空將於執行時詢問）
+  #     MONGODB_USER: ""                    # 選填：登入帳號（留空將於執行時詢問）
+  #     MONGODB_PASSWORD: ""                # 選填：登入密碼（建議留空或省略，於執行時安全輸入）
+  #     MONGODB_DATABASE: ""                # 選填：預設資料庫名稱
+  #     MONGODB_URI: ""                     # 選填：Atlas SRV 或複寫集 URI（如 "mongodb+srv://cluster.example.net/"，建議不含帳密）
+  #     MONGODB_AUTH_SOURCE: "admin"        # 選填：認證資料庫，預設 admin
+  #     MONGODB_AUTH_MECHANISM: ""          # 選填：認證機制（如 SCRAM-SHA-256）
+  #     MONGODB_REPLICA_SET: ""             # 選填：Replica Set 名稱
+  #     MONGODB_READ_PREFERENCE: "secondaryPreferred" # 選填：預設優先分流至 Secondary
+  #     MONGODB_DIRECT_CONNECTION: ""       # 選填：設為 "true" 強制直連單一節點
+  #     MONGODB_ALLOW_NO_AUTH: "false"      # 選填：僅限本機無認證開發環境設為 "true"
+  #     MONGODB_CONNECT_TIMEOUT: "10"       # 選填：連線與探索逾時秒數（3 ~ 60）
+  #     MONGODB_QUERY_TIMEOUT_MS: "10000"   # 選填：伺服器端單次查詢 maxTimeMS 毫秒數（1000 ~ 60000）
+  #     MONGODB_TLS: ""                     # 選填：啟用 TLS（true / false）
+  #     MONGODB_TLS_CA: ""                  # 選填：自訂 TLS CA 憑證檔案路徑
+  #     MONGODB_TLS_ALLOW_INVALID_CERTS: "false" # 正式環境建議維持 false 以驗證伺服器憑證
+
   # 遠端 RHEL 主機唯讀探查與維運診斷（支援 SSH 金鑰與帳密雙軌驗證；env 內各項皆可預填、留空或省略，未設定項將於執行時在終端機動態詢問）
   # rhel_ops:
   #   enabled: lazy

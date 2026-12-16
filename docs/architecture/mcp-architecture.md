@@ -73,7 +73,7 @@ Pocket Agent 的解決方案：
 - **白名單自動放行**：工具名稱帶有特定前綴（如 `_safe_read`），或在 `mcp_config.yaml` 的伺服器設定中明確列於 `safe_read_tools` 清單內的唯讀安全工具（系統會在 Schema 標記 `"_is_safe_read": True`），在被 LLM 呼叫時會自動放行執行。
 - **未知工具攔截**：對於所有未在白名單內或不具備安全標記的工具，系統預設視為高風險操作。當 LLM 試圖呼叫這些工具時，執行緒會被暫停，並在 CLI 介面強制要求使用者互動確認 (`[y/N]`)。若使用者拒絕，該次工具呼叫會被直接攔截並回傳錯誤給 LLM，保障系統安全。
 - **強制預覽工具執行期閘門註記（`ALWAYS_CONFIRM_MCP_TOOLS`）**：針對 `github_create_pr`、`github_update_pr`、`github_create_pr_review` 等禁止自動放行的外部寫入工具，`Agent._build_tools()` 會在傳送給模型的 Tool Schema 副本上自動附加 `[Runtime Confirmation Gate]` 說明（不修改原清單且具備冪等性），並搭配系統指令的 `[確認閘門機制]`，讓模型直接發起工具呼叫以觸發 CLI 預覽確認面板，而非因過度謹慎而在未呼叫工具前即文字拒絕。
-- **受信任本機 MCP 豁免與不可信內容污染邊界（`trusted` / `untrusted_epoch`）**：可透過 `mcp_config.yaml` 的 `servers.<name>.trusted` 或全域 `system.trusted_mcp_servers`（預設 `["memory", "sqlite"]`）將本機自管型非敏感 Stdio 伺服器標記為受信任來源，讀取這類工具結果時不推進 `untrusted_epoch`（避免誤觸寫檔升級確認）；遠端傳輸（`streamable-http`、`sse`）與高敏感伺服器（`rhel`、`win_rdp`、`mysql`、`mssql`）無論是否設定 `trusted: true` 一律視為不可信外部來源。
+- **受信任本機 MCP 豁免與不可信內容污染邊界（`trusted` / `untrusted_epoch`）**：可透過 `mcp_config.yaml` 的 `servers.<name>.trusted` 或全域 `system.trusted_mcp_servers`（預設 `["memory", "sqlite"]`）將本機自管型非敏感 Stdio 伺服器標記為受信任來源，讀取這類工具結果時不推進 `untrusted_epoch`（避免誤觸寫檔升級確認）；遠端傳輸（`streamable-http`、`sse`）與高敏感伺服器（`rhel`、`win_rdp`、`mysql`、`mssql`、`mongodb`）無論是否設定 `trusted: true` 一律視為不可信外部來源。
 
 ### 4. 彈性連線參數配置與執行期互動詢問機制
 
@@ -100,7 +100,7 @@ Pocket Agent 的解決方案：
 所有隨附之 Stdio MCP 伺服器採用「**共用基礎設施（`_shared/`）＋ 領域子套件（`<domain>/`）＋ 頂層薄入口（`<name>_mcp.py`）**」三層設計：
 
 - **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與純鍵值降級 `t()`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy 與資料庫共用基底）。
-- **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`、`memory/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar，或精簡伺服器直接於 `server.py` 註冊）／組裝器（`server.py`）切分職責。
+- **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`mongodb/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`、`memory/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar，或精簡伺服器直接於 `server.py` 註冊）／組裝器（`server.py`）切分職責。
 - **頂層薄入口（`*_mcp.py`）**：維持既有 `mcp_config.yaml` 與 `--internal-mcp-server`（`runpy.run_path`）之穩定啟動契約。
 
 > 各類 MCP 伺服器、原生工具與 `run_command` 沙盒的執行位置差異，請參閱：[執行邊界與安全隔離對照](../guides/cli-usage-limitations.md#執行邊界與安全隔離對照-execution--isolation-boundaries)。
@@ -282,6 +282,34 @@ Pocket Agent 的解決方案：
 - **連線與交易層級強制唯讀、查詢逾時與 TLS**：`mysql_mcp.py` 連線後立即執行 `SET SESSION TRANSACTION READ ONLY`、`SET SESSION MAX_EXECUTION_TIME`（MariaDB 降級 `max_statement_time`）與 `START TRANSACTION READ ONLY`，並支援 `MYSQL_SSL_MODE`／`MYSQL_SSL_CA` TLS 加密連線；`mssql_mcp.py` 啟用 `ApplicationIntent=ReadOnly`、`pyodbc conn.timeout`、`SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED` 與 `SET LOCK_TIMEOUT`，且兩者皆設為 `autocommit=False`，於 `finally` 區塊強制 `rollback()` 與 `close()`（截斷大查詢時改以 `cursor.cancel()`／強制關閉連線避免排空）。
 - **單一查詢、字面值感知註解正規化與串流熔斷**：清除開頭註解（含 `--`、`/* */` 及 MySQL `#`）後僅允許 `SELECT` 或 `WITH`（MySQL 亦支援 `EXPLAIN`）開頭，嚴格禁止多重語句（分號注入）以及 `INTO`、`FOR UPDATE`／`FOR SHARE`、`LOAD_FILE()`、`WAIT_FOR_EXECUTED_GTID_SET()`、`UPDLOCK`／`TABLOCKX`、`DM_OS_ENUMERATE_FILESYSTEM`、`FN_GET_AUDIT_FILE`、`EXEC`、`EXECUTE`、`xp_cmdshell`、`OPENROWSET`、`BULK` 等具寫入、鎖定或系統副作用之語法。`mysql_mcp.py` 與 `mssql_mcp.py` 皆採用引號狀態機之註解正規化與字面值遮蔽骨架（同時避免誤殺字串內的 `;` 或關鍵字），`mysql_mcp.py` 採 `SSCursor`／`buffered=False` 串流游標；`*_inspect_health` 採零鎖定詮釋資料／DMV／受限 `PRAGMA` 巡檢（分批限縮於前 500 張表並排除 Filtered Index 誤報），`mysql_check_table` 限定單表 `QUICK`／`FAST` 模式與 `2 GB` 容量熔斷，`mysql_replication_status` 與 `mssql_backup_and_ag_status` 嚴格以白名單排除帳號／主機／憑證欄位。
 - **彈性憑證配置與機密遮罩**：`MYSQL_HOST`／`MYSQL_PORT`／`MYSQL_USER`／`MYSQL_PASSWORD`／`MYSQL_DATABASE` 與 `MSSQL_HOST`／`MSSQL_PORT`／`MSSQL_USER`／`MSSQL_PASSWORD`／`MSSQL_DATABASE` 皆支援設定檔預填（含 IPv6 位址正規化比對）、留空或省略並於執行期互動詢問（快取於記憶體，認證失敗自動清除）；查詢結果自動針對敏感欄位名稱、機密鍵值、連線 URI 內嵌帳密與 PEM 私鑰遮罩為 `[REDACTED]`。
+
+---
+
+## 內建遠端 MongoDB 唯讀檢索與體檢伺服器 (`mcp_servers/mongodb_mcp.py`)
+
+`mongodb_mcp.py` 對應 `mcp_servers/mongodb/` 領域子套件，透過官方 `pymongo`（延遲載入）支援遠端 MongoDB 單機、Replica Set、Sharded Cluster 與 Atlas `mongodb+srv://` 之唯讀結構探查、查詢、純計畫分析、WiredTiger 健康體檢與複寫／慢查詢診斷。
+
+### 1. 提供的結構化工具清單
+
+| 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 工具參數（供 LLM 呼叫） |
+| :--- | :---: | :--- | :--- |
+| `mongodb_list_databases` | 是 | 列出可見資料庫清單與磁碟大小（無權限自動提示指定 `database`） | 無 |
+| `mongodb_list_collections` | 是 | 列出目標庫（或所有非系統庫）集合，標記 `VIEW`／`TIMESERIES`／`CAPPED` | `database`（選填） |
+| `mongodb_describe_collection` | 是 | 顯示集合 Validator、索引定義與有界抽樣型別分布（絕不輸出原始文件值） | `collection`、`database`、`sample_size`（`0`~`500`） |
+| `mongodb_run_find_query` | 是 | 執行結構化唯讀 `find` 查詢（支援安全 Extended JSON、遞迴遮罩與 12,000 字元截斷） | `collection`、`filter`、`projection`、`sort`、`limit`、`skip`、`database` |
+| `mongodb_run_aggregate` | 是 | 執行階段白名單防護之唯讀 Aggregation Pipeline（強制 `allowDiskUse=False`） | `collection`、`pipeline`、`limit`、`database` |
+| `mongodb_explain_query` | 是 | 分析 `find`／`aggregate` 純計畫（鎖定 `queryPlanner`），標記 `COLLSCAN`／`SORT`／`SHARD_MERGE` | `collection`、`query_type`、`filter`、`pipeline`、`sort`、`database` |
+| `mongodb_inspect_health` | 是 | 零鎖定集合體檢：WiredTiger 碎片、平均文件大小、缺索引、過度索引與方向／篩選感知冗餘前綴索引 | `database`、`collection` |
+| `mongodb_inspect_index_usage` | 是 | 透過 `$indexStats` 盤點零使用（Unused）索引與空間占用（附低 Uptime 提示） | `database`、`collection`、`top_n`（`1`~`50`） |
+| `mongodb_server_status` | 是 | 查詢版本、拓撲、Uptime、連線水位、WiredTiger Cache／Dirty 壓力與 `noTimeout` Cursor | 無 |
+| `mongodb_inspect_current_ops` | **否（含指令片段）** | 查詢 `$currentOp` 活動操作與等鎖情況（指令經遮罩並限長 200 字元） | `min_secs`、`waiting_for_lock_only` |
+| `mongodb_replication_and_sharding_status` | 是 | 檢查 Replica Set 成員延遲／Oplog 視窗或 Sharded Cluster 分片／Jumbo Chunks | 無 |
+| `mongodb_inspect_slow_queries` | **否（含查詢片段）** | 唯讀檢視 `profile: -1` 與 `system.profile` 慢查詢（絕不開啟或變更 Profiler） | `database`、`min_millis`、`top_n` |
+
+### 2. 安全防禦邊界
+
+- **唯讀階段白名單與防 JS／ReDoS 注入（`MongoQueryGuard`）**：嚴格限制聚合階段僅允許純唯讀階段，無條件阻擋 `$out`、`$merge`、`$changeStream`、`$currentOp` 等（含 `$lookup.pipeline`、`$unionWith.pipeline` 與 `$facet` 遞迴子管線檢查），並全面封鎖 `$where`、`$function`、`$accumulator`、`$code`、深巢狀 JSON（上限 12 層）與超長 `$regex`（上限 500 字元）。
+- **遞迴敏感遮罩與串流防爆（`MongoDocumentSerializer`）**：針對巢狀文件每一層鍵名套用 `SENSITIVE_COL_RE` 整值遮罩為 `[REDACTED]`，Binary 資料摘要為 `<Binary len=N>`，單次輸出嚴格限制於 `12,000` 字元與 `500` 筆上限；所有操作寫入 `agent.log` 的 `[AUDIT] [MCP:mongodb]` 紀錄。
 
 ---
 
