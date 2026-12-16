@@ -103,6 +103,15 @@ Pocket Agent 的解決方案：
 - **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`mongodb/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`、`memory/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar，或精簡伺服器直接於 `server.py` 註冊）／組裝器（`server.py`）切分職責。
 - **頂層薄入口（`*_mcp.py`）**：維持既有 `mcp_config.yaml` 與 `--internal-mcp-server`（`runpy.run_path`）之穩定啟動契約。
 
+#### 隨附 MCP 工具通用設計慣例
+
+1. **友善排障錯誤轉換（表驅動 ＋ 雙語 i18n）**：各連線轉接器應先以 `DEFAULT_REDACTION_POLICY.redact()` 遮罩例外原文，再透過 `mcp_servers/_shared/db_base.py` 的 `match_error_hint()`／`append_error_hint()` 依表驅動規則附加 `zh_TW`／`en_US` 對稱的排障建議（例如缺驅動、認證失敗、網路逾時、資料庫權限、TLS 憑證或 SQLite 鎖定／非資料庫檔），且**必保 `[CONN_AUTH]` 與 `[ERROR]` 前綴**（供 `MCPManager` 自動清除記憶體憑證快取）。
+2. **可選結構化查詢輸出（`output_format`）**：資料查詢工具預設採用省 Token 的精簡格式，並可透過選填 `output_format` 按需切換結構化輸出（皆經 `validate_output_format()` 檢核，不合規即 `BLOCKED`）：
+   - SQLite／MySQL／MSSQL 共用 `stream_query_results(..., output_format="text")`：支援 `"text"`（預設）、`"jsonl"`（每行一筆緊湊 JSON 物件，自動對重複欄位名去重）與 `"json"`（Columnar 封包 `{"columns":[...],"rows":[...],"truncated":...,"shown_rows":...}`）。
+   - MongoDB `MongoDocumentSerializer.stream_documents(..., output_format="jsonl")`：支援 `"jsonl"`（預設）與 `"json"`（文件封包 `{"documents":[...],"truncated":...,"shown_docs":...}`）。
+   - 所有格式一律保留原生安全型別（`Decimal` 轉字串、非有限浮點轉字串、二進位摘要為 `<Binary len=N>`）、敏感欄位遮罩為 `[REDACTED]`，且截斷退列後嚴格守住 `max_chars` 字元上限。
+3. **精簡高資訊密度 Tool Prompt**：每個 MCP 工具 docstring 應控制在 **1～3 句**，僅補充最能減少模型盲試的資訊（參數格式如 `schema.table`／`db.coll`、枚舉有效值、`output_format` 選項、探索順序與截斷提示）；**禁止加入一刀切的 `Do NOT retry`**，以免阻礙多輪代理修正語法錯誤。
+
 > 各類 MCP 伺服器、原生工具與 `run_command` 沙盒的執行位置差異，請參閱：[執行邊界與安全隔離對照](../guides/cli-usage-limitations.md#執行邊界與安全隔離對照-execution--isolation-boundaries)。
 
 ---
