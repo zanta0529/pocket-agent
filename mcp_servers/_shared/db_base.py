@@ -557,7 +557,7 @@ def format_bytes(num_bytes: int | float | None) -> str:
         return "0 B"
     try:
         val = max(0.0, float(num_bytes))
-    except TypeError, ValueError:
+    except (TypeError, ValueError) as _:
         return "0 B"
     if val < 1024:
         return f"{int(val)} B"

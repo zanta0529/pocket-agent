@@ -111,6 +111,18 @@ Pocket Agent 的解決方案：
    - MongoDB `MongoDocumentSerializer.stream_documents(..., output_format="jsonl")`：支援 `"jsonl"`（預設）與 `"json"`（文件封包 `{"documents":[...],"truncated":...,"shown_docs":...}`）。
    - 所有格式一律保留原生安全型別（`Decimal` 轉字串、非有限浮點轉字串、二進位摘要為 `<Binary len=N>`）、敏感欄位遮罩為 `[REDACTED]`，且截斷退列後嚴格守住 `max_chars` 字元上限。
 3. **精簡高資訊密度 Tool Prompt**：每個 MCP 工具 docstring 應控制在 **1～3 句**，僅補充最能減少模型盲試的資訊（參數格式如 `schema.table`／`db.coll`、枚舉有效值、`output_format` 選項、探索順序與截斷提示）；**禁止加入一刀切的 `Do NOT retry`**，以免阻礙多輪代理修正語法錯誤。
+4. **獨立模式（`--standalone`／`MCP_STANDALONE=1`）、獨立語系與外部 Client 接入**：資料庫 MCP 伺服器啟動時支援 `--standalone` 或 `MCP_STANDALONE=1`，由 `create_mcp_server()` 自動從公開 Schema 剝除連線與密碼參數（如 `db_path`、`mysql_*`、`mssql_*`、`mongodb_*`），強制僅讀取環境變數並附帶標準 MCP `ToolAnnotations`（`readOnlyHint`／`destructiveHint`／`openWorldHint`）；各 MCP 伺服器皆將專屬翻譯維護於自身 `mcp_servers/<domain>/locales/{zh_TW,en_US}.json`，由 `mcp_servers._shared.bootstrap.t()` 自行載入（整合模式優先透過 `pocket_agent.system.i18n.get_locale()` 同步主程式語系，無法匯入 `pocket_agent` 時自動降級讀取 `POCKET_AGENT_LANG`／`zh_TW`，並支援 `MCP_LOCALES_DIR` 覆寫）；SQLite 獨立模式下未設定 `SQLITE_ALLOWED_DIRS` 時預設停用 `sqlite_switch_database`（fail-closed）。外部 Client（如 Claude Desktop／Antigravity）範例：
+   ```json
+   {
+     "mcpServers": {
+       "mssql": {
+         "command": "python",
+         "args": ["mcp_servers/mssql_mcp.py", "--standalone"],
+         "env": { "MSSQL_HOST": "127.0.0.1", "MSSQL_USER": "reader", "MSSQL_PASSWORD": "..." }
+       }
+     }
+   }
+   ```
 
 > 各類 MCP 伺服器、原生工具與 `run_command` 沙盒的執行位置差異，請參閱：[執行邊界與安全隔離對照](../guides/cli-usage-limitations.md#執行邊界與安全隔離對照-execution--isolation-boundaries)。
 

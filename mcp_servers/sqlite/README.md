@@ -101,3 +101,25 @@ servers:
 2. **雙軌引號狀態機守衛**：`SqliteSqlGuard` 正確區分單／雙引號、反引號、方括號識別字與註解，確保條件字串內含 `;` 或 `'UPDATE'` 不會誤攔，同時嚴格阻絕多重語句、未閉合引號／註解與非唯讀關鍵字。
 3. **UNC／混合斜線／網路符號連結防線與快取隔離**：先於任何 `Path.resolve()` 前攔截 `\\`、`//`、`/\`、`\/`、`\\?\`、`\\.\`、NUL 字元與指向網路位置之符號連結，杜絕 Windows SMB NetNTLMv2 認證雜湊外洩；單次查詢傳入 `db_path` 不會靜默覆寫全域快取或清空原正常連線。
 4. **全面遮罩與稽核軌跡**：查詢敏感欄位整欄遮罩為 `[REDACTED]`，Schema `DEFAULT` 預設值、DDL、健康報告與錯誤訊息皆經 `DefaultRedactionPolicy` 清洗與 12,000 字元截斷，所有存取皆寫入 `agent.log` 的 `[AUDIT] [MCP:sqlite]` 紀錄。
+
+---
+
+## 獨立供外部 MCP Client（Claude／Antigravity）使用
+
+加入 `--standalone`（或設定 `MCP_STANDALONE=1`）即可從公開 Tool Schema 自動剝除 `db_path` 並附帶 MCP `ToolAnnotations`；獨立模式下若需允許 `sqlite_switch_database` 切換檔案，須設定 `SQLITE_ALLOWED_DIRS` 目錄白名單：
+
+```json
+{
+  "mcpServers": {
+    "sqlite": {
+      "command": "python",
+      "args": ["D:/path/to/pocket-agent/mcp_servers/sqlite_mcp.py", "--standalone"],
+      "env": {
+        "DB_PATH": "D:/data/app.db",
+        "SQLITE_ALLOWED_DIRS": "D:/data",
+        "POCKET_AGENT_LANG": "zh_TW"
+      }
+    }
+  }
+}
+```

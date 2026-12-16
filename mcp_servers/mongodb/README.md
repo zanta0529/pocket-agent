@@ -83,3 +83,28 @@ servers:
 | `mongodb_inspect_current_ops` | **否** | 查詢 `$currentOp` 活動操作與等鎖情況（指令經遮罩並限長 200 字元） | `min_secs`、`waiting_for_lock_only` |
 | `mongodb_replication_and_sharding_status` | 是 | 檢查 Replica Set 成員狀態／延遲／Oplog 視窗或 Sharded Cluster 分片／Jumbo Chunks | 無 |
 | `mongodb_inspect_slow_queries` | **否** | 唯讀檢視 `profile: -1` 與 `system.profile` 慢查詢（絕不開啟或變更 Profiler） | `database`、`min_millis`、`top_n` |
+
+---
+
+## 獨立供外部 MCP Client（Claude／Antigravity）使用
+
+加入 `--standalone`（或設定 `MCP_STANDALONE=1`）即可從公開 Tool Schema 自動剝除 `mongodb_*` 連線與 URI 參數、改由 `env` 讀取，並附帶標準 MCP `ToolAnnotations`：
+
+```json
+{
+  "mcpServers": {
+    "mongodb": {
+      "command": "python",
+      "args": ["D:/path/to/pocket-agent/mcp_servers/mongodb_mcp.py", "--standalone"],
+      "env": {
+        "MONGODB_HOST": "127.0.0.1",
+        "MONGODB_PORT": "27017",
+        "MONGODB_USER": "readonly_user",
+        "MONGODB_PASSWORD": "your-password",
+        "MONGODB_DATABASE": "app_db",
+        "POCKET_AGENT_LANG": "zh_TW"
+      }
+    }
+  }
+}
+```

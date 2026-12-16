@@ -172,7 +172,7 @@ class DbstatAggregateStrategy(StorageStatsStrategy):
                 (top_n,),
             )
             rows = cursor.fetchall()
-        except sqlite3.OperationalError, sqlite3.DatabaseError:
+        except (sqlite3.OperationalError, sqlite3.DatabaseError) as _:
             return None
 
         items: list[StorageObjectStat] = []

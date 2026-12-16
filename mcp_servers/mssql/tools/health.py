@@ -339,7 +339,7 @@ def mssql_inspect_health(
                 max_val = _mssql_int_type_max(tp_name)
                 try:
                     cur_val = int(last_val)
-                except TypeError, ValueError:
+                except (TypeError, ValueError) as _:
                     cur_val = 0
                 if max_val and cur_val > 0:
                     ratio = cur_val / max_val

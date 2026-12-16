@@ -1,5 +1,7 @@
 """SQLite 唯讀查詢、執行計畫分析與資料庫切換工具群組。"""
 
+import os
+from pathlib import Path
 from typing import Any
 
 from mcp_servers._shared import (
@@ -7,6 +9,7 @@ from mcp_servers._shared import (
     ConnAuthError,
     clean_param,
     is_empty_or_null,
+    is_standalone_mode,
     stream_query_results,
     t,
     validate_output_format,
@@ -171,10 +174,26 @@ def sqlite_explain_query(query: str, db_path: str = "") -> str:
     )
 
 
+def _parse_sqlite_allowed_dirs() -> list[Path]:
+    raw = os.getenv("SQLITE_ALLOWED_DIRS") or ""
+    if is_empty_or_null(raw):
+        return []
+    dirs: list[Path] = []
+    for entry in raw.split(os.pathsep):
+        cleaned = clean_param(entry)
+        if not cleaned or is_network_path(cleaned):
+            continue
+        try:
+            dirs.append(Path(cleaned).expanduser().resolve())
+        except OSError:
+            continue
+    return dirs
+
+
 def sqlite_switch_database(target_db_path: str) -> str:
     """切換目前連線的 SQLite 資料庫檔案路徑（驗證為合法本機資料庫後生效，失敗保留原連線）。
 
-    target_db_path 請填本機檔案路徑（禁止 UNC 網路路徑）。
+    target_db_path 請填本機檔案路徑（禁止 UNC 網路路徑）；獨立模式下須設定 SQLITE_ALLOWED_DIRS 白名單才可切換。
     """
     clean_target = clean_param(target_db_path)
     if is_empty_or_null(clean_target):
@@ -191,6 +210,41 @@ def sqlite_switch_database(target_db_path: str) -> str:
             detail=err,
         )
         return f"[ERROR] {err}"
+
+    allowed_dirs = _parse_sqlite_allowed_dirs()
+    if is_standalone_mode() and not allowed_dirs:
+        err = t("sqlite_mcp.switch_disabled_standalone")
+        SQLITE_ADAPTER.audit.log(
+            "sqlite_switch_database",
+            "SWITCH",
+            target=clean_target,
+            status="BLOCKED",
+            detail=err,
+        )
+        return f"[ERROR] {err}"
+    if allowed_dirs:
+        try:
+            candidate = Path(clean_target).expanduser().resolve()
+        except OSError as exc:
+            err = t("sqlite_mcp.switch_outside_allowed_dirs", path=clean_target)
+            SQLITE_ADAPTER.audit.log(
+                "sqlite_switch_database",
+                "SWITCH",
+                target=clean_target,
+                status="BLOCKED",
+                detail=f"{err} ({exc})",
+            )
+            return f"[ERROR] {err}"
+        if not any(candidate.is_relative_to(root) for root in allowed_dirs):
+            err = t("sqlite_mcp.switch_outside_allowed_dirs", path=candidate)
+            SQLITE_ADAPTER.audit.log(
+                "sqlite_switch_database",
+                "SWITCH",
+                target=str(candidate),
+                status="BLOCKED",
+                detail=err,
+            )
+            return f"[ERROR] {err}"
 
     conn = None
     sql = "SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%';"

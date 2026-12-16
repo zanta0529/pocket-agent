@@ -1,5 +1,7 @@
 """MCP 伺服器啟動輔助、常數載入與多語系降級模組。"""
 
+import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -319,11 +321,92 @@ def get_mcp_server_class() -> type[Any]:
         return FastMCP
 
 
-def t(key: str, /, **kwargs: Any) -> str:
-    """多語系翻譯輔助；獨立執行無法載入 pocket_agent.system.i18n 時回傳純鍵值。"""
-    try:
-        from pocket_agent.system.i18n import t as _pa_t
+def is_standalone_mode() -> bool:
+    """判斷是否以獨立 MCP 模式啟動（CLI 旗標 --standalone 或環境變數 MCP_STANDALONE=1/true）。"""
+    if "--standalone" in sys.argv[1:]:
+        return True
+    raw = (os.getenv("MCP_STANDALONE") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
 
-        return _pa_t(key, **kwargs)
+
+_MCP_LOCALE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def clear_mcp_locale_cache() -> None:
+    """清除 MCP 多語系快取（供測試或語系切換時重載）。"""
+    _MCP_LOCALE_CACHE.clear()
+
+
+def _resolve_mcp_locale() -> str:
+    try:
+        from pocket_agent.system.i18n import get_locale
+
+        locale = (get_locale() or "").strip()
+        if locale:
+            return locale
     except ImportError:
+        pass
+    return (os.getenv("POCKET_AGENT_LANG") or "").strip() or "zh_TW"
+
+
+def _iter_mcp_locale_files(locales_override: str, lang: str) -> list[Path]:
+    if locales_override:
+        base_dir = Path(locales_override).expanduser()
+        if not base_dir.is_dir():
+            return []
+        files: list[Path] = []
+        direct = base_dir / f"{lang}.json"
+        if direct.is_file():
+            files.append(direct)
+        for pattern in (f"*/locales/{lang}.json", f"*/{lang}.json"):
+            files.extend(p for p in sorted(base_dir.glob(pattern)) if p.is_file())
+        lang_dir = base_dir / lang
+        if lang_dir.is_dir():
+            files.extend(p for p in sorted(lang_dir.rglob("*.json")) if p.is_file())
+        return files
+
+    mcp_servers_root = Path(__file__).resolve().parent.parent
+    return [p for p in sorted(mcp_servers_root.glob(f"*/locales/{lang}.json")) if p.is_file()]
+
+
+def _load_mcp_locales(lang: str) -> dict[str, Any]:
+    locales_override = (os.getenv("MCP_LOCALES_DIR") or "").strip()
+    cache_key = (locales_override, lang)
+    cached = _MCP_LOCALE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    merged: dict[str, Any] = {}
+    for json_path in _iter_mcp_locale_files(locales_override, lang):
+        try:
+            loaded = json.loads(json_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(loaded, dict):
+            merged.update(loaded)
+    _MCP_LOCALE_CACHE[cache_key] = merged
+    return merged
+
+
+def _lookup_nested(data: dict[str, Any], key: str) -> str | None:
+    cur: Any = data
+    for part in key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur if isinstance(cur, str) else None
+
+
+def t(key: str, /, **kwargs: Any) -> str:
+    """從各 MCP 伺服器專屬 locales/<lang>.json 讀取翻譯文字；整合模式同步遵循主程式語系。"""
+    lang = _resolve_mcp_locale()
+    template = _lookup_nested(_load_mcp_locales(lang), key)
+    if template is None and lang != "zh_TW":
+        template = _lookup_nested(_load_mcp_locales("zh_TW"), key)
+    if template is None:
         return key
+    if kwargs:
+        try:
+            return template.format(**kwargs)
+        except (KeyError, ValueError, IndexError) as _:
+            return template
+    return template

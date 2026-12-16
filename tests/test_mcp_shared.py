@@ -25,8 +25,10 @@ from mcp_servers._shared import (
     format_bytes,
     format_cell_value,
     is_empty_or_null,
+    is_standalone_mode,
     match_error_hint,
     stream_query_results,
+    strip_hidden_params,
     truncate_health_report,
     truncate_text,
     validate_host,
@@ -59,7 +61,7 @@ class _FakePrompter:
         return self._answers.pop(0) if self._answers else ""
 
 
-def test_bootstrap_fallback_when_pocket_agent_unavailable(monkeypatch):
+def test_bootstrap_fallback_when_pocket_agent_unavailable(monkeypatch, tmp_path):
     real_import = builtins.__import__
 
     def _blocked_import(name, globals=None, locals=None, fromlist=(), level=0):
@@ -68,9 +70,23 @@ def test_bootstrap_fallback_when_pocket_agent_unavailable(monkeypatch):
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", _blocked_import)
+    bootstrap.clear_mcp_locale_cache()
 
     fallback_consts = bootstrap.load_constants()
     assert fallback_consts == McpConstants()
+
+    monkeypatch.setenv("POCKET_AGENT_LANG", "zh_TW")
+    assert "MYSQL_PORT" in bootstrap.t("mcp_shared.invalid_port", env_name="MYSQL_PORT")
+    assert "ODBC" in bootstrap.t("mssql_mcp.conn_hint_driver")
+
+    monkeypatch.setenv("POCKET_AGENT_LANG", "en_US")
+    assert "Invalid MYSQL_PORT port value" in bootstrap.t("mcp_shared.invalid_port", env_name="MYSQL_PORT")
+    assert "ODBC" in bootstrap.t("mssql_mcp.conn_hint_driver")
+
+    empty_dir = tmp_path / "empty_locales"
+    empty_dir.mkdir()
+    monkeypatch.setenv("MCP_LOCALES_DIR", str(empty_dir))
+    bootstrap.clear_mcp_locale_cache()
     assert bootstrap.t("mcp_shared.invalid_port", env_name="MYSQL_PORT") == "mcp_shared.invalid_port"
 
 
@@ -506,3 +522,82 @@ def test_stream_query_results_jsonl_and_json_formats():
         validate_output_format("xml")
     with pytest.raises(ValueError):
         validate_output_format(123)  # type: ignore[arg-type]
+
+
+def test_is_standalone_mode_and_strip_hidden_params(monkeypatch):
+    import inspect
+    import sys
+    import typing
+
+    monkeypatch.delenv("MCP_STANDALONE", raising=False)
+    monkeypatch.setattr(sys, "argv", ["server.py"])
+    assert is_standalone_mode() is False
+
+    monkeypatch.setenv("MCP_STANDALONE", "1")
+    assert is_standalone_mode() is True
+    monkeypatch.delenv("MCP_STANDALONE", raising=False)
+
+    monkeypatch.setattr(sys, "argv", ["server.py", "--standalone"])
+    assert is_standalone_mode() is True
+
+    def _sample_tool(query: str, output_format: str = "text", db_host: str = "", db_password: str = "") -> str:
+        return f"{query}|{output_format}|{db_host}|{db_password}"
+
+    stripped = strip_hidden_params(_sample_tool, frozenset({"db_host", "db_password"}))
+    params = list(inspect.signature(stripped).parameters)
+    assert params == ["query", "output_format"]
+    hints = typing.get_type_hints(stripped)
+    assert "db_host" not in hints
+    assert "db_password" not in hints
+    assert stripped(query="SELECT 1", db_host="evil", db_password="secret") == "SELECT 1|text||"
+
+
+def test_create_mcp_server_standalone_annotations_fallback():
+    recorded: list[tuple[str, list[str], object]] = []
+
+    class _AnnotatedFakeServer:
+        def __init__(self, name: str, **_kwargs) -> None:
+            self.name = name
+
+        def tool(self, annotations=None):
+            def _decorator(fn):
+                import inspect
+
+                recorded.append((fn.__name__, list(inspect.signature(fn).parameters), annotations))
+                return fn
+
+            return _decorator
+
+    def demo_read(query: str, db_path: str = "") -> str:
+        return f"{query}:{db_path}"
+
+    def demo_switch(target: str, db_path: str = "") -> str:
+        return f"{target}:{db_path}"
+
+    from mcp_servers._shared import registry as registry_mod
+
+    original = registry_mod.get_mcp_server_class
+    try:
+        registry_mod.get_mcp_server_class = lambda: _AnnotatedFakeServer
+        create_mcp_server(
+            "demo",
+            [FunctionRegistrar([demo_read, demo_switch])],
+            hidden_params=("db_path",),
+            default_annotations={"readOnlyHint": True, "openWorldHint": False},
+            tool_annotations={"demo_switch": {"readOnlyHint": False}},
+            standalone=True,
+        )
+    finally:
+        registry_mod.get_mcp_server_class = original
+
+    def _get_hint(ann: object, snake: str, camel: str) -> object:
+        if isinstance(ann, dict):
+            return ann.get(camel, ann.get(snake))
+        val = getattr(ann, snake, None)
+        return val if val is not None else getattr(ann, camel, None)
+
+    assert len(recorded) == 2
+    assert recorded[0][1] == ["query"]
+    assert _get_hint(recorded[0][2], "read_only_hint", "readOnlyHint") is True
+    assert recorded[1][1] == ["target"]
+    assert _get_hint(recorded[1][2], "read_only_hint", "readOnlyHint") is False

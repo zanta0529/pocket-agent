@@ -659,3 +659,32 @@ def test_mysql_output_format_and_friendly_conn_errors(monkeypatch):
         msg = str(exc_info.value)
         assert msg.startswith("[CONN_AUTH]")
         assert expected_hint in msg
+
+
+def test_mysql_standalone_strips_conn_params_and_sets_annotations():
+    import asyncio
+
+    from mcp_servers.mysql.server import MYSQL_HIDDEN_PARAMS, build_mysql_server
+
+    server = build_mysql_server(standalone=True)
+    tools = asyncio.run(server.list_tools())
+    by_name = {tool.name: tool for tool in tools}
+
+    def _tool_props(tool: object) -> dict:
+        schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None) or {}
+        return schema.get("properties") or {}
+
+    def _hint(ann: object, snake: str, camel: str) -> object:
+        val = getattr(ann, snake, None)
+        return val if val is not None else getattr(ann, camel, None)
+
+    assert len(by_name) == 11
+    for tool in tools:
+        props = _tool_props(tool)
+        for hidden in MYSQL_HIDDEN_PARAMS:
+            assert hidden not in props
+        assert _hint(tool.annotations, "read_only_hint", "readOnlyHint") is True
+        assert _hint(tool.annotations, "destructive_hint", "destructiveHint") is False
+        assert _hint(tool.annotations, "open_world_hint", "openWorldHint") is True
+    query_props = _tool_props(by_name["mysql_run_select_query"])
+    assert {"query", "output_format"} <= set(query_props)

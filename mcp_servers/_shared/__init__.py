@@ -5,8 +5,10 @@ from mcp_servers._shared.bootstrap import (
     CONSTANTS,
     ConnAuthError,
     McpConstants,
+    clear_mcp_locale_cache,
     ensure_project_paths,
     get_mcp_server_class,
+    is_standalone_mode,
     load_constants,
     t,
 )
@@ -41,6 +43,7 @@ from mcp_servers._shared.registry import (
     FunctionRegistrar,
     ToolRegistrar,
     create_mcp_server,
+    strip_hidden_params,
 )
 from mcp_servers._shared.tty import (
     DEFAULT_TTY_PROMPTER,
@@ -83,6 +86,7 @@ __all__ = [
     "append_error_hint",
     "clean_param",
     "create_mcp_server",
+    "clear_mcp_locale_cache",
     "ensure_project_paths",
     "find_redundant_prefix_indexes",
     "format_bytes",
@@ -91,9 +95,11 @@ __all__ = [
     "get_audit_log_path",
     "get_mcp_server_class",
     "is_empty_or_null",
+    "is_standalone_mode",
     "load_constants",
     "match_error_hint",
     "stream_query_results",
+    "strip_hidden_params",
     "t",
     "truncate_health_report",
     "truncate_text",

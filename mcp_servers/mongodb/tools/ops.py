@@ -17,7 +17,7 @@ from mcp_servers.mongodb.tools._common import (
 def _format_uptime(seconds_raw: Any) -> str:
     try:
         secs = max(0, int(seconds_raw or 0))
-    except TypeError, ValueError:
+    except (TypeError, ValueError) as _:
         return "-"
     days, rem = divmod(secs, 86400)
     hours, rem = divmod(rem, 3600)
