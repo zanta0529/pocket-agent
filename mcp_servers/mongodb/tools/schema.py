@@ -103,7 +103,10 @@ def mongodb_list_databases(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """列出遠端 MongoDB 伺服器上目前帳號可見的所有資料庫清單與磁碟占用容量"""
+    """列出遠端 MongoDB 伺服器上目前帳號可見的資料庫清單與磁碟占用容量。
+
+    若帳號缺少 listDatabases 權限，可直接於其他工具明確指定 database 參數。
+    """
 
     def _run(client: Any, _target_db: str, target: str) -> str:
         timeout_ms = MONGODB_ADAPTER.get_query_timeout_ms()
@@ -162,7 +165,10 @@ def mongodb_list_collections(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """列出目標 MongoDB 資料庫中的所有集合（含 View / Timeseries / Capped 標記）"""
+    """列出 MongoDB 資料庫中的集合清單（含 VIEW／TIMESERIES／CAPPED 標記）。
+
+    database 留空時嘗試列出所有非系統資料庫之集合。
+    """
     explicit_db = clean_param(database)
     if explicit_db:
         try:
@@ -259,7 +265,10 @@ def mongodb_describe_collection(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """顯示 MongoDB 集合選項（Validator / Timeseries / Capped）、索引定義與有界抽樣型別推斷"""
+    """顯示 MongoDB 集合選項、索引定義與有界抽樣型別分布（絕不回傳原始文件值）。
+
+    collection 支援 coll 或 db.coll；sample_size（0～500）控制抽樣推斷筆數，設為 0 僅檢視索引。
+    """
     if (
         isinstance(sample_size, bool)
         or not isinstance(sample_size, int)

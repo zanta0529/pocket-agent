@@ -92,7 +92,7 @@ servers:
 
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
-| `mssql_run_select_query` | 是 | 執行單一唯讀 `SELECT`／`WITH` 查詢（串流防爆、截斷即呼叫 `cursor.cancel()` 中止與機密欄位遮罩） | `query`（必填） |
+| `mssql_run_select_query` | 是 | 執行單一唯讀 `SELECT`／`WITH` 查詢（串流防爆、截斷即呼叫 `cursor.cancel()` 中止與機密欄位遮罩） | `query`（必填）、`output_format`（`text`/`jsonl`/`json`） |
 | `mssql_explain_query` | 是 | 以 `SET SHOWPLAN_TEXT ON` 取得純編譯期預估計畫（絕不實際執行查詢），自動標記 `Table Scan`、`Key Lookup` 與 `Sort` 警訊 | `query`（必填） |
 
 ### 3. 健康巡檢與缺索引建議

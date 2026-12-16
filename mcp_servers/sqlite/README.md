@@ -75,7 +75,7 @@ servers:
 
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
-| `sqlite_run_select_query` | 是 | 執行單一唯讀 `SELECT`／`WITH`／`EXPLAIN` 查詢（串流防爆、截斷即中止、逾時熔斷與機密欄位遮罩） | `query`（必填） |
+| `sqlite_run_select_query` | 是 | 執行單一唯讀 `SELECT`／`WITH`／`EXPLAIN` 查詢（串流防爆、截斷即中止、逾時熔斷與機密欄位遮罩） | `query`（必填）、`output_format`（`text`/`jsonl`/`json`） |
 | `sqlite_explain_query` | 是 | 執行 `EXPLAIN QUERY PLAN` 並以縮排樹狀呈現計畫，自動標記 `SCAN`、`USE TEMP B-TREE` 與 `CORRELATED` 警訊 | `query`（必填） |
 | `sqlite_switch_database` | 是（路徑動態授權） | 於對話中切換目前連線的 SQLite 資料庫；工作區內路徑免確認，工作區外／敏感目錄仍須確認，UNC 路徑一律拒絕 | `target_db_path`（必填） |
 

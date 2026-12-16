@@ -7,6 +7,8 @@
     "db_not_file": "Specified database path is not a regular file: {path}",
     "connect_failed": "Failed to open read-only SQLite connection: {error}",
     "connect_wal_ro_hint": "(Hint: if this is a WAL-mode database in a read-only directory, SQLite cannot create the -shm index file; check directory permissions or use a writable copy)",
+    "connect_not_db_hint": "Troubleshooting: The target file may not be a valid SQLite database, may be corrupted, or may be encrypted (e.g., SQLCipher).",
+    "connect_locked_hint": "Troubleshooting: The database is currently locked by another process; retry later or increase SQLITE_BUSY_TIMEOUT_SEC.",
     "sql_empty": "Query string cannot be empty.",
     "sql_unclosed_quote": "SQL syntax error: unclosed quoted string or identifier.",
     "sql_unclosed_identifier": "SQL syntax error: unclosed bracketed identifier.",

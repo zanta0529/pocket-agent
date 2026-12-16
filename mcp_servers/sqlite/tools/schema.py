@@ -17,7 +17,10 @@ _DDL_VALID_TYPES = frozenset({"", "table", "view", "index", "trigger"})
 
 
 def sqlite_list_tables(object_type: str = "", name_pattern: str = "", db_path: str = "") -> str:
-    """列出 SQLite 資料庫中的所有資料表、檢視表（或指定索引／觸發器）清單"""
+    """列出 SQLite 資料庫物件清單（預設僅表與檢視表）。
+
+    object_type 可留空或設為 all／table／view／index／trigger，name_pattern 支援關鍵字模糊篩選。
+    """
     clean_type = clean_param(object_type).lower()
     clean_pattern = clean_param(name_pattern)
     if clean_type not in _LIST_VALID_TYPES:
@@ -79,7 +82,10 @@ def sqlite_list_tables(object_type: str = "", name_pattern: str = "", db_path: s
 
 
 def sqlite_describe_schema(table_name: str, db_path: str = "") -> str:
-    """顯示指定 SQLite 資料表或檢視表的 Schema（含欄位、產生欄、遮罩預設值、主鍵順位、索引與外鍵）"""
+    """顯示指定 SQLite 資料表或檢視表的 Schema（含欄位型別、產生欄、主鍵順位、索引與外鍵）。
+
+    撰寫查詢前建議先呼叫本工具確認結構；table_name 請填資料表或檢視表原名。
+    """
     try:
         clean_name = validate_sqlite_object_name(table_name, "table_name")
     except ValueError as exc:
@@ -203,7 +209,10 @@ def sqlite_get_ddl(
     include_related: bool = True,
     db_path: str = "",
 ) -> str:
-    """唯讀取得 SQLite 資料表、檢視表、索引或觸發器的原始 CREATE DDL 定義"""
+    """唯讀取得 SQLite 資料表、檢視表、索引或觸發器的原始 CREATE DDL 定義。
+
+    object_type 可留空或指定 table／view／index／trigger；include_related=True 時會附帶關聯索引與觸發器。
+    """
     clean_type = clean_param(object_type).lower()
     if clean_type not in _DDL_VALID_TYPES:
         err = t("sqlite_mcp.invalid_object_type", value=object_type)

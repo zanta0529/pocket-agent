@@ -47,7 +47,7 @@ def mongodb_server_status(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """唯讀查詢 MongoDB 版本、拓撲、Uptime、連線水位、WiredTiger 快取壓力與 Cursor 洩漏指標"""
+    """唯讀查詢 MongoDB 版本、拓撲、Uptime、連線水位、WiredTiger 快取壓力與 Cursor 洩漏指標。"""
 
     def _run(client: Any, _target_db: str, target: str) -> str:
         build_info: dict[str, Any] = {}
@@ -180,7 +180,10 @@ def mongodb_inspect_current_ops(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """唯讀查詢活動中 MongoDB 操作 ($currentOp) 與等鎖情況（指令經遮罩且限長 200 字元）"""
+    """唯讀查詢活動中 MongoDB 操作 ($currentOp) 與等鎖情況（指令經遮罩且限長 200 字元）。
+
+    min_secs（秒，預設 0）過濾執行時間；waiting_for_lock_only=True 僅顯示等鎖操作。
+    """
     if isinstance(min_secs, bool) or not isinstance(min_secs, int) or min_secs < 0:
         return format_mongo_error(
             "mongodb_inspect_current_ops",
@@ -383,7 +386,7 @@ def mongodb_replication_and_sharding_status(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """唯讀檢查 MongoDB Replica Set 成員狀態、延遲、Oplog 視窗或 Sharded Cluster 分片與 Jumbo Chunks"""
+    """唯讀檢查 MongoDB Replica Set 成員狀態、延遲、Oplog 視窗或 Sharded Cluster 分片與 Jumbo Chunks。"""
 
     def _run(client: Any, _target_db: str, target: str) -> str:
         timeout_ms = MONGODB_ADAPTER.get_query_timeout_ms()
@@ -451,7 +454,10 @@ def mongodb_inspect_slow_queries(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """唯讀查詢 Database Profiler 狀態 (profile: -1) 與 system.profile 慢查詢紀錄（絕不啟用或修改 Profiler）"""
+    """唯讀查詢 Database Profiler 狀態與 system.profile 慢查詢紀錄（絕不啟用或修改 Profiler）。
+
+    database 選填；min_millis（毫秒，預設 100）過濾門檻，top_n 範圍為 1～50（預設 20）。
+    """
     if isinstance(min_millis, bool) or not isinstance(min_millis, int) or min_millis < 0:
         return format_mongo_error(
             "mongodb_inspect_slow_queries",

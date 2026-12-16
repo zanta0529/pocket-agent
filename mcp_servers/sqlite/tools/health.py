@@ -189,7 +189,10 @@ def sqlite_inspect_health(
     include_quick_check: bool = True,
     db_path: str = "",
 ) -> str:
-    """檢視 SQLite 資料庫或資料表的頁面空間、WAL、碎片率、主鍵／索引、外鍵與快速實體健康狀態"""
+    """巡檢 SQLite 資料庫或指定資料表的頁面空間、WAL、碎片率、主鍵／索引、外鍵與統計資訊。
+
+    table_name 留空時巡檢全庫；資料庫與 WAL 合計超過 500 MB 時自動略過實體頁掃描。
+    """
     try:
         clean_table = validate_sqlite_object_name(table_name, "table_name")
     except ValueError as exc:
@@ -469,7 +472,10 @@ def sqlite_check_integrity(
     include_fk_check: bool = True,
     db_path: str = "",
 ) -> str:
-    """執行 SQLite 資料庫或單一資料表之實體／索引完整性檢查（支援 quick 與 full 模式，受 500 MB 熔斷保護）"""
+    """執行 SQLite 資料庫或單一資料表之實體與索引完整性檢查（受 500 MB 容量上限保護）。
+
+    check_mode 支援 quick（預設）或 full；涉及較重磁碟 I/O，日常健檢建議優先使用 sqlite_inspect_health。
+    """
     clean_mode = clean_param(check_mode).lower() or "quick"
     if clean_mode not in ("quick", "full"):
         err = t("sqlite_mcp.integrity_invalid_mode", mode=check_mode)

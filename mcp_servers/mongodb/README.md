@@ -74,8 +74,8 @@ servers:
 | `mongodb_list_databases` | 是 | 列出可見資料庫與磁碟大小（無權限自動提示指定 `database`） | 無 |
 | `mongodb_list_collections` | 是 | 列出目標庫（或所有非系統庫）集合，標註 `VIEW`／`TIMESERIES`／`CAPPED` | `database`（選填） |
 | `mongodb_describe_collection` | 是 | 顯示 Validator、索引定義與抽樣欄位型別比例（絕不輸出原始文件值） | `collection`、`database`、`sample_size`（`0`~`500`） |
-| `mongodb_run_find_query` | 是 | 執行唯讀 `find` 查詢（支援安全 Extended JSON、遞迴敏感遮罩與串流截斷） | `collection`、`filter`、`projection`、`sort`、`limit`、`skip`、`database` |
-| `mongodb_run_aggregate` | 是 | 執行唯讀白名單 Aggregation Pipeline（強制 `allowDiskUse=False`） | `collection`、`pipeline`、`limit`、`database` |
+| `mongodb_run_find_query` | 是 | 執行唯讀 `find` 查詢（支援安全 Extended JSON、遞迴敏感遮罩與串流截斷） | `collection`、`filter`、`projection`、`sort`、`limit`、`skip`、`database`、`output_format` |
+| `mongodb_run_aggregate` | 是 | 執行唯讀白名單 Aggregation Pipeline（強制 `allowDiskUse=False`） | `collection`、`pipeline`、`limit`、`database`、`output_format` |
 | `mongodb_explain_query` | 是 | 分析 `find`／`aggregate` 純計畫（鎖定 `queryPlanner`），標記 `COLLSCAN`／`SORT`／`SHARD_MERGE` | `collection`、`query_type`、`filter`、`pipeline`、`sort`、`database` |
 | `mongodb_inspect_health` | 是 | 零鎖定集合體檢：WiredTiger 碎片、平均文件大小、缺索引、過度索引與冗餘前綴索引 | `database`、`collection` |
 | `mongodb_inspect_index_usage` | 是 | 透過 `$indexStats` 盤點零使用（Unused）索引與空間占用 | `database`、`collection`、`top_n` |

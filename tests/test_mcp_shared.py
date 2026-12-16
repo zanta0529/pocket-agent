@@ -1,6 +1,9 @@
 """Unit tests for mcp_servers._shared foundation package."""
 
 import builtins
+import json
+from datetime import UTC, datetime
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,6 +17,7 @@ from mcp_servers._shared import (
     FunctionRegistrar,
     McpConstants,
     SystemTtyPrompter,
+    append_error_hint,
     bootstrap,
     clean_param,
     create_mcp_server,
@@ -21,11 +25,13 @@ from mcp_servers._shared import (
     format_bytes,
     format_cell_value,
     is_empty_or_null,
+    match_error_hint,
     stream_query_results,
     truncate_health_report,
     truncate_text,
     validate_host,
     validate_identifier,
+    validate_output_format,
     validate_port,
     validate_positive_int,
 )
@@ -413,3 +419,90 @@ def test_db_base_strict_max_chars_budget_for_long_headers_tiny_and_exact_limits(
     normal_report = truncate_health_report(["ok_line", "password=HiddenSecret", "x" * 200], max_chars=90)
     assert len(normal_report) <= 90
     assert "HiddenSecret" not in normal_report
+
+
+def test_match_and_append_error_hint():
+    rules = (
+        (("18456", "login failed"), "mssql_mcp.conn_hint_auth"),
+        (("im002",), "mssql_mcp.conn_hint_driver"),
+    )
+    assert "SQL Server" in match_error_hint("Error 18456: Login failed", rules)
+    assert match_error_hint("Unknown error", rules) == ""
+    assert append_error_hint("base", "Unknown error", rules) == "base"
+    combined = append_error_hint("base", "IM002 driver missing", rules)
+    assert combined.startswith("base\n")
+    assert "ODBC" in combined
+
+
+def test_stream_query_results_jsonl_and_json_formats():
+    ts = datetime(2026, 12, 16, 14, 0, tzinfo=UTC)
+    cursor = MagicMock()
+    cursor.description = [
+        ("id",),
+        ("id",),
+        ("id_2",),
+        ("amount",),
+        ("ratio",),
+        ("active",),
+        ("password",),
+        ("raw",),
+        ("created_at",),
+    ]
+    cursor.fetchmany.side_effect = [
+        [(1, 2, 3, Decimal("12.34"), float("nan"), True, "Secret99", b"\x00\x01", ts)],
+        [],
+    ]
+    res_jsonl = stream_query_results(cursor, max_chars=2000, output_format="jsonl")
+    assert res_jsonl.truncated is False
+    assert res_jsonl.shown_rows == 1
+    obj = json.loads(res_jsonl.output)
+    assert obj["id"] == 1
+    assert obj["id_2"] == 2
+    assert obj["id_2_2"] == 3
+    assert obj["amount"] == "12.34"
+    assert obj["ratio"] == "nan"
+    assert obj["active"] is True
+    assert obj["password"] == "[REDACTED]"
+    assert obj["raw"] == "<Binary len=2>"
+    assert obj["created_at"] == ts.isoformat()
+
+    # Columnar JSON normal + empty + truncation
+    col_cursor = MagicMock()
+    col_cursor.description = [("id",), ("password",), ("note",)]
+    col_cursor.fetchmany.side_effect = [[(1, "pwd1", "hello, world"), (2, "pwd2", "second")], []]
+    res_json = stream_query_results(col_cursor, max_chars=2000, output_format="json")
+    parsed = json.loads(res_json.output)
+    assert parsed == {
+        "columns": ["id", "password", "note"],
+        "rows": [[1, "[REDACTED]", "hello, world"], [2, "[REDACTED]", "second"]],
+        "truncated": False,
+        "shown_rows": 2,
+    }
+
+    empty_cursor = MagicMock(description=[("id",)])
+    empty_cursor.fetchmany.return_value = []
+    empty_json = stream_query_results(empty_cursor, max_chars=200, output_format="json")
+    assert json.loads(empty_json.output) == {"columns": ["id"], "rows": [], "truncated": False, "shown_rows": 0}
+
+    empty_jsonl = stream_query_results(empty_cursor, max_chars=200, output_format="jsonl")
+    assert "為空" in empty_jsonl.output or "no rows" in empty_jsonl.output.lower()
+
+    # Truncation budgets keep valid JSON when >= minimal envelope, and never exceed max_chars
+    for limit in (20, 60, 120, 220):
+        trunc_cursor = MagicMock()
+        trunc_cursor.description = [("id",), ("password",), ("note",)]
+        trunc_cursor.fetchmany.side_effect = [
+            [(i, f"TopSecret{i}", "payload " * 10) for i in range(1, 8)],
+            [],
+        ]
+        res_t = stream_query_results(trunc_cursor, max_chars=limit, batch_size=10, output_format="json")
+        assert len(res_t.output) <= limit
+        assert "TopSecret" not in res_t.output
+        if limit >= 120:
+            t_obj = json.loads(res_t.output)
+            assert t_obj["truncated"] is True
+
+    with pytest.raises(ValueError):
+        validate_output_format("xml")
+    with pytest.raises(ValueError):
+        validate_output_format(123)  # type: ignore[arg-type]

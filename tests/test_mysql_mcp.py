@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from mcp_servers import mysql_mcp
+from mcp_servers._shared import ConnAuthError
 from mcp_servers.mysql import adapter as mysql_adapter
 from mcp_servers.mysql import sql_guard as mysql_sql_guard
 from mcp_servers.mysql.tools import query as mysql_query_tools
@@ -625,3 +626,36 @@ def test_mysql_replication_status_allowlist_fallback_and_permission_denied(monke
         out_perm = mysql_mcp.mysql_replication_status()
     assert out_perm.startswith("[ERROR]")
     assert "REPLICATION CLIENT" in out_perm
+
+
+def test_mysql_output_format_and_friendly_conn_errors(monkeypatch):
+    import json
+
+    _set_full_mysql_env(monkeypatch)
+    conn_jl, _ = _make_fake_conn(rows=[(1, "x, y")], description=[("id",), ("note",)])
+    with patch.object(mysql_adapter.MYSQL_ADAPTER, "connect", return_value=conn_jl):
+        out_jl = mysql_mcp.mysql_run_select_query("SELECT id, note FROM t", output_format="jsonl")
+    assert json.loads(out_jl) == {"id": 1, "note": "x, y"}
+
+    conn_js, _ = _make_fake_conn(rows=[(1, "x, y")], description=[("id",), ("note",)])
+    with patch.object(mysql_adapter.MYSQL_ADAPTER, "connect", return_value=conn_js):
+        out_js = mysql_mcp.mysql_run_select_query("SELECT id, note FROM t", output_format="json")
+    assert json.loads(out_js)["rows"] == [[1, "x, y"]]
+
+    bad_fmt = mysql_mcp.mysql_run_select_query("SELECT 1", output_format="xml")
+    assert bad_fmt.startswith("[ERROR]")
+
+    cases = [
+        ("1045 Access denied for user", "MYSQL_USER"),
+        ("2003 Can't connect to MySQL server", "3306"),
+        ("1049 Unknown database 'app_db'", "mysql_list_databases"),
+        ("SSL connection error: certificate verify failed", "MYSQL_SSL_MODE"),
+    ]
+    for raw_err, expected_hint in cases:
+        fake_driver = SimpleNamespace(connect=MagicMock(side_effect=RuntimeError(raw_err)))
+        with patch("mcp_servers.mysql.adapter.load_mysql_driver", return_value=("pymysql", fake_driver)):
+            with pytest.raises(ConnAuthError) as exc_info:
+                mysql_adapter.MYSQL_ADAPTER.connect()
+        msg = str(exc_info.value)
+        assert msg.startswith("[CONN_AUTH]")
+        assert expected_hint in msg

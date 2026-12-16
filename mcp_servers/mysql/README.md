@@ -89,7 +89,7 @@ servers:
 
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
-| `mysql_run_select_query` | 是 | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（Unbuffered 串流防爆、截斷即時中止連線與敏感欄位遮罩） | `query`（必填） |
+| `mysql_run_select_query` | 是 | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（Unbuffered 串流防爆、截斷即時中止連線與敏感欄位遮罩） | `query`（必填）、`output_format`（`text`/`jsonl`/`json`） |
 | `mysql_explain_query` | 是 | 分析純 `SELECT`／`WITH` 的執行計畫（支援 `TRADITIONAL`／`JSON`／`TREE`，禁止 `ANALYZE`），並自動標記 `type=ALL`、`Using filesort`、`Using temporary` 與 `key=NULL` | `query`（必填）、`explain_format`（預設 `"TRADITIONAL"`） |
 
 ### 3. 健康巡檢與表完整性檢查

@@ -15,7 +15,9 @@
     "db_health_truncated": "\n\n... (Health report truncated at {max_chars} chars; specify table_name or database to narrow the scope)",
     "db_redundant_exact": "{name_a} ({cols_a}) duplicates exact columns of {name_b} ({cols_b})",
     "db_redundant_prefix": "{name_a} ({cols_a}) is a redundant prefix index of {name_b} ({cols_b})",
-    "missing_required_param": "Missing required connection parameter: {env_key}."
+    "missing_required_param": "Missing required connection parameter: {env_key}.",
+    "db_invalid_output_format": "Unsupported output_format value: {fmt} (allowed: {allowed}).",
+    "db_query_truncated_hint": "Output reached the {max_chars}-char limit; narrow results with filters or pagination (WHERE/filter, LIMIT/TOP/OFFSET)."
   },
   "github_mcp": {
     "pr_ctx_failed": "Unable to prepare PR context",

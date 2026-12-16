@@ -13,6 +13,7 @@ from mcp_servers._shared import (
     ConnAuthError,
     CredentialCache,
     ReadOnlyDatabaseAdapter,
+    append_error_hint,
     clean_param,
     is_empty_or_null,
     t,
@@ -24,6 +25,25 @@ from mcp_servers._shared import (
 )
 
 _VALID_SSL_MODES = frozenset({"disabled", "preferred", "required", "verify_ca", "verify_identity"})
+_MYSQL_CONN_ERROR_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("1045", "access denied", "authentication"), "mysql_mcp.conn_hint_auth"),
+    (
+        (
+            "2002",
+            "2003",
+            "can't connect",
+            "timed out",
+            "timeout",
+            "connection refused",
+            "lost connection",
+            "name or service not known",
+            "getaddrinfo",
+        ),
+        "mysql_mcp.conn_hint_network",
+    ),
+    (("1049", "unknown database"), "mysql_mcp.conn_hint_database"),
+    (("ssl", "tls", "certificate", "2026"), "mysql_mcp.conn_hint_tls"),
+)
 
 
 def load_mysql_driver() -> tuple[str, Any]:
@@ -312,7 +332,8 @@ class MysqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
                     pass
             self.clear_cache()
             safe_err = DEFAULT_REDACTION_POLICY.redact(str(exc))
-            raise ConnAuthError(f"[CONN_AUTH] {t('mysql_mcp.conn_failed', error=safe_err)}") from exc
+            msg = append_error_hint(t("mysql_mcp.conn_failed", error=safe_err), safe_err, _MYSQL_CONN_ERROR_HINTS)
+            raise ConnAuthError(f"[CONN_AUTH] {msg}") from exc
 
     def open_streaming_cursor(self, conn: Any) -> Any:
         """為 SELECT 建立 Unbuffered 串流游標（PyMySQL SSCursor 或 mysql-connector buffered=False）。"""

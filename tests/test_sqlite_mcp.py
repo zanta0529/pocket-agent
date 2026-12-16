@@ -853,3 +853,39 @@ def test_sqlite_inspect_health_stat1_summary_stale_and_low_cardinality(tmp_path,
     stale_out = sqlite_mcp.sqlite_inspect_health(db_path=str(db_file))
     assert "最佳化統計 (sqlite_stat1): 部分覆蓋" in stale_out
     assert "[Stale ANALYZE]" in stale_out
+
+
+def test_sqlite_output_format_and_friendly_errors(tmp_path, monkeypatch):
+    import json
+
+    db_file = _create_sample_db(tmp_path / "sample.db")
+    out_jl = sqlite_mcp.sqlite_run_select_query(
+        "SELECT id, username, password_hash FROM users;",
+        output_format="jsonl",
+        db_path=str(db_file),
+    )
+    assert json.loads(out_jl) == {"id": 1, "username": "admin", "password_hash": "[REDACTED]"}
+
+    out_js = sqlite_mcp.sqlite_run_select_query(
+        "SELECT id, username FROM users;",
+        output_format="json",
+        db_path=str(db_file),
+    )
+    assert json.loads(out_js)["rows"] == [[1, "admin"]]
+
+    bad_fmt = sqlite_mcp.sqlite_run_select_query("SELECT 1;", output_format="csv", db_path=str(db_file))
+    assert bad_fmt.startswith("[ERROR]")
+
+    not_db = tmp_path / "not_a_db.txt"
+    not_db.write_text("plain text content", encoding="utf-8")
+    err_not_db = sqlite_mcp.sqlite_run_select_query("SELECT 1;", db_path=str(not_db))
+    assert err_not_db.startswith("[ERROR]")
+    assert "SQLCipher" in err_not_db
+
+    def _raise_locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sqlite_adapter.sqlite3, "connect", _raise_locked)
+    err_locked = sqlite_mcp.sqlite_run_select_query("SELECT 1;", db_path=str(db_file))
+    assert err_locked.startswith("[ERROR]")
+    assert "SQLITE_BUSY_TIMEOUT_SEC" in err_locked

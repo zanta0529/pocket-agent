@@ -26,7 +26,7 @@ def mysql_list_databases(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """列出遠端 MySQL/MariaDB 伺服器上目前帳號可存取的所有資料庫 (Databases/Schemas) 清單"""
+    """列出遠端 MySQL／MariaDB 伺服器上目前帳號可見的所有資料庫清單（跨庫探索第一步）。"""
     sql = "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME;"
 
     def _run(conn: Any, _target_schema: str, target: str) -> str:
@@ -61,7 +61,10 @@ def mysql_list_tables(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """列出遠端 MySQL/MariaDB 目標資料庫中的所有非系統資料表（未指定 database 時自動列出所有使用者資料庫之資料表）"""
+    """列出遠端 MySQL／MariaDB 資料庫中的非系統資料表與檢視表清單。
+
+    database 留空時自動列出所有使用者資料庫的表與檢視表。
+    """
     explicit_db = clean_param(database)
     if explicit_db:
         try:
@@ -205,7 +208,10 @@ def mysql_describe_schema(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """顯示指定 MySQL/MariaDB 資料表的 Schema（欄位、型別、主鍵、EXTRA、註解、索引與外鍵）"""
+    """顯示 MySQL／MariaDB 資料表的欄位、型別、主鍵、EXTRA、註解、索引與外鍵。
+
+    table_name 支援 table 或 schema.table，亦可另傳 database 參數指定目標資料庫。
+    """
     clean_name = (table_name or "").strip().strip("'\"`")
     if not clean_name:
         return format_mysql_error(
@@ -369,7 +375,10 @@ def mysql_show_create_table(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """唯讀取得指定 MySQL/MariaDB 資料表或檢視表的完整 SHOW CREATE TABLE DDL 定義"""
+    """唯讀取得指定 MySQL／MariaDB 資料表或檢視表的完整 SHOW CREATE TABLE DDL 定義。
+
+    table_name 支援 table 或 schema.table，亦可另傳 database 參數。
+    """
     clean_name = (table_name or "").strip().strip("'\"`")
     if not clean_name:
         return format_mysql_error(

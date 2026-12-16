@@ -7,6 +7,8 @@
     "db_not_file": "指定的資料庫路徑並非檔案：{path}",
     "connect_failed": "無法開啟 SQLite 唯讀連線：{error}",
     "connect_wal_ro_hint": "（提示：若目標為 WAL 模式資料庫且位於唯讀目錄，SQLite 無法建立 -shm 索引檔，請確認目錄權限或改用可寫入目錄之副本）",
+    "connect_not_db_hint": "排障建議：目標檔案可能並非合法的 SQLite 資料庫、已損毀，或經過加密（如 SQLCipher）。",
+    "connect_locked_hint": "排障建議：資料庫目前被其他行程鎖定；請稍後重試或調高 SQLITE_BUSY_TIMEOUT_SEC。",
     "sql_empty": "查詢語句不可為空。",
     "sql_unclosed_quote": "SQL 語法錯誤：存在未閉合的引號字串或識別字。",
     "sql_unclosed_identifier": "SQL 語法錯誤：存在未閉合的方括號識別字。",

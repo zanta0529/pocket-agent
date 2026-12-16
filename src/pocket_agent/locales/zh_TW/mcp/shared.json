@@ -15,7 +15,9 @@
     "db_health_truncated": "\n\n... (健康檢查報告已截斷，達單次上限 {max_chars} 字元；建議指定 table_name 或 database 縮小巡檢範圍)",
     "db_redundant_exact": "{name_a} ({cols_a}) 與 {name_b} ({cols_b}) 欄位完全重複",
     "db_redundant_prefix": "{name_a} ({cols_a}) 為 {name_b} ({cols_b}) 的冗餘前導索引",
-    "missing_required_param": "缺少必要連線參數：{env_key}。"
+    "missing_required_param": "缺少必要連線參數：{env_key}。",
+    "db_invalid_output_format": "不支援的 output_format 參數：{fmt}（允許值：{allowed}）。",
+    "db_query_truncated_hint": "輸出已達單次 {max_chars} 字元上限，請加上過濾條件或分頁上限（WHERE/filter、LIMIT/TOP/OFFSET）縮小範圍。"
   },
   "github_mcp": {
     "pr_ctx_failed": "無法準備 PR 上下文",

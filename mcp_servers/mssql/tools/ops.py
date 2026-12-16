@@ -19,7 +19,7 @@ def mssql_server_status(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """唯讀查詢 SQL Server 版本、Edition、HADR 狀態、啟動時間、連線數與記憶體配置"""
+    """唯讀查詢 SQL Server 版本、Edition、HADR 狀態、啟動時間、CPU／實體記憶體與使用者工作階段數。"""
 
     def _run(conn: Any, _target_db: str, target: str) -> str:
         cursor = conn.cursor()
@@ -112,7 +112,10 @@ def mssql_inspect_active_requests(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """唯讀查詢活動中 SQL Server 請求、等待類型與阻塞鏈 (blocking_session_id)，SQL 經遮罩並限長 200 字元"""
+    """唯讀查詢活動中 SQL Server 請求、等待類型與阻塞鏈（SQL 經遮罩且限長 200 字元）。
+
+    min_elapsed_ms（毫秒，預設 0）過濾執行時間；blocking_only=True 僅列出發生阻塞或被阻塞的請求。
+    """
     if isinstance(min_elapsed_ms, bool) or not isinstance(min_elapsed_ms, int) or min_elapsed_ms < 0:
         return format_mssql_error(
             "mssql_inspect_active_requests",
@@ -207,7 +210,10 @@ def mssql_backup_and_ag_status(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """唯讀檢查各線上資料庫最近 FULL／DIFF／LOG 備份時間及 Always On Availability Groups 同步狀態"""
+    """唯讀檢查線上資料庫最近 FULL／DIFF／LOG 備份時間及 Always On Availability Groups 同步狀態。
+
+    database 選填，留空時檢查所有非 tempdb 線上資料庫與 AG 複本。
+    """
     explicit_db = clean_param(database)
     if explicit_db:
         try:

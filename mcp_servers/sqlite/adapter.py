@@ -13,6 +13,7 @@ from mcp_servers._shared import (
     ConnAuthError,
     CredentialCache,
     ReadOnlyDatabaseAdapter,
+    append_error_hint,
     clean_param,
     is_empty_or_null,
     t,
@@ -69,6 +70,11 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         "zeroblob",
         "randomblob",
     }
+)
+SQLITE_ERROR_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("unable to open database file",), "sqlite_mcp.connect_wal_ro_hint"),
+    (("file is not a database", "not a database", "encrypted"), "sqlite_mcp.connect_not_db_hint"),
+    (("database is locked", "database is busy"), "sqlite_mcp.connect_locked_hint"),
 )
 
 
@@ -215,9 +221,8 @@ class SqliteReadOnlyAdapter(ReadOnlyDatabaseAdapter):
             if not has_custom:
                 self.cache.clear()
             safe_err = DEFAULT_REDACTION_POLICY.redact(str(exc))
-            if "unable to open database file" in safe_err.lower():
-                safe_err = f"{safe_err} {t('sqlite_mcp.connect_wal_ro_hint')}"
-            raise ConnAuthError(f"[CONN_AUTH] {t('sqlite_mcp.connect_failed', error=safe_err)}") from exc
+            msg = append_error_hint(t("sqlite_mcp.connect_failed", error=safe_err), safe_err, SQLITE_ERROR_HINTS)
+            raise ConnAuthError(f"[CONN_AUTH] {msg}") from exc
 
         def _authorizer(action_code: int, arg1: Any, arg2: Any, db_name: Any, trigger_name: Any) -> int:
             if action_code == sqlite3.SQLITE_PRAGMA:

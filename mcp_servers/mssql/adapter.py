@@ -12,6 +12,7 @@ from mcp_servers._shared import (
     ConnAuthError,
     CredentialCache,
     ReadOnlyDatabaseAdapter,
+    append_error_hint,
     clean_param,
     is_empty_or_null,
     t,
@@ -24,6 +25,16 @@ from mcp_servers._shared import (
 
 _USER_RE = re.compile(r"^[a-zA-Z0-9_.@$\-\\]+$")
 _DRIVER_RE = re.compile(r"^[a-zA-Z0-9_.\- ]+$")
+_MSSQL_CONN_ERROR_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("im002", "data source name not found", "找不到資料來源名稱", "libodbc"), "mssql_mcp.conn_hint_driver"),
+    (("18456", "login failed", "authentication failed", "使用者登入失敗"), "mssql_mcp.conn_hint_auth"),
+    (
+        ("10061", "tcp provider", "network address", "timed out", "timeout", "connection refused", "連線被拒"),
+        "mssql_mcp.conn_hint_network",
+    ),
+    (("4060", "cannot open database"), "mssql_mcp.conn_hint_database"),
+    (("certificate", "ssl", "tls", "trustservercertificate"), "mssql_mcp.conn_hint_tls"),
+)
 
 
 def load_mssql_driver() -> tuple[str, Any]:
@@ -317,7 +328,8 @@ class MssqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
                     pass
             self.clear_cache()
             safe_err = DEFAULT_REDACTION_POLICY.redact(str(exc))
-            raise ConnAuthError(f"[CONN_AUTH] {t('mssql_mcp.conn_failed', error=safe_err)}") from exc
+            msg = append_error_hint(t("mssql_mcp.conn_failed", error=safe_err), safe_err, _MSSQL_CONN_ERROR_HINTS)
+            raise ConnAuthError(f"[CONN_AUTH] {msg}") from exc
 
     def abort_connection(self, conn: Any, cursor: Any = None) -> None:
         """截斷大查詢或讀取異常時先嘗試取消游標並直接關閉連線，避免排空剩餘 TDS 封包。"""

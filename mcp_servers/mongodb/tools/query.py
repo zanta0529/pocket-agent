@@ -3,10 +3,10 @@
 import json
 from typing import Any
 
-from mcp_servers._shared import CONSTANTS, t
+from mcp_servers._shared import CONSTANTS, t, validate_output_format
 from mcp_servers.mongodb.adapter import MONGODB_ADAPTER
 from mcp_servers.mongodb.query_guard import MONGO_QUERY_GUARD
-from mcp_servers.mongodb.serializer import MONGO_SERIALIZER
+from mcp_servers.mongodb.serializer import MONGO_SERIALIZER, VALID_MONGO_OUTPUT_FORMATS
 from mcp_servers.mongodb.tools._common import (
     format_mongo_error,
     parse_mongo_target,
@@ -54,6 +54,7 @@ def mongodb_run_find_query(
     limit: int = CONSTANTS.mongodb_find_default_limit,
     skip: int = 0,
     database: str = "",
+    output_format: str = "jsonl",
     mongodb_host: str = "",
     mongodb_port: str = "",
     mongodb_user: str = "",
@@ -61,8 +62,13 @@ def mongodb_run_find_query(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """於遠端 MongoDB 執行唯讀 find 查詢（強制結構化 JSON 驗證、maxTimeMS 逾時與遞迴機密遮罩）"""
+    """於遠端 MongoDB 執行唯讀 find 查詢（強制 JSON 驗證、maxTimeMS 逾時與遞迴機密遮罩）。
+
+    不確定欄位時請先呼叫 mongodb_describe_collection；filter／projection／sort 須為 JSON 字串（支援 Extended JSON）。
+    output_format 支援 jsonl（預設，每行一筆）或 json（單一 JSON 封包）。
+    """
     try:
+        fmt = validate_output_format(output_format, allowed=VALID_MONGO_OUTPUT_FORMATS, default="jsonl")
         explicit_db, target_coll = parse_mongo_target(collection, database)
         if not target_coll:
             raise ValueError(t("mongodb_mcp.missing_collection_name"))
@@ -98,7 +104,9 @@ def mongodb_run_find_query(
 
         cursor = coll.find(safe_filter, **find_kwargs)
         try:
-            output, shown, truncated = MONGO_SERIALIZER.stream_documents(cursor, max_chars=CONSTANTS.max_output_chars)
+            output, shown, truncated = MONGO_SERIALIZER.stream_documents(
+                cursor, max_chars=CONSTANTS.max_output_chars, output_format=fmt
+            )
         finally:
             if hasattr(cursor, "close"):
                 cursor.close()
@@ -132,6 +140,7 @@ def mongodb_run_aggregate(
     pipeline: str,
     limit: int = CONSTANTS.mongodb_find_default_limit,
     database: str = "",
+    output_format: str = "jsonl",
     mongodb_host: str = "",
     mongodb_port: str = "",
     mongodb_user: str = "",
@@ -139,8 +148,12 @@ def mongodb_run_aggregate(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """執行經階段白名單驗證的唯讀 MongoDB Aggregation Pipeline（強制 allowDiskUse=False 與自動上限）"""
+    """執行階段白名單驗證的唯讀 MongoDB Aggregation Pipeline（強制 allowDiskUse=False 與自動上限）。
+
+    pipeline 須為 JSON 陣列且僅允許唯讀階段（如 $match、$group、$project）；output_format 支援 jsonl（預設）或 json。
+    """
     try:
+        fmt = validate_output_format(output_format, allowed=VALID_MONGO_OUTPUT_FORMATS, default="jsonl")
         explicit_db, target_coll = parse_mongo_target(collection, database)
         if not target_coll:
             raise ValueError(t("mongodb_mcp.missing_collection_name"))
@@ -170,7 +183,9 @@ def mongodb_run_aggregate(
             batchSize=50,
         )
         try:
-            output, shown, truncated = MONGO_SERIALIZER.stream_documents(cursor, max_chars=CONSTANTS.max_output_chars)
+            output, shown, truncated = MONGO_SERIALIZER.stream_documents(
+                cursor, max_chars=CONSTANTS.max_output_chars, output_format=fmt
+            )
         finally:
             if hasattr(cursor, "close"):
                 cursor.close()
@@ -213,7 +228,10 @@ def mongodb_explain_query(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """分析 find 或 aggregate 查詢之純查詢計畫（鎖定 queryPlanner 模式，絕不實際掃描資料）"""
+    """分析 find 或 aggregate 查詢的純查詢計畫（鎖定 queryPlanner，絕不實際掃描資料）。
+
+    query_type 限 find（搭配 filter／sort）或 aggregate（搭配 pipeline）。
+    """
     qtype_lower = (query_type or "find").strip().lower()
     if qtype_lower not in _VALID_EXPLAIN_TYPES:
         return format_mongo_error(
