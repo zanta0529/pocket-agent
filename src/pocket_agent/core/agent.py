@@ -1934,6 +1934,17 @@ class Agent:
         return keys
 
     @staticmethod
+    def _is_scratch_audit_placeholder(raw_path: str) -> bool:
+        """判斷交棒目標是否為會話暫存路徑或 `<session_id>` 模板（落地稽核應予略過）。"""
+        cleaned = str(raw_path or "").strip().strip("'\"")
+        if not cleaned:
+            return False
+        if is_current_workspace_scratch_target(Path(cleaned)):
+            return True
+        norm = cleaned.replace("\\", "/").lower()
+        return "/scratch/" in norm and ("<session_id>" in norm or "{session_id}" in norm)
+
+    @staticmethod
     def _build_auto_replan_signal(
         issue: str,
         completed_files: list[str],
@@ -2476,30 +2487,35 @@ class Agent:
                     and round_idx < max_rounds
                     and not self.cancel_requested
                 ):
-                    missing_targets = [
-                        tf
-                        for tf in opts.expected_target_files
-                        if not (self._normalize_target_keys(tf) & touched_target_keys)
+                    audit_targets = [
+                        tf for tf in opts.expected_target_files if not self._is_scratch_audit_placeholder(tf)
                     ]
-                    if not mutating_tool_executed or missing_targets:
-                        audit_nudge_count += 1
-                        self._append_intermediate_assistant_text(
-                            input_items,
-                            text,
-                            commit_to_history=commit_to_history,
-                        )
-                        missing_str = "、".join(missing_targets) if missing_targets else "（尚未執行任何實作動作）"
-                        audit_msg = (
-                            f"[系統落地稽核] 本輪尚有以下計畫目標未實際執行或未觸及：{missing_str}。\n"
-                            "請立即使用工具完成對應變更或執行動作；"
-                            + (
-                                "若因計畫不符或阻塞而無法執行，請單獨呼叫 `report_to_planner` 回報，切勿僅以文字結束。"
-                                if replan_on_failure
-                                else "若確實無法執行，請具體說明實際阻礙。"
+                    if audit_targets:
+                        missing_targets = [
+                            tf for tf in audit_targets if not (self._normalize_target_keys(tf) & touched_target_keys)
+                        ]
+                        if not mutating_tool_executed or missing_targets:
+                            audit_nudge_count += 1
+                            self._append_intermediate_assistant_text(
+                                input_items,
+                                text,
+                                commit_to_history=commit_to_history,
                             )
-                        )
-                        input_items.append({"role": "user", "content": audit_msg})
-                        continue
+                            missing_str = "、".join(missing_targets) if missing_targets else "（尚未執行任何實作動作）"
+                            audit_msg = (
+                                f"[系統落地稽核] 本輪尚有以下計畫目標未實際執行或未觸及：{missing_str}。\n"
+                                "請立即使用工具完成對應變更或執行動作；"
+                                + (
+                                    (
+                                        "若因計畫不符或阻塞而無法執行，"
+                                        "請單獨呼叫 `report_to_planner` 回報，切勿僅以文字結束。"
+                                    )
+                                    if replan_on_failure
+                                    else "若確實無法執行，請具體說明實際阻礙。"
+                                )
+                            )
+                            input_items.append({"role": "user", "content": audit_msg})
+                            continue
                 if (
                     opts.handoff_audit_nudge
                     and handoff_audit_nudge_count == 0

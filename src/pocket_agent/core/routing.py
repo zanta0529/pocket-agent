@@ -654,8 +654,9 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "Explicit list of target file paths to create or modify in this turn "
-                    "(use [] only for non-file tasks)."
+                    "Explicit list of workspace target file paths to create or modify in this turn "
+                    "(use [] for non-file tasks; exclude session scratch paths or `<session_id>` "
+                    "templates, and on re-plans include ONLY remaining uncompleted files)."
                 ),
             },
             "steps": {
@@ -821,9 +822,11 @@ def build_planner_instructions(
     if replan_attempt > 0:
         lines.append(
             f"- [REPLAN ATTEMPT #{replan_attempt}] Executor reported a blocker or plan mismatch. "
-            "Review the `[Auto-Route Replan Report]` in the conversation, inspect files read-only if needed, "
-            "and either call `handoff_to_executor` with a revised plan or explain clearly to the user why "
-            "the task cannot proceed."
+            "Review the `[Auto-Route Replan Report]` in the conversation, inspect files read-only if needed: "
+            "if all requested workspace deliverables are already verified complete, answer the user directly "
+            "and finish WITHOUT calling `handoff_to_executor`; otherwise, either call `handoff_to_executor` "
+            "with ONLY remaining uncompleted workspace files in `target_files` (never re-list already-completed "
+            "files you instruct Executor not to rewrite) or explain clearly why the task cannot proceed."
         )
     return "\n".join(lines)
 

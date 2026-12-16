@@ -3234,7 +3234,9 @@ def test_is_mutating_tool_and_out_of_scope_ignore_session_scratch_paths(tmp_path
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    fake_scratch = tmp_path / ".pocket-agent" / "scratch" / "sess-1"
+    fake_user_dir = tmp_path / ".pocket-agent"
+    fake_scratch = fake_user_dir / "scratch" / "sess-1"
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: fake_user_dir)
     monkeypatch.setattr(
         "pocket_agent.system.paths.scratch_dir",
         lambda session_id=None, *, create=False: fake_scratch,
@@ -3319,4 +3321,83 @@ def test_is_mutating_tool_and_out_of_scope_ignore_session_scratch_paths(tmp_path
     nudge_msgs = " ".join(str(m.get("content", "")) for m in executor_eng.calls[2]["input_items"])
     assert "[系統落地稽核]" in nudge_msgs
     assert target.read_text(encoding="utf-8") == "x = 2\n"
+    assert scratch_note.read_text(encoding="utf-8") == "draft note\n"
     assert agent._last_loop_mutated_files == (str(target),)
+
+
+def test_auto_route_action_audit_ignores_scratch_template_targets(tmp_path, monkeypatch):
+    """落地稽核應略過會話暫存路徑與 `<session_id>` 沙盒模板，避免誤觸 Re-plan。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    fake_user_dir = tmp_path / ".pocket-agent"
+    fake_scratch = fake_user_dir / "scratch" / "sess-demo"
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: fake_user_dir)
+    monkeypatch.setattr(
+        "pocket_agent.system.paths.scratch_dir",
+        lambda session_id=None, *, create=False: fake_scratch,
+    )
+
+    tf_desc = HANDOFF_TO_EXECUTOR_SCHEMA["parameters"]["properties"]["target_files"]["description"]
+    assert "<session_id>" in tf_desc
+    assert "scratch" in tf_desc
+
+    replan_inst = build_planner_instructions(replan_attempt=1)
+    assert "WITHOUT calling `handoff_to_executor`" in replan_inst
+    assert "remaining uncompleted workspace files" in replan_inst
+    assert "write_to_file" not in replan_inst
+    assert "write_scratch_note" not in replan_inst
+
+    target = tmp_path / "demo.txt"
+    scratch_note = fake_scratch / "notes.md"
+    handoff_args = json.dumps(
+        {
+            "plan": f"Write {target} and record summary in session scratch notes.md.",
+            "target_files": [str(target), "~/.pocket-agent/scratch/<session_id>/notes.md"],
+            "steps": [f"Create {target}", "Write summary to session notes.md"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ]
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e1", "write_to_file"),
+                EventToolCallDone(
+                    "e1",
+                    "write_to_file",
+                    json.dumps({"path": str(target), "content": "hello auto-route"}),
+                ),
+            ],
+            [
+                EventToolCallStart("e2", "write_to_file"),
+                EventToolCallDone(
+                    "e2",
+                    "write_to_file",
+                    json.dumps({"path": str(scratch_note), "content": "step summary\n"}),
+                ),
+            ],
+            [EventText("已完成測試檔與筆記寫入。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+    agent.on_confirm = lambda _desc: True
+
+    _, reply, _ = asyncio.run(agent.chat("建立測試檔並寫入筆記"))
+    assert "已完成測試檔與筆記寫入" in reply
+    assert len(planner_eng.calls) == 1
+    assert len(executor_eng.calls) == 3
+    assert agent.last_turn_route_summary == "P→E"
+    assert target.read_text(encoding="utf-8") == "hello auto-route"
+    assert scratch_note.read_text(encoding="utf-8") == "step summary\n"
