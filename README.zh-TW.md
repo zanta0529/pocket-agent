@@ -337,7 +337,7 @@ flowchart TB
     subgraph Tools["🧰 工具與 MCP 擴充層"]
         ToolRegistry["<b>ToolRegistry 與 MCPManager</b><br/>統一派發 · 命名空間隔離 · 機密注入"]
         BuiltinTools["<b>內建工具</b><br/>檔案 · Shell · 網路 · 繪圖<br/>Doc/PDF/PPTX · RAG FTS5"]
-        MCPServers["<b>MCP 伺服器</b>（Stdio / SSE / HTTP）<br/>Browser · GitHub · SQLite/MySQL/MSSQL<br/>Memory · RHEL · Windows RDP · NetDiag"]
+        MCPServers["<b>MCP 伺服器</b>（Stdio / SSE / HTTP）<br/>Browser · GitHub · SQLite/MySQL/MSSQL/MongoDB<br/>Memory · RHEL · Windows RDP · NetDiag"]
         ToolRegistry --> BuiltinTools
         ToolRegistry --> MCPServers
     end
@@ -396,7 +396,7 @@ flowchart TB
 - **MCP (Model Context Protocol)**：完整支援 Stdio、SSE 與 Streamable HTTP，可於 `mcp_config.yaml` 透過 `enabled: true/false` 彈性切換啟動時載入的伺服器（省略預設為啟用），輕鬆掛載本機檔案系統、資料庫或遠端工具。隨附提供：
   - `browser_mcp.py`：純 Python 網頁自動化操作，直接沿用系統 Edge/Chrome，支援 CDP 連接與 Cookie 狀態繼承。
   - `github_mcp.py`：GitHub Issue / PR / Diff / Review / CI 檢索、範本感知 PR 建立與留言互動。
-  - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py`：本機與遠端資料庫結構探查與唯讀查詢。
+  - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py` / `mongodb_mcp.py`：本機與遠端資料庫結構探查、唯讀查詢（支援可選 `output_format` 結構化輸出與雙語排障提示），並支援 `--standalone` 供外部 MCP Client（如 Claude Desktop、Antigravity）獨立掛載。
   - `memory_mcp.py`：基於本機 JSON 的長期跨對話記憶檢索，召回時自動檢查工作區提及檔案雜湊與 Git `HEAD` 並發出過期警示。
   - `rhel_mcp.py`：遠端 Linux (RHEL) 主機 SSH 結構化唯讀巡檢與系統日誌診斷。
   - `win_rdp_mcp.py`：遠端 Windows 主機 RDP (Port 3389) 視覺控制與唯讀巡檢。

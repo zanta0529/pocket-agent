@@ -92,9 +92,11 @@ flowchart TB
         SQLiteMCP[sqlite_mcp.py SQLite 唯讀]
         MySQLMCP[mysql_mcp.py MySQL 唯讀]
         MSSQLMCP[mssql_mcp.py SQL Server 唯讀]
+        MongoDBMCP[mongodb_mcp.py MongoDB 唯讀]
         MemoryMCP[memory_mcp.py 跨對話記憶]
         RHELMCP[rhel_mcp.py RHEL 巡檢]
         WinRDPMCP[win_rdp_mcp.py Windows RDP]
+        NetDiagMCP[netdiag_mcp.py 網路舉證診斷]
     end
 
     Click --> CliFrontend
@@ -148,9 +150,11 @@ flowchart TB
     MCPManager --> SQLiteMCP
     MCPManager --> MySQLMCP
     MCPManager --> MSSQLMCP
+    MCPManager --> MongoDBMCP
     MCPManager --> MemoryMCP
     MCPManager --> RHELMCP
     MCPManager --> WinRDPMCP
+    MCPManager --> NetDiagMCP
 
     %% Data flow
     Config -.->|載入| Agent
@@ -177,7 +181,7 @@ flowchart TB
 | **ContextBudget (core/context_budget.py)**                 | 動態預算計算、工具輸出截斷/落盤、歷史壓縮觸發                                   | 保守估算 (3 chars/token), Spillover 整合                                                                        | `estimate_items()`, `compact()`, `snapshot()`, `truncate_tool_output()`               | Agent, Spillover, HistoryCompactor                        |
 | **HistoryCompactor (core/compaction.py)**                  | AI 摘要壓縮舊歷史，保留近 N 則訊息與成對工具呼叫                                | 單次無工具 LLM 呼叫, `find_safe_split_point()`                                                                  | `compact(history, keep_recent)`                                                       | ContextBudget, Engine                                     |
 | **Spillover (core/spillover.py)**                          | 巨量工具輸出落盤至沙盒，Context 僅注入頭尾預覽                                  | 工作區隔離 `~/.pocket-agent/workspaces/<slug>/scratch/outputs/`                                                 | `maybe_spillover(text, budget)`, `read_spillover(path)`                               | ContextBudget, Paths                                      |
-| **MCPManager (extensions/mcp.py)**                         | 多傳輸層 MCP 連線、工具命名空間、Secret Inject、Artifact 隔離、連線參數動態詢問 | Stdio/SSE/Streamable HTTP, OAuth 2.1 PKCE, KeyringTokenStorage                                                  | `start()`, `get_tools()`, `call_tool()`, `normalize_mcp_server_name()`                | 8 內建 MCP Server, Config, Auth                           |
+| **MCPManager (extensions/mcp.py)**                         | 多傳輸層 MCP 連線、工具命名空間、Secret Inject、Artifact 隔離、連線參數動態詢問 | Stdio/SSE/Streamable HTTP, OAuth 2.1 PKCE, KeyringTokenStorage                                                  | `start()`, `get_tools()`, `call_tool()`, `normalize_mcp_server_name()`                | 10 內建 MCP Server, Config, Auth                          |
 | **EngineFactory (engines/factory.py)**                     | 依 Provider 明確建立對應 Engine，避免 URL 推論                                  | `ENGINE_MAP` 註冊表, `create(provider, client, model)`                                                          | `create()` 回傳 `BaseEngine`                                                          | 4 Engine 實作, Providers                                  |
 | **OpenAIResponsesEngine (engines/openai_engine.py)**       | ChatGPT OAuth / OpenAI API 原生支援，Reasoning 內容解析                         | OpenAI SDK Responses API, `reasoning_content` 獨立欄位                                                          | `stream_chat()` 產出 `EventThinking`, `EventText`, `EventToolCallStart`, `EventUsage` | BaseEngine, OpenAI Provider                               |
 | **OllamaChatEngine (engines/ollama_engine.py)**            | 本地/雲端 Ollama，內建 `think` 標籤狀態機解析                                   | 狀態機串流解析, `think`/`thinking` 事件分離                                                                     | `stream_chat()` 統一事件格式                                                          | BaseEngine, Ollama Provider                               |
@@ -200,7 +204,7 @@ flowchart TB
 - **TUI 渲染**：Rich 15.0.0, prompt-toolkit 3.0.53
 - **HTTP 客戶端**：httpx 0.28.1 (HTTP/2), httpx2 2.16.0, curl-cffi 0.17.0
 - **資料驗證**：Pydantic 2.14.2, jsonschema 4.26.0
-- **資料庫**：SQLite3 (標準庫, FTS5), pymysql 1.2.3 (MCP only), pymssql 2.4.6 (MCP only)
+- **資料庫**：SQLite3 (標準庫, FTS5), pymysql 1.2.3 (MCP only), pymssql 2.4.6 (MCP only), pymongo (MCP only)
 - **序列化**：JSON (標準庫), YAML (PyYAML 6.0.3), msgpack (未使用)
 
 ### 4.2 基礎設施

@@ -337,7 +337,7 @@ flowchart TB
     subgraph Tools["🧰 Tools & MCP Layer"]
         ToolRegistry["<b>ToolRegistry & MCPManager</b><br/>Unified Dispatch · Namespace · Secret Inject"]
         BuiltinTools["<b>Built-in Tools</b><br/>FS · Shell · Web · Image<br/>Doc/PDF/PPTX · RAG FTS5"]
-        MCPServers["<b>MCP Servers</b> (Stdio / SSE / HTTP)<br/>Browser · GitHub · SQLite/MySQL/MSSQL<br/>Memory · RHEL · Windows RDP · NetDiag"]
+        MCPServers["<b>MCP Servers</b> (Stdio / SSE / HTTP)<br/>Browser · GitHub · SQLite/MySQL/MSSQL/MongoDB<br/>Memory · RHEL · Windows RDP · NetDiag"]
         ToolRegistry --> BuiltinTools
         ToolRegistry --> MCPServers
     end
@@ -396,7 +396,7 @@ flowchart TB
 - **MCP (Model Context Protocol)**: Full support for Stdio, SSE, and Streamable HTTP. You can flexibly toggle which servers load at startup via `enabled: true/false` in `mcp_config.yaml` (defaults to `true` when omitted) without commenting out configurations. Bundled MCP servers include:
   - `browser_mcp.py`: Pure-Python browser automation driving system Edge/Chrome with CDP and session reuse.
   - `github_mcp.py`: GitHub Issue / PR / Diff / Review / CI inspection, template-aware PR creation, and commenting.
-  - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py`: Read-only schema inspection and querying for local and remote databases.
+  - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py` / `mongodb_mcp.py`: Read-only schema inspection, querying (optional `output_format`: `text`/`jsonl`/`json`), bilingual troubleshooting hints, and `--standalone` mode for external MCP clients (e.g., Claude Desktop, Antigravity).
   - `memory_mcp.py`: Local JSON-based cross-session long-term memory search with workspace file-hash & Git `HEAD` staleness warnings on recall.
   - `rhel_mcp.py`: Structured read-only SSH diagnostics and log inspection for remote RHEL hosts.
   - `win_rdp_mcp.py`: Remote Windows RDP (Port 3389) visual control and read-only inspection.

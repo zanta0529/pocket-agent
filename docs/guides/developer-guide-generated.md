@@ -76,21 +76,27 @@ pocket-agent/
 │   ├── guides/                 # 使用指南
 │   └── research/               # 研究報告
 ├── mcp_servers/                # 內建 MCP 伺服器 (Stdio)
-│   ├── _shared/                # 跨伺服器共用基礎設施 (bootstrap/redaction/audit/tty/credentials/db_base)
-│   ├── sqlite/                 # SQLite 領域子套件 (sql_guard/adapter/server/tools/)
-│   ├── mysql/                  # MySQL/MariaDB 領域子套件 (sql_guard/adapter/server/tools/)
-│   ├── mssql/                  # SQL Server 領域子套件 (sql_guard/adapter/server/tools/)
-│   ├── github/                 # GitHub 領域子套件 (security/client/templates/server/tools/)
-│   ├── rhel/                   # RHEL SSH 領域子套件 (security/ssh_client/server/tools/)
-│   ├── win_rdp/                # Windows RDP 領域子套件 (security/win32_api/session/server/tools/)
+│   ├── _shared/                # 跨伺服器共用基礎設施 (bootstrap/redaction/audit/tty/credentials/db_base/locales)
+│   ├── sqlite/                 # SQLite 領域子套件 (sql_guard/adapter/server/tools/locales/)
+│   ├── mysql/                  # MySQL/MariaDB 領域子套件 (sql_guard/adapter/server/tools/locales/)
+│   ├── mssql/                  # SQL Server 領域子套件 (sql_guard/adapter/server/tools/locales/)
+│   ├── mongodb/                # MongoDB 領域子套件 (query_guard/serializer/adapter/server/tools/locales/)
+│   ├── github/                 # GitHub 領域子套件 (security/client/templates/server/tools/locales/)
+│   ├── rhel/                   # RHEL SSH 領域子套件 (security/ssh_client/server/tools/locales/)
+│   ├── win_rdp/                # Windows RDP 領域子套件 (security/win32_api/session/server/tools/locales/)
+│   ├── browser/                # 瀏覽器自動化領域子套件 (security/snapshot/prompt/session/server/tools/locales/)
+│   ├── netdiag/                # 網站與網路舉證診斷領域子套件 (policy/dns_adapter/tls_probe/http_probe/tools/locales/)
+│   ├── memory/                 # 長期記憶領域子套件 (security/store/server/tools/locales/)
 │   ├── sqlite_mcp.py           # SQLite 薄入口
 │   ├── mysql_mcp.py            # MySQL/MariaDB 薄入口
 │   ├── mssql_mcp.py            # SQL Server 薄入口
+│   ├── mongodb_mcp.py          # MongoDB 薄入口
 │   ├── github_mcp.py           # GitHub 薄入口
 │   ├── rhel_mcp.py             # RHEL 巡檢薄入口
 │   ├── win_rdp_mcp.py          # Windows RDP 薄入口
-│   ├── browser_mcp.py          # 瀏覽器自動化 (Playwright 輕量單檔)
-│   └── memory_mcp.py           # 跨對話記憶 (JSON 輕量單檔)
+│   ├── netdiag_mcp.py          # 網路舉證診斷薄入口
+│   ├── browser_mcp.py          # 瀏覽器自動化薄入口
+│   └── memory_mcp.py           # 跨對話記憶薄入口
 ├── scripts/                    # 開發工具腳本
 │   ├── check_imports.py        # 匯入完整性檢查
 │   └── convert_to_md.py        # 文件轉換
@@ -278,11 +284,11 @@ pocket-agent/
 
 ### 4.3 新增 MCP Server
 
-1. 在 `mcp_servers/` 建立 `<name>_mcp.py`
-2. 實作 `main()` 入口：`stdio_server` 為主傳輸層
-3. 使用 `_db_common.py` 共用基礎設施 (資料庫連線池、健康檢查)
+1. 在 `mcp_servers/` 建立領域子套件 `<domain>/` 與薄入口 `<name>_mcp.py`
+2. 透過 `mcp_servers._shared.create_mcp_server` 建立實例（如需支援 `--standalone` 跨工具獨立執行，同步設定 `hidden_params` 與 `ToolAnnotations`，並維持 1～3 句高資訊密度 docstring）
+3. 複用 `mcp_servers/_shared/`（如 `db_base.py` 資料庫守門／排障提示、`redaction.py`、`t()`）並在 `mcp_servers/<domain>/locales/{zh_TW,en_US}.json` 維護專屬語系
 4. 在 `mcp_config.example.yaml` 新增 server 範本 (`command`, `args`, `env`, `inject`, `safe_read_tools`)
-5. **安全**：唯讀查詢、受控健康診斷、SSH/RDP 雙軌驗證、密碼不落盤
+5. **安全**：唯讀查詢、受控健康診斷、SSH/RDP 雙軌驗證、密碼不落盤（詳見 [MCP 架構文件](../architecture/mcp-architecture.md)）
 6. 新增測試 `tests/test_<name>_mcp.py`
 
 ### 4.4 新增 CLI 指令
@@ -290,7 +296,7 @@ pocket-agent/
 1. 在 `frontend/cli/commands/` 建立新模組 (如 `new_command.py`)
 2. 實作 `CliCommand` Protocol: `async execute(ctx, args) -> CommandResult`
 3. 在 `CliCommandRegistry` (或 `_build_registry`) 註冊
-4. 支援多語系：`pocket_agent.system.i18n.t(key)`，更新 `locales/*.json`
+4. 支援多語系：`pocket_agent.system.i18n.t(key)`，更新 `src/pocket_agent/locales/<locale>/**/*.json`
 5. 新增測試 `tests/test_cli_commands.py`
 
 ### 4.5 新增子代理
@@ -320,11 +326,10 @@ pocket-agent/
 
 ### 5.3 多語系 (i18n) 開發規範
 
-- 所有使用者可見文字維護於 `src/pocket_agent/locales/*.json` (`zh_TW.json`, `en_US.json`)
-- 透過 `pocket_agent.system.i18n.t(key, **kwargs)` 讀取，**嚴禁寫死顯示文字**
-- 新增/調整文字時，**務必同步更新所有語系檔**
+- 主程式可見文字維護於 `src/pocket_agent/locales/<locale>/**/*.json`（透過 `pocket_agent.system.i18n.t(key, **kwargs)` 讀取）；各隨附 MCP 伺服器可見文字維護於自身套件的 `mcp_servers/<domain>/locales/<locale>.json`（透過 `mcp_servers._shared.t(key, **kwargs)` 讀取）
+- **嚴禁寫死顯示文字**或冗餘 `default` 文案；新增/調整文字時，**務必同步維持所有語系鍵值與 `{佔位符}` 完全對稱**
 - 不可翻譯：內部工具名稱、System Prompt、內部前綴比對邏輯、後台 logging
-- 獨立 MCP 伺服器：`try/except ImportError` 提供降級函式
+- `mcp_servers._shared.t()` 自行載入 `mcp_servers/*/locales/<locale>.json`：整合模式透過 `pocket_agent.system.i18n.get_locale()` 同步主程式語系，獨立模式則降級讀取 `POCKET_AGENT_LANG`／`zh_TW` 與 `MCP_LOCALES_DIR` 覆寫
 
 ### 5.4 上下文與草稿區
 

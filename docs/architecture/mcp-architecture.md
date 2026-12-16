@@ -99,7 +99,7 @@ Pocket Agent 的解決方案：
 
 所有隨附之 Stdio MCP 伺服器採用「**共用基礎設施（`_shared/`）＋ 領域子套件（`<domain>/`）＋ 頂層薄入口（`<name>_mcp.py`）**」三層設計：
 
-- **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與純鍵值降級 `t()`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy 與資料庫共用基底）。
+- **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與自行載入各套件 `locales/<lang>.json` 之 `t()`——整合模式透過 `get_locale()` 同步，獨立模式降級讀 `POCKET_AGENT_LANG`／`MCP_LOCALES_DIR`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy 與資料庫共用基底）。
 - **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`mongodb/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`、`memory/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar，或精簡伺服器直接於 `server.py` 註冊）／組裝器（`server.py`）切分職責。
 - **頂層薄入口（`*_mcp.py`）**：維持既有 `mcp_config.yaml` 與 `--internal-mcp-server`（`runpy.run_path`）之穩定啟動契約。
 
@@ -123,6 +123,24 @@ Pocket Agent 的解決方案：
      }
    }
    ```
+
+#### 未來支援外部 AI 代理工具（獨立打包與跨 Client 演進路線）
+
+若未來要將本專案 MCP 工具抽離或擴展至更多外部 AI 代理工具（如 Claude Desktop、Cursor、Antigravity、Windsurf 等），建議依序沿下列三個階段演進：
+
+1. **階段 1（現行已就緒：Bundle 內獨立模式）**：資料庫 MCP 已支援 `--standalone`／`MCP_STANDALONE=1`，由 `create_mcp_server()` 自動剝除 `hidden_params` 並注入標準 MCP `ToolAnnotations`；各 MCP 套件各自維護 `mcp_servers/<domain>/locales/{zh_TW,en_US}.json`；SQLite 獨立模式未設 `SQLITE_ALLOWED_DIRS` 時預設停用 `sqlite_switch_database`（fail-closed）。
+2. **階段 2（擴展其餘隨附 MCP 支援獨立模式）**：將 `github`、`rhel`、`win_rdp`、`browser`、`netdiag`、`memory` 依同一契約補齊三項能力：
+   - 宣告 `hidden_params` 與各工具 `ToolAnnotations`，並將原由 Pocket Agent 主程式把關的寫入確認與路徑授權改為環境變數白名單或 fail-closed。
+   - 缺漏必要連線參數或憑證時於非互動環境直接 fail-fast 回傳 `[CONN_AUTH]`／`[ERROR]`，不依賴主程式 `on_prompt_conn` 或互動 TTY。
+   - 嚴禁硬依賴 `src/pocket_agent/`：僅透過 `_shared/bootstrap.py` 可選匯入並於 `ImportError` 優雅降級，稽核日誌則降級寫入 `stderr` 或可設定路徑。
+3. **階段 3（抽離獨立套件／支援 `uvx` 與 PyPI 發行）**：當需要免 clone 本專案即可跨工具安裝時，於獨立 `pyproject.toml` 採「共享 `_shared` 核心 ＋ optional extras（如 `[mysql,mssql,mongodb]`）」或按領域分包發行，註冊 `console_scripts`（如 `pocket-mcp-mssql`、`pocket-mcp-mysql`、`pocket-mcp-sqlite`、`pocket-mcp-mongodb`），於打包設定納入各套件 `locales/*.json`，並保留本專案 `mcp_servers/<name>_mcp.py` 薄入口與 `--internal-mcp-server` 相容。
+
+跨 Client 互通檢查清單：
+
+1. **Stdio 契約**：`stdout` 僅輸出 JSON-RPC，日誌與診斷訊息一律輸出至 `stderr`，且絕不讀取 `stdin` 作互動輸入。
+2. **無主程式環境啟動**：在未安裝 `pocket-agent` 主套件的乾淨虛擬環境中可正常啟動，且 `t()` 能正常載入 `zh_TW`／`en_US` 翻譯。
+3. **Schema 與權限邊界**：憑證僅由環境變數注入、不暴露於公開 Tool Schema，並附完整 `ToolAnnotations`（`readOnlyHint`／`destructiveHint`／`openWorldHint`）。
+4. **SDK 與版本相容測試**：測試覆蓋目標 Python 版本與 `mcp` SDK v1／v2（同時相容 camelCase 與 Pydantic snake_case 屬性）。
 
 > 各類 MCP 伺服器、原生工具與 `run_command` 沙盒的執行位置差異，請參閱：[執行邊界與安全隔離對照](../guides/cli-usage-limitations.md#執行邊界與安全隔離對照-execution--isolation-boundaries)。
 
@@ -264,6 +282,7 @@ Pocket Agent 的解決方案：
 | `DB_PATH`                  | 彈性        | `""`   | 目標 SQLite 資料庫檔案的絕對或相對路徑（例如 `dev.db`）；留空或省略時於首次呼叫工具時互動詢問並快取於記憶體。 |
 | `SQLITE_QUERY_TIMEOUT_SEC` | 選填        | `"15"` | 單次查詢 `progress_handler` 逾時秒數（`1` ~ `120`）。                                                         |
 | `SQLITE_BUSY_TIMEOUT_SEC`  | 選填        | `"5"`  | 開啟唯讀連線之鎖等待逾時秒數（`1` ~ `30`）。                                                                  |
+| `SQLITE_ALLOWED_DIRS`      | 選填        | `""`   | 僅於 `--standalone`／`MCP_STANDALONE=1` 獨立模式生效，以系統路徑分隔符號分隔允許切換的目錄白名單；留空時基於安全考量預設停用 `sqlite_switch_database`。 |
 
 ---
 
