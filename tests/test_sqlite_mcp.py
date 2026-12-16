@@ -853,3 +853,89 @@ def test_sqlite_inspect_health_stat1_summary_stale_and_low_cardinality(tmp_path,
     stale_out = sqlite_mcp.sqlite_inspect_health(db_path=str(db_file))
     assert "最佳化統計 (sqlite_stat1): 部分覆蓋" in stale_out
     assert "[Stale ANALYZE]" in stale_out
+
+
+def test_sqlite_output_format_and_friendly_errors(tmp_path, monkeypatch):
+    import json
+
+    db_file = _create_sample_db(tmp_path / "sample.db")
+    out_jl = sqlite_mcp.sqlite_run_select_query(
+        "SELECT id, username, password_hash FROM users;",
+        output_format="jsonl",
+        db_path=str(db_file),
+    )
+    assert json.loads(out_jl) == {"id": 1, "username": "admin", "password_hash": "[REDACTED]"}
+
+    out_js = sqlite_mcp.sqlite_run_select_query(
+        "SELECT id, username FROM users;",
+        output_format="json",
+        db_path=str(db_file),
+    )
+    assert json.loads(out_js)["rows"] == [[1, "admin"]]
+
+    bad_fmt = sqlite_mcp.sqlite_run_select_query("SELECT 1;", output_format="csv", db_path=str(db_file))
+    assert bad_fmt.startswith("[ERROR]")
+
+    not_db = tmp_path / "not_a_db.txt"
+    not_db.write_text("plain text content", encoding="utf-8")
+    err_not_db = sqlite_mcp.sqlite_run_select_query("SELECT 1;", db_path=str(not_db))
+    assert err_not_db.startswith("[ERROR]")
+    assert "SQLCipher" in err_not_db
+
+    def _raise_locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sqlite_adapter.sqlite3, "connect", _raise_locked)
+    err_locked = sqlite_mcp.sqlite_run_select_query("SELECT 1;", db_path=str(db_file))
+    assert err_locked.startswith("[ERROR]")
+    assert "SQLITE_BUSY_TIMEOUT_SEC" in err_locked
+
+
+def test_sqlite_standalone_strips_db_path_annotations_and_allowed_dirs(tmp_path, monkeypatch):
+    from mcp_servers.sqlite.server import build_sqlite_server
+
+    server = build_sqlite_server(standalone=True)
+    tools = asyncio.run(server.list_tools())
+    by_name = {tool.name: tool for tool in tools}
+
+    def _tool_props(tool: object) -> dict:
+        schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None) or {}
+        return schema.get("properties") or {}
+
+    def _hint(ann: object, snake: str, camel: str) -> object:
+        val = getattr(ann, snake, None)
+        return val if val is not None else getattr(ann, camel, None)
+
+    assert len(by_name) == 10
+    for tool in tools:
+        props = _tool_props(tool)
+        assert "db_path" not in props
+    assert _hint(by_name["sqlite_run_select_query"].annotations, "read_only_hint", "readOnlyHint") is True
+    assert _hint(by_name["sqlite_run_select_query"].annotations, "open_world_hint", "openWorldHint") is False
+    assert _hint(by_name["sqlite_switch_database"].annotations, "read_only_hint", "readOnlyHint") is False
+
+    allowed_dir = tmp_path / "allowed"
+    denied_dir = tmp_path / "denied"
+    allowed_dir.mkdir()
+    denied_dir.mkdir()
+    allowed_db = _create_sample_db(allowed_dir / "ok.db")
+    denied_db = _create_other_db(denied_dir / "no.db")
+
+    # 1. 獨立模式下未設定 SQLITE_ALLOWED_DIRS：一律阻擋切換
+    monkeypatch.setenv("MCP_STANDALONE", "1")
+    monkeypatch.delenv("SQLITE_ALLOWED_DIRS", raising=False)
+    blocked_unset = sqlite_mcp.sqlite_switch_database(str(allowed_db))
+    assert blocked_unset.startswith("[ERROR]")
+    assert "SQLITE_ALLOWED_DIRS" in blocked_unset
+
+    # 2. 設定 SQLITE_ALLOWED_DIRS：白名單內放行、白名單外阻擋
+    monkeypatch.setenv("SQLITE_ALLOWED_DIRS", str(allowed_dir))
+    assert sqlite_mcp.sqlite_switch_database(str(allowed_db)).startswith("[SUCCESS]")
+    blocked_outside = sqlite_mcp.sqlite_switch_database(str(denied_db))
+    assert blocked_outside.startswith("[ERROR]")
+    assert "SQLITE_ALLOWED_DIRS" in blocked_outside
+
+    # 3. 非獨立模式且未設白名單：維持既有行為
+    monkeypatch.delenv("MCP_STANDALONE", raising=False)
+    monkeypatch.delenv("SQLITE_ALLOWED_DIRS", raising=False)
+    assert sqlite_mcp.sqlite_switch_database(str(denied_db)).startswith("[SUCCESS]")

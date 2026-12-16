@@ -25,7 +25,7 @@ def mssql_list_databases(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """列出遠端 Microsoft SQL Server 伺服器上所有狀態為 ONLINE 的資料庫清單"""
+    """列出遠端 Microsoft SQL Server 上所有狀態為 ONLINE 的資料庫清單（跨庫探索第一步）。"""
     sql = "SELECT name FROM sys.databases WHERE state_desc = 'ONLINE' ORDER BY name;"
 
     def _run(conn: Any, _target_db: str, target: str) -> str:
@@ -60,7 +60,10 @@ def mssql_list_tables(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """列出遠端 Microsoft SQL Server 目標資料庫中的所有非系統資料表與檢視表"""
+    """列出 Microsoft SQL Server 目標資料庫中的非系統資料表與檢視表清單。
+
+    database 選填，留空時查詢預設連線資料庫之物件。
+    """
     explicit_db = clean_param(database)
     if explicit_db:
         try:
@@ -198,7 +201,10 @@ def mssql_describe_schema(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """顯示指定 SQL Server 資料表的 Schema（欄位、型別、主鍵、IDENTITY、註解、含 INCLUDE 之索引與外鍵）"""
+    """顯示 SQL Server 資料表 Schema（欄位精度、主鍵、IDENTITY、註解、INCLUDE 索引與外鍵）。
+
+    table_name 支援 table、schema.table 或 db.schema.table（預設 schema 為 dbo），亦可另傳 database。
+    """
     clean_name = (table_name or "").strip().strip("'\"`[]")
     if not clean_name:
         return format_mssql_error(
@@ -340,7 +346,10 @@ def mssql_get_object_definition(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """唯讀取得 View／Stored Procedure／Function／Trigger 的 T-SQL 定義或資料表完整結構 DDL 摘要"""
+    """唯讀取得 View／Stored Procedure／Function／Trigger 的 T-SQL 定義或資料表結構摘要。
+
+    object_name 支援 obj、schema.obj 或 db.schema.obj（預設 schema 為 dbo），亦可另傳 database。
+    """
     clean_name = (object_name or "").strip().strip("'\"`[]")
     if not clean_name:
         return format_mssql_error(

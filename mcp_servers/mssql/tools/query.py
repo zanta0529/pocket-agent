@@ -7,6 +7,7 @@ from mcp_servers._shared import (
     ConnAuthError,
     stream_query_results,
     t,
+    validate_output_format,
 )
 from mcp_servers.mssql.adapter import MSSQL_ADAPTER
 from mcp_servers.mssql.sql_guard import MSSQL_SQL_GUARD
@@ -17,14 +18,20 @@ MAX_OUTPUT_CHARS = CONSTANTS.max_output_chars
 
 def mssql_run_select_query(
     query: str,
+    output_format: str = "text",
     mssql_host: str = "",
     mssql_port: str = "",
     mssql_user: str = "",
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """於遠端 Microsoft SQL Server 執行唯讀的 SELECT 或 WITH 查詢 (具備串流防爆與機密欄位遮罩)"""
+    """於遠端 Microsoft SQL Server 執行單一唯讀 SELECT 或 WITH 查詢（具備串流防爆與機密遮罩）。
+
+    不確定結構時請先呼叫 mssql_list_tables／mssql_describe_schema；建議加 TOP／WHERE 避免截斷。
+    output_format 支援 text（預設）、jsonl 或 json。
+    """
     try:
+        fmt = validate_output_format(output_format)
         clean_query = MSSQL_SQL_GUARD.validate_select(query)
     except ValueError as exc:
         return format_mssql_error(
@@ -44,7 +51,7 @@ def mssql_run_select_query(
         audit_target = MSSQL_ADAPTER.format_audit_target(mssql_host, mssql_port, mssql_user, mssql_database)
         cursor = MSSQL_ADAPTER.open_streaming_cursor(conn)
         cursor.execute(clean_query)
-        res = stream_query_results(cursor, max_chars=MAX_OUTPUT_CHARS)
+        res = stream_query_results(cursor, max_chars=MAX_OUTPUT_CHARS, output_format=fmt)
         stream_completed = res.stream_completed
         MSSQL_ADAPTER.audit.log(
             "mssql_run_select_query",
@@ -107,7 +114,10 @@ def mssql_explain_query(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """透過 SET SHOWPLAN_TEXT ON 取得純編譯期預估執行計畫（絕不實際執行查詢）"""
+    """透過 SET SHOWPLAN_TEXT ON 取得純編譯期預估執行計畫，並標記 Table Scan／Key Lookup 警訊。
+
+    絕不實際執行查詢；query 僅接受單一 SELECT 或 WITH 語句。
+    """
     try:
         clean_query = MSSQL_SQL_GUARD.validate_select(query)
     except ValueError as exc:

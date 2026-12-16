@@ -92,7 +92,7 @@ servers:
 
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
-| `mssql_run_select_query` | 是 | 執行單一唯讀 `SELECT`／`WITH` 查詢（串流防爆、截斷即呼叫 `cursor.cancel()` 中止與機密欄位遮罩） | `query`（必填） |
+| `mssql_run_select_query` | 是 | 執行單一唯讀 `SELECT`／`WITH` 查詢（串流防爆、截斷即呼叫 `cursor.cancel()` 中止與機密欄位遮罩） | `query`（必填）、`output_format`（`text`/`jsonl`/`json`） |
 | `mssql_explain_query` | 是 | 以 `SET SHOWPLAN_TEXT ON` 取得純編譯期預估計畫（絕不實際執行查詢），自動標記 `Table Scan`、`Key Lookup` 與 `Sort` 警訊 | `query`（必填） |
 
 ### 3. 健康巡檢與缺索引建議
@@ -128,3 +128,28 @@ servers:
 1. **唯讀隔離、雙驅動逾時與鎖等待熔斷**：連線後強制設定 `ApplicationIntent=ReadOnly`（`pyodbc`）、`conn.timeout = query_timeout`（修復 `pyodbc` 查詢無限等待）、`SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;` 與 `SET LOCK_TIMEOUT`（防範遭線上 DDL `Sch-M` 鎖卡死）；大查詢截斷時呼叫 `cursor.cancel()` 直接中斷連線，絕不 `commit()`。
 2. **T-SQL 雙軌字面值遮罩與防鎖／防探測**：`MssqlSqlGuard` 支援巢狀 `/* */` 註解驗證、`[...]`／`"..."` 識別字與字串常值遮蔽骨架，阻擋 `EXEC`／`OPENROWSET`／`INTO`／`WAITFOR`、資料表強鎖提示（`UPDLOCK`、`XLOCK`、`TABLOCKX`、`HOLDLOCK`）與檔案系統 TVF（`dm_os_enumerate_filesystem`、`fn_get_audit_file`），同時避免字串內的 `;` 或關鍵字遭誤攔。
 3. **全面遮罩與權限優雅降級**：敏感欄位整欄遮罩為 `[REDACTED]`，`COLUMN_DEFAULT`、`MS_Description`、T-SQL 定義、活動查詢片段與錯誤訊息皆經 `DefaultRedactionPolicy` 清洗；缺少 `VIEW DATABASE STATE`、`VIEW SERVER STATE` 或 `msdb` 權限時精準降級或友善回報（不清除已快取憑證），所有操作皆寫入 `agent.log` 的 `[AUDIT] [MCP:mssql]` 紀錄。
+
+---
+
+## 獨立供外部 MCP Client（Claude／Antigravity）使用
+
+加入 `--standalone`（或設定 `MCP_STANDALONE=1`）即可從公開 Tool Schema 自動剝除 `mssql_*` 連線與密碼參數、改由 `env` 讀取，並附帶標準 MCP `ToolAnnotations`：
+
+```json
+{
+  "mcpServers": {
+    "mssql": {
+      "command": "python",
+      "args": ["D:/path/to/pocket-agent/mcp_servers/mssql_mcp.py", "--standalone"],
+      "env": {
+        "MSSQL_HOST": "127.0.0.1",
+        "MSSQL_PORT": "1433",
+        "MSSQL_USER": "readonly_user",
+        "MSSQL_PASSWORD": "your-password",
+        "MSSQL_DATABASE": "erp_db",
+        "POCKET_AGENT_LANG": "zh_TW"
+      }
+    }
+  }
+}
+```

@@ -80,7 +80,10 @@ def mysql_inspect_health(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """檢視遠端 MySQL/MariaDB 資料庫或指定資料表的結構與空間健康狀態（零鎖表 INFORMATION_SCHEMA 巡檢）"""
+    """零鎖定巡檢 MySQL／MariaDB 資料庫或資料表的結構、碎片與冗餘索引健康狀態。
+
+    database 與 table_name 皆選填（支援 schema.table），留空時巡檢所有使用者資料庫。
+    """
     try:
         explicit_schema, target_table = parse_mysql_target(table_name, database)
     except ValueError as exc:
@@ -286,7 +289,10 @@ def mysql_check_table(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """對指定 MySQL/MariaDB 單一資料表執行輕量級 CHECK TABLE 檢查（僅限 QUICK/FAST，具 2GB 容量保護）"""
+    """對單一 MySQL／MariaDB 資料表執行輕量 CHECK TABLE 檢查（受 2 GB 容量熔斷保護）。
+
+    必須指定目標資料庫（透過 database 參數或 schema.table）；check_mode 僅限 QUICK（預設）或 FAST。
+    """
     clean_name = (table_name or "").strip().strip("'\"`")
     if not clean_name:
         return format_mysql_error(

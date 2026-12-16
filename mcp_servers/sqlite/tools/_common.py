@@ -7,12 +7,13 @@ from typing import Any
 from mcp_servers._shared import (
     DEFAULT_REDACTION_POLICY,
     ConnAuthError,
+    append_error_hint,
     t,
 )
 from mcp_servers._shared import (
     truncate_text as truncate_text,
 )
-from mcp_servers.sqlite.adapter import SQLITE_ADAPTER, get_query_timeout_sec
+from mcp_servers.sqlite.adapter import SQLITE_ADAPTER, SQLITE_ERROR_HINTS, get_query_timeout_sec
 
 _SHADOW_SUFFIXES = (
     "_data",
@@ -96,7 +97,8 @@ def format_sqlite_error(
 
     SQLITE_ADAPTER.audit.log(tool_name, sql, target=target, status=status, detail=safe_err)
     if message_key and not isinstance(exc, ConnAuthError):
-        return f"[ERROR] {t(message_key, error=safe_err)}"
+        msg = append_error_hint(t(message_key, error=safe_err), safe_err, SQLITE_ERROR_HINTS)
+        return f"[ERROR] {msg}"
     if safe_err.startswith("[ERROR]"):
         return safe_err
     return f"[ERROR] {safe_err}"

@@ -89,7 +89,7 @@ servers:
 
 | 工具名稱 | 建議列入 `safe_read_tools` | 用途說明 | 主要參數 |
 | :--- | :--- | :--- | :--- |
-| `mysql_run_select_query` | 是 | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（Unbuffered 串流防爆、截斷即時中止連線與敏感欄位遮罩） | `query`（必填） |
+| `mysql_run_select_query` | 是 | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（Unbuffered 串流防爆、截斷即時中止連線與敏感欄位遮罩） | `query`（必填）、`output_format`（`text`/`jsonl`/`json`） |
 | `mysql_explain_query` | 是 | 分析純 `SELECT`／`WITH` 的執行計畫（支援 `TRADITIONAL`／`JSON`／`TREE`，禁止 `ANALYZE`），並自動標記 `type=ALL`、`Using filesort`、`Using temporary` 與 `key=NULL` | `query`（必填）、`explain_format`（預設 `"TRADITIONAL"`） |
 
 ### 3. 健康巡檢與表完整性檢查
@@ -126,3 +126,28 @@ servers:
 1. **交易層與查詢層雙重唯讀**：每次連線立即設定 `SET SESSION TRANSACTION READ ONLY;`、`SET SESSION MAX_EXECUTION_TIME = ...;`（MariaDB 降級 `max_statement_time`）與 `START TRANSACTION READ ONLY;`，且於 `finally` 強制 `rollback()` 與 `close()`，絕不 `commit()`。
 2. **字面值感知 SQL 防護與串流熔斷**：`MysqlSqlGuard` 透過引號狀態機移除註解並遮蔽字串字面值骨架，防範 `INTO OUTFILE`、`LOAD_FILE()`、`FOR UPDATE`/`FOR SHARE`、`SLEEP()`、`WAIT_FOR_EXECUTED_GTID_SET()`、可執行註解（`/*!...*/`）與多重語句注入，同時避免對字串內的 `;` 或關鍵字產生誤殺；`SELECT` 採 `SSCursor`／`buffered=False` 分批串流，超過 `12,000` 字元立即截斷並中斷底層連線。
 3. **全面遮罩、權限隔離與集中稽核**：敏感欄位（`password`、`token`、`secret` 等）整欄遮罩為 `[REDACTED]`，其餘欄位、`COLUMN_DEFAULT`、`COLUMN_COMMENT`、`PROCESSLIST.INFO` 與錯誤訊息皆經 `DefaultRedactionPolicy` 清洗；複寫狀態嚴格白名單排除來源帳號／主機／憑證欄位，所有操作均寫入 `agent.log` 的 `[AUDIT] [MCP:mysql]` 紀錄。
+
+---
+
+## 獨立供外部 MCP Client（Claude／Antigravity）使用
+
+加入 `--standalone`（或設定 `MCP_STANDALONE=1`）即可從公開 Tool Schema 自動剝除 `mysql_*` 連線與密碼參數、改由 `env` 讀取，並附帶標準 MCP `ToolAnnotations`：
+
+```json
+{
+  "mcpServers": {
+    "mysql": {
+      "command": "python",
+      "args": ["D:/path/to/pocket-agent/mcp_servers/mysql_mcp.py", "--standalone"],
+      "env": {
+        "MYSQL_HOST": "127.0.0.1",
+        "MYSQL_PORT": "3306",
+        "MYSQL_USER": "readonly_user",
+        "MYSQL_PASSWORD": "your-password",
+        "MYSQL_DATABASE": "app_db",
+        "POCKET_AGENT_LANG": "zh_TW"
+      }
+    }
+  }
+}
+```

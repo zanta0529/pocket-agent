@@ -119,7 +119,10 @@ def mssql_inspect_health(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """檢視遠端 SQL Server 資料庫或資料表的結構、空間、索引與約束健康狀態（零鎖定 DMV 巡檢）"""
+    """零鎖定 DMV 巡檢 SQL Server 資料庫或資料表的空間、Heap 表、停用索引與約束健康狀態。
+
+    database 與 table_name 皆選填（支援 schema.table／db.schema.table），無 DMV 權限時自動降級。
+    """
     try:
         explicit_db, target_schema, target_table = parse_mssql_target(table_name, database)
     except ValueError as exc:
@@ -336,7 +339,7 @@ def mssql_inspect_health(
                 max_val = _mssql_int_type_max(tp_name)
                 try:
                     cur_val = int(last_val)
-                except TypeError, ValueError:
+                except (TypeError, ValueError) as _:
                     cur_val = 0
                 if max_val and cur_val > 0:
                     ratio = cur_val / max_val
@@ -405,7 +408,10 @@ def mssql_inspect_missing_indexes(
     mssql_password: str = "",
     mssql_database: str = "",
 ) -> str:
-    """查詢 SQL Server 缺索引 DMV 建議清單（依預估影響分數排序，零鎖定唯讀）"""
+    """查詢 SQL Server 缺索引 DMV 建議清單（依預估影響分數排序，零鎖定唯讀）。
+
+    database 選填（留空查全實例）；top_n 範圍為 1～50（預設 20）。
+    """
     try:
         valid_top = validate_positive_int(top_n, "top_n", max_val=CONSTANTS.mssql_missing_index_max_top)
     except ValueError:

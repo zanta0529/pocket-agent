@@ -146,6 +146,7 @@ def test_t_accepts_key_in_kwargs():
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _LOCALES_DIR = _REPO_ROOT / "src" / "pocket_agent" / "locales"
+_MCP_SERVERS_DIR = _REPO_ROOT / "mcp_servers"
 _DYNAMIC_KEY_PREFIXES: tuple[str, ...] = (
     "commands.",
     "quota.rl_metric_",
@@ -205,17 +206,34 @@ def _load_locale_tree_strict(locale_dir: Path) -> dict[str, Any]:
     return merged
 
 
-def _iter_source_py_files() -> list[Path]:
-    files: list[Path] = []
-    for root_name in ("src", "mcp_servers"):
-        root = _REPO_ROOT / root_name
-        if not root.is_dir():
+def _iter_py_files_under(root_name: str) -> list[Path]:
+    root = _REPO_ROOT / root_name
+    if not root.is_dir():
+        return []
+    return [path for path in sorted(root.rglob("*.py")) if "__pycache__" not in path.parts]
+
+
+def _iter_mcp_locale_dirs() -> list[Path]:
+    return [path for path in sorted(_MCP_SERVERS_DIR.glob("*/locales")) if path.is_dir()]
+
+
+def _load_mcp_locale_flat(lang: str) -> dict[str, str]:
+    merged: dict[str, Any] = {}
+    seen_sources: dict[str, str] = {}
+    for locales_dir in _iter_mcp_locale_dirs():
+        json_path = locales_dir / f"{lang}.json"
+        if not json_path.is_file():
             continue
-        for path in sorted(root.rglob("*.py")):
-            if "__pycache__" in path.parts:
-                continue
-            files.append(path)
-    return files
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        rel = json_path.relative_to(_REPO_ROOT).as_posix()
+        assert isinstance(data, dict), f"{rel} root must be a JSON object"
+        for namespace, section in data.items():
+            assert namespace not in seen_sources, (
+                f"Duplicate top-level MCP namespace '{namespace}' in {rel}: conflicts with {seen_sources[namespace]}"
+            )
+            seen_sources[namespace] = rel
+            merged[namespace] = section
+    return _flatten_locale_keys(merged)
 
 
 def test_locale_directory_structure_symmetric():
@@ -292,38 +310,73 @@ def test_load_locale_merges_subdirs_and_warns_on_duplicate_namespace(tmp_path, m
     assert any("Duplicate top-level namespace" in rec.message and "ns1" in rec.message for rec in caplog.records)
 
 
+def test_mcp_locale_files_symmetric_and_placeholders_aligned():
+    """驗證各 MCP 套件專屬 locales/{zh_TW,en_US}.json 完整對稱、佔位符一致，且主程式 mcp/ 已清空。"""
+    mcp_locale_dirs = _iter_mcp_locale_dirs()
+    assert mcp_locale_dirs, "Expected at least one mcp_servers/<domain>/locales directory"
+
+    for locales_dir in mcp_locale_dirs:
+        rel_dir = locales_dir.relative_to(_REPO_ROOT).as_posix()
+        json_names = sorted(p.name for p in locales_dir.glob("*.json") if p.is_file())
+        assert json_names == ["en_US.json", "zh_TW.json"], (
+            f"{rel_dir} must contain only en_US.json and zh_TW.json, got {json_names}"
+        )
+        zh_flat = _flatten_locale_keys(json.loads((locales_dir / "zh_TW.json").read_text(encoding="utf-8")))
+        en_flat = _flatten_locale_keys(json.loads((locales_dir / "en_US.json").read_text(encoding="utf-8")))
+        assert set(zh_flat) == set(en_flat), (
+            f"{rel_dir} key mismatch: missing={sorted(set(zh_flat) - set(en_flat))}, "
+            f"extra={sorted(set(en_flat) - set(zh_flat))}"
+        )
+        for key, zh_val in zh_flat.items():
+            assert _extract_format_fields(zh_val) == _extract_format_fields(en_flat[key]), (
+                f"{rel_dir} placeholder mismatch at '{key}'"
+            )
+
+    for lang in ("zh_TW", "en_US"):
+        legacy_mcp_dir = _LOCALES_DIR / lang / "mcp"
+        if legacy_mcp_dir.is_dir():
+            leftover = [p.name for p in legacy_mcp_dir.rglob("*.json")]
+            assert not leftover, f"Legacy MCP locale files still exist under {legacy_mcp_dir}: {leftover}"
+
+
 def test_all_literal_t_calls_exist_in_locales():
-    """以 AST 掃描 src/ 與 mcp_servers/ 中所有字面 t('...') 呼叫，確保無缺鍵或拼寫錯誤。"""
-    base_flat = _flatten_locale_keys(_load_locale_tree_strict(_LOCALES_DIR / "zh_TW"))
+    """以 AST 分別掃描 src/ 與 mcp_servers/ 中所有字面 t('...') 呼叫，確保無缺鍵或拼寫錯誤。"""
+    src_flat = _flatten_locale_keys(_load_locale_tree_strict(_LOCALES_DIR / "zh_TW"))
+    mcp_flat = _load_mcp_locale_flat("zh_TW")
     missing_calls: list[str] = []
 
-    for py_file in _iter_source_py_files():
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        rel = py_file.relative_to(_REPO_ROOT).as_posix()
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if not (isinstance(node.func, ast.Name) and node.func.id == "t"):
-                continue
-            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                key = node.args[0].value
-                if key not in base_flat:
-                    missing_calls.append(f"{rel}:{node.lineno} -> {key}")
+    for root_name, target_flat in (("src", src_flat), ("mcp_servers", mcp_flat)):
+        for py_file in _iter_py_files_under(root_name):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            rel = py_file.relative_to(_REPO_ROOT).as_posix()
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if not (isinstance(node.func, ast.Name) and node.func.id == "t"):
+                    continue
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    key = node.args[0].value
+                    if key not in target_flat:
+                        missing_calls.append(f"{rel}:{node.lineno} -> {key}")
 
     assert not missing_calls, "Missing i18n keys referenced by t(...):\n" + "\n".join(missing_calls)
 
 
 def test_no_orphan_locale_keys():
-    """以 AST 掃描 src/ 與 mcp_servers/ 中的字串常數，偵測未被引用的孤兒語系鍵。"""
-    base_flat = _flatten_locale_keys(_load_locale_tree_strict(_LOCALES_DIR / "zh_TW"))
-    referenced: set[str] = set()
+    """以 AST 分別掃描 src/ 與 mcp_servers/ 中的字串常數，偵測未被引用的孤兒語系鍵。"""
+    src_flat = _flatten_locale_keys(_load_locale_tree_strict(_LOCALES_DIR / "zh_TW"))
+    mcp_flat = _load_mcp_locale_flat("zh_TW")
 
-    for py_file in _iter_source_py_files():
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if node.value in base_flat:
+    def _find_orphans(root_name: str, flat: dict[str, str]) -> list[str]:
+        referenced: set[str] = set()
+        for py_file in _iter_py_files_under(root_name):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in flat:
                     referenced.add(node.value)
+        return sorted(k for k in flat if k not in referenced and not k.startswith(_DYNAMIC_KEY_PREFIXES))
 
-    orphans = sorted(k for k in base_flat if k not in referenced and not k.startswith(_DYNAMIC_KEY_PREFIXES))
-    assert not orphans, f"Orphan locale keys found ({len(orphans)}): {orphans}"
+    src_orphans = _find_orphans("src", src_flat)
+    mcp_orphans = _find_orphans("mcp_servers", mcp_flat)
+    assert not src_orphans, f"Orphan src locale keys found ({len(src_orphans)}): {src_orphans}"
+    assert not mcp_orphans, f"Orphan MCP locale keys found ({len(mcp_orphans)}): {mcp_orphans}"

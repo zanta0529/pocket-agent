@@ -71,7 +71,7 @@ def mysql_server_status(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """唯讀查詢遠端 MySQL/MariaDB 伺服器版本、Uptime、連線數水位、Buffer Pool 命中率與唯讀狀態"""
+    """唯讀查詢 MySQL／MariaDB 伺服器版本、Uptime、連線水位、Buffer Pool 命中率與唯讀狀態。"""
 
     def _run(conn: Any, _target_schema: str, target: str) -> str:
         cursor = conn.cursor()
@@ -149,7 +149,10 @@ def mysql_inspect_processlist(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """唯讀探查 INFORMATION_SCHEMA.PROCESSLIST 長時間查詢與鎖等待（INFO 經機密遮罩且限長 200 字元）"""
+    """唯讀探查 INFORMATION_SCHEMA.PROCESSLIST 活動查詢與鎖等待（SQL 經遮罩且限長 200 字元）。
+
+    only_active=True（預設）排除 Sleep 連線；min_time_sec（秒，預設 0）過濾執行時間。
+    """
     if isinstance(min_time_sec, bool) or not isinstance(min_time_sec, int) or min_time_sec < 0:
         return format_mysql_error(
             "mysql_inspect_processlist",
@@ -225,7 +228,7 @@ def mysql_replication_status(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """唯讀查詢主從複寫狀態（僅採白名單健康欄位，嚴格排除來源帳號、密碼與主機憑證）"""
+    """唯讀查詢主從複寫狀態（僅回傳白名單健康欄位，排除來源帳號、密碼與主機憑證）。"""
 
     def _run(conn: Any, _target_schema: str, target: str) -> str:
         cursor = conn.cursor()

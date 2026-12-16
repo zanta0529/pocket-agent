@@ -7,6 +7,7 @@ from mcp_servers._shared import (
     ConnAuthError,
     stream_query_results,
     t,
+    validate_output_format,
 )
 from mcp_servers.mysql.adapter import MYSQL_ADAPTER
 from mcp_servers.mysql.sql_guard import MYSQL_SQL_GUARD
@@ -19,14 +20,20 @@ _VALID_EXPLAIN_FORMATS = frozenset({"TRADITIONAL", "JSON", "TREE"})
 
 def mysql_run_select_query(
     query: str,
+    output_format: str = "text",
     mysql_host: str = "",
     mysql_port: str = "",
     mysql_user: str = "",
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """於遠端 MySQL/MariaDB 執行唯讀的 SELECT 或 WITH 查詢 (具備串流防爆與機密欄位遮罩)"""
+    """於遠端 MySQL／MariaDB 執行單一唯讀 SELECT、WITH 或 EXPLAIN 查詢（具備串流防爆與機密遮罩）。
+
+    不確定結構時請先呼叫 mysql_list_tables／mysql_describe_schema；建議加 WHERE／LIMIT 避免截斷。
+    output_format 支援 text（預設）、jsonl 或 json。
+    """
     try:
+        fmt = validate_output_format(output_format)
         clean_query = MYSQL_SQL_GUARD.validate_select(query)
     except ValueError as exc:
         return format_mysql_error(
@@ -47,7 +54,7 @@ def mysql_run_select_query(
         cursor = MYSQL_ADAPTER.open_streaming_cursor(conn)
         cursor.execute(clean_query)
 
-        res = stream_query_results(cursor, max_chars=MAX_OUTPUT_CHARS)
+        res = stream_query_results(cursor, max_chars=MAX_OUTPUT_CHARS, output_format=fmt)
         stream_completed = res.stream_completed
         MYSQL_ADAPTER.audit.log(
             "mysql_run_select_query",
@@ -120,7 +127,10 @@ def mysql_explain_query(
     mysql_password: str = "",
     mysql_database: str = "",
 ) -> str:
-    """分析唯讀 SELECT / WITH 查詢的 MySQL 執行計畫（禁止 EXPLAIN ANALYZE）"""
+    """分析純 SELECT／WITH 查詢的 MySQL 執行計畫並標記全表掃描／排序警訊（禁止 EXPLAIN ANALYZE）。
+
+    explain_format 支援 TRADITIONAL（預設）、JSON 或 TREE。
+    """
     fmt_upper = (explain_format or "TRADITIONAL").strip().upper()
     if fmt_upper not in _VALID_EXPLAIN_FORMATS:
         return format_mysql_error(

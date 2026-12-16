@@ -146,6 +146,7 @@ servers:
   #     DB_PATH: ""                          # 選填：SQLite 資料庫完整路徑與檔名，如 "dev.db"（留空、null 或省略時將於執行時詢問）
   #     SQLITE_QUERY_TIMEOUT_SEC: "15"       # 選填：單次查詢 progress_handler 逾時秒數（1 ~ 120）
   #     SQLITE_BUSY_TIMEOUT_SEC: "5"         # 選填：唯讀連線鎖等待逾時秒數（1 ~ 30）
+  #     # SQLITE_ALLOWED_DIRS: ""            # 獨立模式（--standalone）專用：允許 sqlite_switch_database 切換的目錄白名單（以系統路徑分隔符號分隔；未設時預設停用切換）
 
   # 遠端 MySQL / MariaDB 資料庫唯讀檢索與維運診斷（需安裝 pymysql 或 mysql-connector-python；未設定項將於執行時動態詢問）
   # （註：mysql_check_table 涉及索引頁讀取鎖、mysql_inspect_processlist 可能含執行中 SQL 片段，預設不列入 safe_read_tools 以保留使用者互動確認）

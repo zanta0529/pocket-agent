@@ -131,7 +131,10 @@ def mongodb_inspect_health(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """零鎖定體檢 MongoDB 集合空間、WiredTiger 碎片、平均文件大小、缺索引、過度索引與冗餘前綴索引"""
+    """零鎖定體檢 MongoDB 集合空間、WiredTiger 碎片、平均文件大小、缺索引與冗餘前綴索引。
+
+    database 與 collection 皆選填（collection 支援 coll 或 db.coll）。
+    """
     try:
         explicit_db, target_coll = parse_mongo_target(collection, database)
     except ValueError as exc:
@@ -318,7 +321,10 @@ def mongodb_inspect_index_usage(
     mongodb_database: str = "",
     mongodb_uri: str = "",
 ) -> str:
-    """透過 $indexStats 盤點索引使用次數與空間占用，標記零使用 (Unused) 索引"""
+    """透過 $indexStats 盤點索引使用次數與空間占用，標記零使用（Unused）次級索引。
+
+    database 與 collection 皆選填（支援 db.coll）；top_n 範圍為 1～50（預設 20）。
+    """
     try:
         valid_top = validate_positive_int(top_n, "top_n", max_val=CONSTANTS.mongodb_index_usage_max_top)
         explicit_db, target_coll = parse_mongo_target(collection, database)

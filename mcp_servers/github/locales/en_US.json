@@ -1,0 +1,9 @@
+{
+  "github_mcp": {
+    "pr_ctx_failed": "Unable to prepare PR context",
+    "pr_title_empty": "PR title cannot be empty.",
+    "pr_title_invalid_chars": "PR title contains invalid newlines or control characters.",
+    "pr_outbound_blocked": "[ERROR] Security block: PR content may contain secrets ({reason}); outbound request blocked.",
+    "pr_create_failed": "Unable to create Pull Request"
+  }
+}

@@ -57,14 +57,15 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - **Template Method**：多實作共用固定流程骨架與防禦邏輯、僅差少數鉤子或屬性時使用（如 `MarkdownRegistry`、`OpenAICompatibleProvider`、`StandardChatCompletionsEngine`），禁止複製貼上共用流程；無共用骨架時優先組合（如 Strategy）。
   - **狀態同步**：權限或狀態異動透過 `Agent._instructions()` 動態注入。
   - **MCP 模組化與命名空間**：複雜 MCP 伺服器採「`_shared/` ＋ `<domain>/` ＋ `<name>_mcp.py`」搭配 `create_mcp_server`；所有 MCP 工具強制冠上 `mcp__{normalized_server}__{tool}`（由 `extensions/mcp.py` 統一正規化與剝除），Lazy 伺服器透過 `activate_mcp_server` 按需熱掛載，`allowed_tools` 採嚴格完整名稱比對，`/mcp` 顯示精簡原名並依終端寬度動態排欄。
+  - **隨附 MCP 工具設計契約**：工具 docstring 控制於 **1～3 句高資訊密度**（聚焦參數格式、枚舉、探索順序與容量上限，**禁寫死一刀切 `Do NOT retry`**）；連線／驅動錯誤先經遮罩再以表驅動附加雙語 i18n 排障建議，並**必保 `[CONN_AUTH]`／`[ERROR]` 前綴**；資料查詢工具預設精簡格式省 Token，按需以選填 `output_format` 支援結構化輸出（全格式嚴守 `max_chars` 與敏感遮罩，詳見 [mcp-architecture.md](architecture/mcp-architecture.md)）。
 - **架構分層守衛（`test_architecture_layering.py`）**：底層模組**禁止**反向匯入高層——非 `frontend/` 禁匯入 `frontend`、`system` 禁跨業務層、`tools` 禁跨 `engines`/`extensions`；確有跨層需求須登記於 `ALLOWED_EXCEPTIONS` 並附理由，且**不可**遺留過期例外。
 
 ### 3.3 多語系開發規範（i18n）
 
-- **語系檔與對稱檢查**：所有使用者可見文字一律維護於 `src/pocket_agent/locales/<locale>/**/*.json`（如 `zh_TW/`、`en_US/`），透過 `pocket_agent.system.i18n.t(key, **kwargs)` 讀取，**嚴禁寫死顯示文字或冗餘 `default` 文案**；異動時須維持所有語系檔相對路徑、鍵值集合與 `{佔位符}` 完全對稱，且**不可遺留孤兒鍵**（`tests/test_i18n.py` 以 AST 掃描 `src/` 與 `mcp_servers/` 驗證）。
+- **語系檔與對稱檢查**：主程式可見文字維護於 `src/pocket_agent/locales/<locale>/**/*.json`（透過 `pocket_agent.system.i18n.t(key, **kwargs)` 讀取），各隨附 MCP 伺服器可見文字則維護於自身套件的 `mcp_servers/<domain>/locales/<locale>.json`（透過 `mcp_servers._shared.t(key, **kwargs)` 讀取）；**嚴禁寫死顯示文字或冗餘 `default` 文案**。異動時須維持所有語系檔相對路徑、鍵值集合與 `{佔位符}` 完全對稱，且**不可遺留孤兒鍵**（`tests/test_i18n.py` 以 AST 分別掃描 `src/` 與 `mcp_servers/` 驗證）。
 - **解析順序**：`set_locale()` ＞ `POCKET_AGENT_LANG` ＞ `config.json` `locale` ＞ `zh_TW`（`setup` 精靈未設定時預設 `en_US`）。
 - **不可翻譯邊界**：內部工具名稱、送往 LLM 的 System Prompt／Instructions、內部狀態前綴（如 `[CONN_AUTH]`、`[ERROR]`、`ConfirmationBridge._is_fs_edit`）及後台 `logging` 訊息不得納入 UI 多語系替換（安全與確認判定須依第 5 節採結構化欄位／常數，不可依賴顯示文案前綴）。
-- **獨立模組與測試隔離**：`mcp_servers/` 優先匯入 `mcp_servers._shared.t`；`tests/conftest.py` 透過 `autouse=True` 固定測試語系為 `zh_TW`。
+- **獨立模組與測試隔離**：`mcp_servers/` 一律匯入 `mcp_servers._shared.t`，由 `bootstrap.py` 自行載入 `mcp_servers/*/locales/<locale>.json`（整合模式透過 `pocket_agent.system.i18n.get_locale()` 同步主程式語系，獨立模式則降級讀取 `POCKET_AGENT_LANG`／`zh_TW`）；`tests/conftest.py` 透過 `autouse=True` 固定測試語系為 `zh_TW`。
 
 ## 4. 編碼風格、上下文與終端機實作規範
 

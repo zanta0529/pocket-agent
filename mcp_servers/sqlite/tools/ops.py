@@ -61,7 +61,7 @@ def _scalar_pragma(cursor: sqlite3.Cursor, name: str, default: Any = "") -> Any:
 
 
 def sqlite_database_info(db_path: str = "") -> str:
-    """查詢 SQLite 引擎版本、編譯能力、主檔與 WAL 容量、PRAGMA 設定與物件統計"""
+    """查詢 SQLite 引擎版本、編譯能力、主檔與 WAL 容量、PRAGMA 設定與物件數量統計。"""
     sql_hint = "SQLITE_DATABASE_INFO"
 
     def _run(conn: sqlite3.Connection, target: str) -> str:
@@ -289,7 +289,10 @@ def sqlite_table_stats(
     include_btree_detail: bool = False,
     db_path: str = "",
 ) -> str:
-    """統計資料表與索引之實體頁數、儲存空間佔比與 B-Tree 明細（具容量熔斷與 sqlite_stat1 降級）"""
+    """統計 SQLite 資料表與索引之實體頁數與空間佔比（具 500 MB 熔斷與 sqlite_stat1 降級）。
+
+    top_n 範圍為 1～50（預設 20）；指定 table_name 可下鑽單表，include_btree_detail=True 顯示 B-Tree 頁明細。
+    """
     try:
         valid_top = validate_positive_int(top_n, "top_n", max_val=CONSTANTS.sqlite_table_stats_max_top)
         clean_table = validate_sqlite_object_name(table_name, "table_name")

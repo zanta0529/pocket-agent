@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from mcp_servers import mssql_mcp
+from mcp_servers._shared import ConnAuthError
 from mcp_servers.mssql import adapter as mssql_adapter
 
 
@@ -687,3 +688,66 @@ def test_mssql_backup_and_ag_status(monkeypatch):
     assert "new_db" in out
     assert "[Always On Availability Groups]" in out
     assert "AG_PROD / erp_db (PRIMARY): state=SYNCHRONIZED, health=HEALTHY" in out
+
+
+def test_mssql_output_format_and_friendly_conn_errors(monkeypatch):
+    import json
+
+    _set_full_mssql_env(monkeypatch)
+    conn_jl, _ = _make_fake_conn(rows=[(1, "a, b")], description=[("id",), ("note",)])
+    with patch.object(mssql_adapter.MSSQL_ADAPTER, "connect", return_value=conn_jl):
+        out_jl = mssql_mcp.mssql_run_select_query("SELECT id, note FROM t;", output_format="jsonl")
+    assert json.loads(out_jl) == {"id": 1, "note": "a, b"}
+
+    conn_js, _ = _make_fake_conn(rows=[(1, "a, b")], description=[("id",), ("note",)])
+    with patch.object(mssql_adapter.MSSQL_ADAPTER, "connect", return_value=conn_js):
+        out_js = mssql_mcp.mssql_run_select_query("SELECT id, note FROM t;", output_format="json")
+    assert json.loads(out_js)["rows"] == [[1, "a, b"]]
+
+    bad_fmt = mssql_mcp.mssql_run_select_query("SELECT 1;", output_format="yaml")
+    assert bad_fmt.startswith("[ERROR]")
+
+    cases = [
+        ("IM002 Data source name not found", "ODBC"),
+        ("Login failed for user 'sa' (18456)", "MSSQL_USER"),
+        ("TCP Provider: Error 10061 connection refused", "1433"),
+        ("Cannot open database 'missing_db' (4060)", "mssql_list_databases"),
+        ("SSL Provider: certificate verify failed", "MSSQL_TRUST_SERVER_CERTIFICATE"),
+    ]
+    for raw_err, expected_hint in cases:
+        fake_driver = SimpleNamespace(connect=MagicMock(side_effect=RuntimeError(raw_err)))
+        with patch("mcp_servers.mssql.adapter.load_mssql_driver", return_value=("pymssql", fake_driver)):
+            with pytest.raises(ConnAuthError) as exc_info:
+                mssql_adapter.MSSQL_ADAPTER.connect()
+        msg = str(exc_info.value)
+        assert msg.startswith("[CONN_AUTH]")
+        assert expected_hint in msg
+
+
+def test_mssql_standalone_strips_conn_params_and_sets_annotations():
+    import asyncio
+
+    from mcp_servers.mssql.server import MSSQL_HIDDEN_PARAMS, build_mssql_server
+
+    server = build_mssql_server(standalone=True)
+    tools = asyncio.run(server.list_tools())
+    by_name = {tool.name: tool for tool in tools}
+
+    def _tool_props(tool: object) -> dict:
+        schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None) or {}
+        return schema.get("properties") or {}
+
+    def _hint(ann: object, snake: str, camel: str) -> object:
+        val = getattr(ann, snake, None)
+        return val if val is not None else getattr(ann, camel, None)
+
+    assert len(by_name) == 11
+    for tool in tools:
+        props = _tool_props(tool)
+        for hidden in MSSQL_HIDDEN_PARAMS:
+            assert hidden not in props
+        assert _hint(tool.annotations, "read_only_hint", "readOnlyHint") is True
+        assert _hint(tool.annotations, "destructive_hint", "destructiveHint") is False
+        assert _hint(tool.annotations, "open_world_hint", "openWorldHint") is True
+    query_props = _tool_props(by_name["mssql_run_select_query"])
+    assert {"query", "output_format"} <= set(query_props)

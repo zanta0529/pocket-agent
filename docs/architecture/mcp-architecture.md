@@ -99,9 +99,49 @@ Pocket Agent 的解決方案：
 
 所有隨附之 Stdio MCP 伺服器採用「**共用基礎設施（`_shared/`）＋ 領域子套件（`<domain>/`）＋ 頂層薄入口（`<name>_mcp.py`）**」三層設計：
 
-- **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與純鍵值降級 `t()`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy 與資料庫共用基底）。
+- **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與自行載入各套件 `locales/<lang>.json` 之 `t()`——整合模式透過 `get_locale()` 同步，獨立模式降級讀 `POCKET_AGENT_LANG`／`MCP_LOCALES_DIR`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy 與資料庫共用基底）。
 - **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`mongodb/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`、`memory/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar，或精簡伺服器直接於 `server.py` 註冊）／組裝器（`server.py`）切分職責。
 - **頂層薄入口（`*_mcp.py`）**：維持既有 `mcp_config.yaml` 與 `--internal-mcp-server`（`runpy.run_path`）之穩定啟動契約。
+
+#### 隨附 MCP 工具通用設計慣例
+
+1. **友善排障錯誤轉換（表驅動 ＋ 雙語 i18n）**：各連線轉接器應先以 `DEFAULT_REDACTION_POLICY.redact()` 遮罩例外原文，再透過 `mcp_servers/_shared/db_base.py` 的 `match_error_hint()`／`append_error_hint()` 依表驅動規則附加 `zh_TW`／`en_US` 對稱的排障建議（例如缺驅動、認證失敗、網路逾時、資料庫權限、TLS 憑證或 SQLite 鎖定／非資料庫檔），且**必保 `[CONN_AUTH]` 與 `[ERROR]` 前綴**（供 `MCPManager` 自動清除記憶體憑證快取）。
+2. **可選結構化查詢輸出（`output_format`）**：資料查詢工具預設採用省 Token 的精簡格式，並可透過選填 `output_format` 按需切換結構化輸出（皆經 `validate_output_format()` 檢核，不合規即 `BLOCKED`）：
+   - SQLite／MySQL／MSSQL 共用 `stream_query_results(..., output_format="text")`：支援 `"text"`（預設）、`"jsonl"`（每行一筆緊湊 JSON 物件，自動對重複欄位名去重）與 `"json"`（Columnar 封包 `{"columns":[...],"rows":[...],"truncated":...,"shown_rows":...}`）。
+   - MongoDB `MongoDocumentSerializer.stream_documents(..., output_format="jsonl")`：支援 `"jsonl"`（預設）與 `"json"`（文件封包 `{"documents":[...],"truncated":...,"shown_docs":...}`）。
+   - 所有格式一律保留原生安全型別（`Decimal` 轉字串、非有限浮點轉字串、二進位摘要為 `<Binary len=N>`）、敏感欄位遮罩為 `[REDACTED]`，且截斷退列後嚴格守住 `max_chars` 字元上限。
+3. **精簡高資訊密度 Tool Prompt**：每個 MCP 工具 docstring 應控制在 **1～3 句**，僅補充最能減少模型盲試的資訊（參數格式如 `schema.table`／`db.coll`、枚舉有效值、`output_format` 選項、探索順序與截斷提示）；**禁止加入一刀切的 `Do NOT retry`**，以免阻礙多輪代理修正語法錯誤。
+4. **獨立模式（`--standalone`／`MCP_STANDALONE=1`）、獨立語系與外部 Client 接入**：資料庫 MCP 伺服器啟動時支援 `--standalone` 或 `MCP_STANDALONE=1`，由 `create_mcp_server()` 自動從公開 Schema 剝除連線與密碼參數（如 `db_path`、`mysql_*`、`mssql_*`、`mongodb_*`），強制僅讀取環境變數並附帶標準 MCP `ToolAnnotations`（`readOnlyHint`／`destructiveHint`／`openWorldHint`）；各 MCP 伺服器皆將專屬翻譯維護於自身 `mcp_servers/<domain>/locales/{zh_TW,en_US}.json`，由 `mcp_servers._shared.bootstrap.t()` 自行載入（整合模式優先透過 `pocket_agent.system.i18n.get_locale()` 同步主程式語系，無法匯入 `pocket_agent` 時自動降級讀取 `POCKET_AGENT_LANG`／`zh_TW`，並支援 `MCP_LOCALES_DIR` 覆寫）；SQLite 獨立模式下未設定 `SQLITE_ALLOWED_DIRS` 時預設停用 `sqlite_switch_database`（fail-closed）。外部 Client（如 Claude Desktop／Antigravity）範例：
+
+   ```json
+   {
+     "mcpServers": {
+       "mssql": {
+         "command": "python",
+         "args": ["mcp_servers/mssql_mcp.py", "--standalone"],
+         "env": { "MSSQL_HOST": "127.0.0.1", "MSSQL_USER": "reader", "MSSQL_PASSWORD": "..." }
+       }
+     }
+   }
+   ```
+
+#### 未來支援外部 AI 代理工具（獨立打包與跨 Client 演進路線）
+
+若未來要將本專案 MCP 工具抽離或擴展至更多外部 AI 代理工具（如 Claude Desktop、Cursor、Antigravity、Windsurf 等），建議依序沿下列三個階段演進：
+
+1. **階段 1（現行已就緒：Bundle 內獨立模式）**：資料庫 MCP 已支援 `--standalone`／`MCP_STANDALONE=1`，由 `create_mcp_server()` 自動剝除 `hidden_params` 並注入標準 MCP `ToolAnnotations`；各 MCP 套件各自維護 `mcp_servers/<domain>/locales/{zh_TW,en_US}.json`；SQLite 獨立模式未設 `SQLITE_ALLOWED_DIRS` 時預設停用 `sqlite_switch_database`（fail-closed）。
+2. **階段 2（擴展其餘隨附 MCP 支援獨立模式）**：將 `github`、`rhel`、`win_rdp`、`browser`、`netdiag`、`memory` 依同一契約補齊三項能力：
+   - 宣告 `hidden_params` 與各工具 `ToolAnnotations`，並將原由 Pocket Agent 主程式把關的寫入確認與路徑授權改為環境變數白名單或 fail-closed。
+   - 缺漏必要連線參數或憑證時於非互動環境直接 fail-fast 回傳 `[CONN_AUTH]`／`[ERROR]`，不依賴主程式 `on_prompt_conn` 或互動 TTY。
+   - 嚴禁硬依賴 `src/pocket_agent/`：僅透過 `_shared/bootstrap.py` 可選匯入並於 `ImportError` 優雅降級，稽核日誌則降級寫入 `stderr` 或可設定路徑。
+3. **階段 3（抽離獨立套件／支援 `uvx` 與 PyPI 發行）**：當需要免 clone 本專案即可跨工具安裝時，於獨立 `pyproject.toml` 採「共享 `_shared` 核心 ＋ optional extras（如 `[mysql,mssql,mongodb]`）」或按領域分包發行，註冊 `console_scripts`（如 `pocket-mcp-mssql`、`pocket-mcp-mysql`、`pocket-mcp-sqlite`、`pocket-mcp-mongodb`），於打包設定納入各套件 `locales/*.json`，並保留本專案 `mcp_servers/<name>_mcp.py` 薄入口與 `--internal-mcp-server` 相容。
+
+跨 Client 互通檢查清單：
+
+1. **Stdio 契約**：`stdout` 僅輸出 JSON-RPC，日誌與診斷訊息一律輸出至 `stderr`，且絕不讀取 `stdin` 作互動輸入。
+2. **無主程式環境啟動**：在未安裝 `pocket-agent` 主套件的乾淨虛擬環境中可正常啟動，且 `t()` 能正常載入 `zh_TW`／`en_US` 翻譯。
+3. **Schema 與權限邊界**：憑證僅由環境變數注入、不暴露於公開 Tool Schema，並附完整 `ToolAnnotations`（`readOnlyHint`／`destructiveHint`／`openWorldHint`）。
+4. **SDK 與版本相容測試**：測試覆蓋目標 Python 版本與 `mcp` SDK v1／v2（同時相容 camelCase 與 Pydantic snake_case 屬性）。
 
 > 各類 MCP 伺服器、原生工具與 `run_command` 沙盒的執行位置差異，請參閱：[執行邊界與安全隔離對照](../guides/cli-usage-limitations.md#執行邊界與安全隔離對照-execution--isolation-boundaries)。
 
@@ -211,7 +251,7 @@ Pocket Agent 的解決方案：
 | `sqlite_list_tables`      | 是                         | 列出資料庫非系統物件清單（預設表與檢視表，可篩選 `all`／`table`／`view`／`index`／`trigger` 與名稱關鍵字）                                                          | `object_type`（選填）、`name_pattern`（選填）                                                |
 | `sqlite_describe_schema`  | 是                         | 顯示物件 Schema（含 `table_xinfo` 產生欄、遮罩 `DEFAULT`、複合主鍵順位、Partial／Expression 索引與外鍵動作）                                                        | `table_name`（必填）                                                                         |
 | `sqlite_get_ddl`          | 是                         | 唯讀取得指定 Table（含附屬 Index 與 Trigger）、View、Index 或 Trigger 之原始 `CREATE` DDL 定義                                                                      | `object_name`（必填）、`object_type`（選填）、`include_related`（預設 `True`）               |
-| `sqlite_run_select_query` | 是                         | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆、截斷即中止、逾時熔斷與機密欄位遮罩）                                                                 | `query`（必填）                                                                              |
+| `sqlite_run_select_query` | 是                         | 執行單一唯讀 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆、截斷即中止、逾時熔斷與機密欄位遮罩）                                                                 | `query`（必填）、`output_format`（`text`/`jsonl`/`json`）                                     |
 | `sqlite_explain_query`    | 是                         | 執行 `EXPLAIN QUERY PLAN` 分析純 `SELECT`／`WITH` 查詢計畫，並自動標記 `SCAN`、`USE TEMP B-TREE` 與 `CORRELATED` 警訊                                               | `query`（必填）                                                                              |
 | `sqlite_inspect_health`   | 是                         | 執行唯讀健康巡檢（主檔／WAL 大小、碎片率、無主鍵、非 Partial 冗餘索引、未建索引之外鍵、外鍵檢查、`sqlite_stat1` 選擇性與受 500 MB 熔斷保護之 `PRAGMA quick_check`） | `table_name`（選填）、`include_quick_check`（預設 `True`）                                   |
 | `sqlite_check_integrity`  | **否（較重磁碟 I/O）**     | 執行 `PRAGMA quick_check`（`quick`）或 `PRAGMA integrity_check`（`full`），支援單表與外鍵驗證（受 500 MB 熔斷保護）                                                 | `table_name`（選填）、`check_mode`（`quick`/`full`）、`include_fk_check`（預設 `True`）      |
@@ -243,6 +283,7 @@ Pocket Agent 的解決方案：
 | `DB_PATH`                  | 彈性        | `""`   | 目標 SQLite 資料庫檔案的絕對或相對路徑（例如 `dev.db`）；留空或省略時於首次呼叫工具時互動詢問並快取於記憶體。 |
 | `SQLITE_QUERY_TIMEOUT_SEC` | 選填        | `"15"` | 單次查詢 `progress_handler` 逾時秒數（`1` ~ `120`）。                                                         |
 | `SQLITE_BUSY_TIMEOUT_SEC`  | 選填        | `"5"`  | 開啟唯讀連線之鎖等待逾時秒數（`1` ~ `30`）。                                                                  |
+| `SQLITE_ALLOWED_DIRS`      | 選填        | `""`   | 僅於 `--standalone`／`MCP_STANDALONE=1` 獨立模式生效，以系統路徑分隔符號分隔允許切換的目錄白名單；留空時基於安全考量預設停用 `sqlite_switch_database`。 |
 
 ---
 
@@ -260,7 +301,7 @@ Pocket Agent 的解決方案：
 | `mysql` | `mysql_show_create_table`       | 是                          | 唯讀取得指定資料表或檢視表的完整 `SHOW CREATE TABLE` DDL 定義（經遮罩與截斷）                                                                                     | `table_name`（必填）、`database`（選填）                                                    |
 | `mysql` | `mysql_inspect_health`          | 是                          | 透過 `INFORMATION_SCHEMA` 分批限縮零鎖定巡檢碎片率、無主鍵資料表、`AUTO_INCREMENT` 水位與 `BTREE` 冗餘前綴索引                                                    | `database`（選填）、`table_name`（選填）                                                    |
 | `mysql` | `mysql_check_table`             | **否（涉及索引頁讀取鎖）**  | 針對單一資料表執行 `CHECK TABLE ... QUICK / FAST` 完整性檢查（具 2 GB 容量熔斷）                                                                                  | `table_name`（必填）、`database`（選填）、`check_mode`（`QUICK`/`FAST`）                    |
-| `mysql` | `mysql_run_select_query`        | 是                          | 執行唯讀的單一 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆與機密欄位遮罩）                                                                                   | `query`（必填）                                                                             |
+| `mysql` | `mysql_run_select_query`        | 是                          | 執行唯讀的單一 `SELECT`、`WITH` 或 `EXPLAIN` 查詢（具備串流防爆與機密欄位遮罩）                                                                                   | `query`（必填）、`output_format`（`text`/`jsonl`/`json`）                                  |
 | `mysql` | `mysql_explain_query`           | 是                          | 分析純 `SELECT`／`WITH` 查詢執行計畫（`TRADITIONAL`／`JSON`／`TREE`，禁止 `ANALYZE`），並自動標記全表掃描與 `filesort` 警訊                                       | `query`（必填）、`explain_format`（選填）                                                   |
 | `mysql` | `mysql_server_status`           | 是                          | 查詢 MySQL／MariaDB 版本、Uptime、`read_only` 狀態、連線數水位與 InnoDB Buffer Pool 命中率（限白名單變數）                                                        | 無                                                                                          |
 | `mysql` | `mysql_inspect_processlist`     | **否（含執行中 SQL 片段）** | 查詢 `INFORMATION_SCHEMA.PROCESSLIST` 長時間查詢與鎖等待（限前 50 筆，`INFO` 遮罩並限長 200 字元）                                                                | `only_active`（預設 `True`）、`min_time_sec`（預設 `0`）                                    |
@@ -271,7 +312,7 @@ Pocket Agent 的解決方案：
 | `mssql` | `mssql_get_object_definition`   | 是                          | 取得 View／Stored Procedure／Function／Trigger 的 T-SQL 定義（`sys.sql_modules`）或資料表完整結構摘要（經遮罩與截斷）                                             | `object_name`（必填）、`database`（選填）                                                   |
 | `mssql` | `mssql_inspect_health`          | 是                          | 透過零鎖定 DMV 分批限縮檢視空間、Heap 表、缺少主鍵、停用索引、未受信任約束、Identity 水位與非篩選 B-Tree 冗餘索引（無權限自動降級）                               | `database`（選填）、`table_name`（選填）                                                    |
 | `mssql` | `mssql_inspect_missing_indexes` | 是                          | 查詢 `sys.dm_db_missing_index_*` DMV，依預估影響分數排序列出缺索引建議                                                                                            | `database`（選填）、`top_n`（`1`~`50`，預設 `20`）                                          |
-| `mssql` | `mssql_run_select_query`        | 是                          | 執行唯讀的單一 `SELECT` 或 `WITH` 查詢（具備串流防爆、截斷即取消與機密欄位遮罩）                                                                                  | `query`（必填）                                                                             |
+| `mssql` | `mssql_run_select_query`        | 是                          | 執行唯讀的單一 `SELECT` 或 `WITH` 查詢（具備串流防爆、截斷即取消與機密欄位遮罩）                                                                                  | `query`（必填）、`output_format`（`text`/`jsonl`/`json`）                                  |
 | `mssql` | `mssql_explain_query`           | 是                          | 透過 `SET SHOWPLAN_TEXT ON` 取得純編譯期預估計畫（絕不實際執行查詢），並標記 `Table Scan`、`Key Lookup` 與 `Sort` 警訊                                            | `query`（必填）                                                                             |
 | `mssql` | `mssql_server_status`           | 是                          | 查詢 `@@VERSION`、`SERVERPROPERTY`、HADR 狀態、啟動時間、CPU／記憶體與工作階段數（無 DMV 權限自動降級）                                                           | 無                                                                                          |
 | `mssql` | `mssql_inspect_active_requests` | **否（含執行中 SQL 片段）** | 查詢活動中 SQL Server 請求、等待類型與阻塞鏈（`blocking_session_id`，`TOP 50`，SQL 遮罩並限長 200 字元）                                                          | `min_elapsed_ms`（預設 `0`）、`blocking_only`（預設 `False`）                               |
@@ -281,7 +322,7 @@ Pocket Agent 的解決方案：
 
 - **連線與交易層級強制唯讀、查詢逾時與 TLS**：`mysql_mcp.py` 連線後立即執行 `SET SESSION TRANSACTION READ ONLY`、`SET SESSION MAX_EXECUTION_TIME`（MariaDB 降級 `max_statement_time`）與 `START TRANSACTION READ ONLY`，並支援 `MYSQL_SSL_MODE`／`MYSQL_SSL_CA` TLS 加密連線；`mssql_mcp.py` 啟用 `ApplicationIntent=ReadOnly`、`pyodbc conn.timeout`、`SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED` 與 `SET LOCK_TIMEOUT`，且兩者皆設為 `autocommit=False`，於 `finally` 區塊強制 `rollback()` 與 `close()`（截斷大查詢時改以 `cursor.cancel()`／強制關閉連線避免排空）。
 - **單一查詢、字面值感知註解正規化與串流熔斷**：清除開頭註解（含 `--`、`/* */` 及 MySQL `#`）後僅允許 `SELECT` 或 `WITH`（MySQL 亦支援 `EXPLAIN`）開頭，嚴格禁止多重語句（分號注入）以及 `INTO`、`FOR UPDATE`／`FOR SHARE`、`LOAD_FILE()`、`WAIT_FOR_EXECUTED_GTID_SET()`、`UPDLOCK`／`TABLOCKX`、`DM_OS_ENUMERATE_FILESYSTEM`、`FN_GET_AUDIT_FILE`、`EXEC`、`EXECUTE`、`xp_cmdshell`、`OPENROWSET`、`BULK` 等具寫入、鎖定或系統副作用之語法。`mysql_mcp.py` 與 `mssql_mcp.py` 皆採用引號狀態機之註解正規化與字面值遮蔽骨架（同時避免誤殺字串內的 `;` 或關鍵字），`mysql_mcp.py` 採 `SSCursor`／`buffered=False` 串流游標；`*_inspect_health` 採零鎖定詮釋資料／DMV／受限 `PRAGMA` 巡檢（分批限縮於前 500 張表並排除 Filtered Index 誤報），`mysql_check_table` 限定單表 `QUICK`／`FAST` 模式與 `2 GB` 容量熔斷，`mysql_replication_status` 與 `mssql_backup_and_ag_status` 嚴格以白名單排除帳號／主機／憑證欄位。
-- **彈性憑證配置與機密遮罩**：`MYSQL_HOST`／`MYSQL_PORT`／`MYSQL_USER`／`MYSQL_PASSWORD`／`MYSQL_DATABASE` 與 `MSSQL_HOST`／`MSSQL_PORT`／`MSSQL_USER`／`MSSQL_PASSWORD`／`MSSQL_DATABASE` 皆支援設定檔預填（含 IPv6 位址正規化比對）、留空或省略並於執行期互動詢問（快取於記憶體，認證失敗自動清除）；查詢結果自動針對敏感欄位名稱、機密鍵值、連線 URI 內嵌帳密與 PEM 私鑰遮罩為 `[REDACTED]`。
+- **彈性憑證配置、排障提示與機密遮罩**：`MYSQL_HOST`／`MYSQL_PORT`／`MYSQL_USER`／`MYSQL_PASSWORD`／`MYSQL_DATABASE` 與 `MSSQL_HOST`／`MSSQL_PORT`／`MSSQL_USER`／`MSSQL_PASSWORD`／`MSSQL_DATABASE` 皆支援設定檔預填（含 IPv6 位址正規化比對）、留空或省略並於執行期互動詢問（快取於記憶體，認證失敗自動清除）；連線失敗時依表驅動規則附加常見驅動／認證／網路／TLS 排障建議；查詢結果自動針對敏感欄位名稱、機密鍵值、連線 URI 內嵌帳密與 PEM 私鑰遮罩為 `[REDACTED]`。
 
 ---
 
@@ -296,8 +337,8 @@ Pocket Agent 的解決方案：
 | `mongodb_list_databases` | 是 | 列出可見資料庫清單與磁碟大小（無權限自動提示指定 `database`） | 無 |
 | `mongodb_list_collections` | 是 | 列出目標庫（或所有非系統庫）集合，標記 `VIEW`／`TIMESERIES`／`CAPPED` | `database`（選填） |
 | `mongodb_describe_collection` | 是 | 顯示集合 Validator、索引定義與有界抽樣型別分布（絕不輸出原始文件值） | `collection`、`database`、`sample_size`（`0`~`500`） |
-| `mongodb_run_find_query` | 是 | 執行結構化唯讀 `find` 查詢（支援安全 Extended JSON、遞迴遮罩與 12,000 字元截斷） | `collection`、`filter`、`projection`、`sort`、`limit`、`skip`、`database` |
-| `mongodb_run_aggregate` | 是 | 執行階段白名單防護之唯讀 Aggregation Pipeline（強制 `allowDiskUse=False`） | `collection`、`pipeline`、`limit`、`database` |
+| `mongodb_run_find_query` | 是 | 執行結構化唯讀 `find` 查詢（支援安全 Extended JSON、遞迴遮罩與 12,000 字元截斷） | `collection`、`filter`、`projection`、`sort`、`limit`、`skip`、`database`、`output_format`（`jsonl`/`json`） |
+| `mongodb_run_aggregate` | 是 | 執行階段白名單防護之唯讀 Aggregation Pipeline（強制 `allowDiskUse=False`） | `collection`、`pipeline`、`limit`、`database`、`output_format`（`jsonl`/`json`） |
 | `mongodb_explain_query` | 是 | 分析 `find`／`aggregate` 純計畫（鎖定 `queryPlanner`），標記 `COLLSCAN`／`SORT`／`SHARD_MERGE` | `collection`、`query_type`、`filter`、`pipeline`、`sort`、`database` |
 | `mongodb_inspect_health` | 是 | 零鎖定集合體檢：WiredTiger 碎片、平均文件大小、缺索引、過度索引與方向／篩選感知冗餘前綴索引 | `database`、`collection` |
 | `mongodb_inspect_index_usage` | 是 | 透過 `$indexStats` 盤點零使用（Unused）索引與空間占用（附低 Uptime 提示） | `database`、`collection`、`top_n`（`1`~`50`） |

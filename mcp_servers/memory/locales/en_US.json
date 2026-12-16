@@ -1,0 +1,22 @@
+{
+  "memory_mcp": {
+    "disabled": "Memory MCP is disabled via MEMORY_ENABLED; no memory was read or written.",
+    "invalid_scope": "Invalid memory scope '{scope}' (allowed: {allowed}).",
+    "invalid_key": "Invalid memory key (must be non-empty, without newlines or control chars, max {max_chars} chars).",
+    "invalid_value": "Invalid memory value (must be non-empty, without NUL chars, max {max_chars} chars).",
+    "secret_blocked": "Security block: refused to store memory that appears to contain secrets ({reason}).",
+    "entry_limit_reached": "Memory scope '{scope}' reached the maximum limit of {max_entries} entries; delete old items first.",
+    "stored": "Memory saved [{scope}]: {key} = {value}",
+    "updated": "Memory updated [{scope}]: {key} = {value}",
+    "empty": "No memory entries stored in scope '{scope}'.",
+    "invalid_query": "Please provide valid search keywords (no newlines or control chars, max 200 chars).",
+    "not_found": "No matching memory entries found in scope '{scope}'.",
+    "found_header": "Found {count} most relevant memories in scope '{scope}':",
+    "retrieve_header": "Memory entries in scope '{scope}' (showing {shown} of {total}):",
+    "deleted": "Deleted memory from scope '{scope}': {key}",
+    "delete_not_found": "Memory entry '{key}' not found in scope '{scope}'.",
+    "store_error": "Memory storage operation failed: {reason}",
+    "stale_warning": "⚠️ [Stale Memory Warning] {count} recalled entry(ies) reference workspace files modified or deleted since saving; verify current code before acting.",
+    "stale_tag": "[STALE: {details}]"
+  }
+}

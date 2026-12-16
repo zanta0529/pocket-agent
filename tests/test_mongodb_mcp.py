@@ -501,3 +501,71 @@ def test_ops_permission_denied_does_not_clear_cache(monkeypatch):
 
     assert "ReplicaSet (rs0, PRIMARY)" in out
     assert mongo_adapter.MONGODB_ADAPTER.cache.get("MONGODB_HOST") == "10.10.20.40"
+
+
+def test_mongodb_output_format_and_friendly_conn_errors(monkeypatch):
+    import json
+
+    _set_full_mongo_env(monkeypatch)
+    fake_client = _make_fake_client(docs=[{"_id": "1", "name": "alice", "api_key": "sk-secret"}])
+    fake_client["app_db"]["users"].aggregate.return_value = [{"_id": "1", "total": 10}]
+    fake_pymongo = MagicMock()
+    fake_pymongo.MongoClient.return_value = fake_client
+
+    with patch.object(mongo_adapter, "load_pymongo_driver", return_value=fake_pymongo):
+        out_find = mongodb_mcp.mongodb_run_find_query("users", output_format="json")
+        out_agg = mongodb_mcp.mongodb_run_aggregate("users", '[{"$match":{}}]', output_format="json")
+
+    parsed_find = json.loads(out_find)
+    assert parsed_find["shown_docs"] == 1
+    assert parsed_find["documents"][0]["api_key"] == "[REDACTED]"
+    assert json.loads(out_agg)["documents"] == [{"_id": "1", "total": 10}]
+
+    bad_fmt = mongodb_mcp.mongodb_run_find_query("users", output_format="text")
+    assert bad_fmt.startswith("[ERROR]")
+
+    cases = [
+        ("Authentication failed.", "MONGODB_AUTH_SOURCE"),
+        ("ServerSelectionTimeoutError: timed out", "MONGODB_REPLICA_SET"),
+        ("SSL handshake failed: certificate verify failed", "MONGODB_TLS_CA"),
+    ]
+    for raw_err, expected_hint in cases:
+        bad_client = MagicMock()
+        bad_client.admin.command.side_effect = RuntimeError(raw_err)
+        bad_pymongo = MagicMock()
+        bad_pymongo.MongoClient.return_value = bad_client
+        with patch.object(mongo_adapter, "load_pymongo_driver", return_value=bad_pymongo):
+            with pytest.raises(ConnAuthError) as exc_info:
+                mongo_adapter.MONGODB_ADAPTER.connect()
+        msg = str(exc_info.value)
+        assert msg.startswith("[CONN_AUTH]")
+        assert expected_hint in msg
+
+
+def test_mongodb_standalone_strips_conn_params_and_sets_annotations():
+    import asyncio
+
+    from mcp_servers.mongodb.server import MONGODB_HIDDEN_PARAMS, build_mongodb_server
+
+    server = build_mongodb_server(standalone=True)
+    tools = asyncio.run(server.list_tools())
+    by_name = {tool.name: tool for tool in tools}
+
+    def _tool_props(tool: object) -> dict:
+        schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None) or {}
+        return schema.get("properties") or {}
+
+    def _hint(ann: object, snake: str, camel: str) -> object:
+        val = getattr(ann, snake, None)
+        return val if val is not None else getattr(ann, camel, None)
+
+    assert len(by_name) == 12
+    for tool in tools:
+        props = _tool_props(tool)
+        for hidden in MONGODB_HIDDEN_PARAMS:
+            assert hidden not in props
+        assert _hint(tool.annotations, "read_only_hint", "readOnlyHint") is True
+        assert _hint(tool.annotations, "destructive_hint", "destructiveHint") is False
+        assert _hint(tool.annotations, "open_world_hint", "openWorldHint") is True
+    find_props = _tool_props(by_name["mongodb_run_find_query"])
+    assert {"collection", "filter", "output_format"} <= set(find_props)

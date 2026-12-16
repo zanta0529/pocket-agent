@@ -10,7 +10,10 @@ from mcp_servers._shared import (
     SENSITIVE_COL_RE,
     RedactionPolicy,
     t,
+    validate_output_format,
 )
+
+VALID_MONGO_OUTPUT_FORMATS: tuple[str, ...] = ("jsonl", "json")
 
 
 class MongoDocumentSerializer:
@@ -59,14 +62,87 @@ class MongoDocumentSerializer:
         safe_obj = self.redact_value(doc)
         return json.dumps(safe_obj, ensure_ascii=False, default=str)
 
+    def _stream_json_envelope(
+        self,
+        cursor: Any,
+        *,
+        budget: int,
+        max_chars: int,
+    ) -> tuple[str, int, bool]:
+        hint_json = json.dumps(
+            t("mcp_shared.db_query_truncated_hint", max_chars=max_chars),
+            ensure_ascii=False,
+        )
+
+        def _build_payload(docs_list: list[str], *, is_truncated: bool) -> str:
+            docs_body = ",".join(docs_list)
+            if is_truncated:
+                return (
+                    f'{{"documents":[{docs_body}],"truncated":true,"shown_docs":{len(docs_list)},"hint":{hint_json}}}'
+                )
+            return f'{{"documents":[{docs_body}],"truncated":false,"shown_docs":{len(docs_list)}}}'
+
+        base_empty = _build_payload([], is_truncated=False)
+        doc_jsons: list[str] = []
+        docs_char_len = 0
+        total_docs = 0
+        truncated = False
+
+        for doc in cursor:
+            total_docs += 1
+            if len(base_empty) > budget:
+                truncated = True
+                break
+            safe_obj = self.redact_value(doc)
+            doc_json = json.dumps(safe_obj, ensure_ascii=False, separators=(",", ":"), default=str)
+            added = len(doc_json) if not doc_jsons else 1 + len(doc_json)
+            est_len = len(base_empty) + docs_char_len + added + len(str(len(doc_jsons) + 1)) - 1
+            if est_len > budget:
+                truncated = True
+                break
+            doc_jsons.append(doc_json)
+            docs_char_len += added
+
+        if total_docs == 0:
+            if len(base_empty) <= budget:
+                return base_empty, 0, False
+            notice = t("mcp_shared.db_query_truncated", max_chars=max_chars, shown_rows=0).lstrip()
+            return notice[:budget], 0, True
+
+        if not truncated:
+            full_payload = _build_payload(doc_jsons, is_truncated=False)
+            if len(full_payload) <= budget:
+                return full_payload, len(doc_jsons), False
+
+        while doc_jsons:
+            trunc_payload = _build_payload(doc_jsons, is_truncated=True)
+            if len(trunc_payload) <= budget:
+                return trunc_payload, len(doc_jsons), True
+            doc_jsons.pop()
+
+        empty_trunc = _build_payload([], is_truncated=True)
+        if len(empty_trunc) <= budget:
+            return empty_trunc, 0, True
+
+        minimal_trunc = '{"documents":[],"truncated":true,"shown_docs":0}'
+        if len(minimal_trunc) <= budget:
+            return minimal_trunc, 0, True
+
+        notice = t("mcp_shared.db_query_truncated", max_chars=max_chars, shown_rows=0).lstrip()
+        return notice[:budget], 0, True
+
     def stream_documents(
         self,
         cursor: Any,
         *,
         max_chars: int = CONSTANTS.max_output_chars,
+        output_format: str = "jsonl",
     ) -> tuple[str, int, bool]:
-        """逐筆串流格式化文件並於超出字元上限時立即停止提取。"""
+        """逐筆串流格式化文件（支援 jsonl 與 json 封包），於超出字元上限時立即停止提取。"""
+        fmt = validate_output_format(output_format, allowed=VALID_MONGO_OUTPUT_FORMATS, default="jsonl")
         budget = max(0, int(max_chars))
+        if fmt == "json":
+            return self._stream_json_envelope(cursor, budget=budget, max_chars=max_chars)
         lines: list[str] = []
         body_len = 0
         total_docs = 0

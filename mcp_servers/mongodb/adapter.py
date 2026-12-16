@@ -13,6 +13,7 @@ from mcp_servers._shared import (
     AuditLogger,
     ConnAuthError,
     CredentialCache,
+    append_error_hint,
     clean_param,
     is_empty_or_null,
     t,
@@ -35,6 +36,22 @@ _USER_RE = re.compile(r"^[a-zA-Z0-9_.@$\-]+$")
 _REPLICA_SET_RE = re.compile(r"^[a-zA-Z0-9_.\-]+$")
 _AUTH_MECH_RE = re.compile(r"^[A-Z0-9\-]+$")
 _DB_ILLEGAL_CHARS = set('/\\." $*<>:|?\x00')
+_MONGODB_CONN_ERROR_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("authentication failed", "auth failed", "bad auth", "mechanism"), "mongodb_mcp.conn_hint_auth"),
+    (
+        (
+            "serverselectiontimeouterror",
+            "timed out",
+            "timeout",
+            "connection refused",
+            "nodename nor servname",
+            "name or service not known",
+            "no servers available",
+        ),
+        "mongodb_mcp.conn_hint_network",
+    ),
+    (("ssl", "tls", "certificate"), "mongodb_mcp.conn_hint_tls"),
+)
 
 
 def load_pymongo_driver() -> Any:
@@ -466,7 +483,8 @@ class MongoReadOnlyAdapter:
             self.close_safely(client)
             self.clear_cache()
             safe_err = DEFAULT_REDACTION_POLICY.redact(str(exc))
-            raise ConnAuthError(f"[CONN_AUTH] {t('mongodb_mcp.conn_failed', error=safe_err)}") from exc
+            msg = append_error_hint(t("mongodb_mcp.conn_failed", error=safe_err), safe_err, _MONGODB_CONN_ERROR_HINTS)
+            raise ConnAuthError(f"[CONN_AUTH] {msg}") from exc
 
     @staticmethod
     def close_safely(client: Any) -> None:
