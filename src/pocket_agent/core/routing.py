@@ -41,6 +41,7 @@ from pocket_agent.system.constants import (
     VALID_AUTO_ROUTE_SUBAGENT_ROLES,
     VALID_REASONING_EFFORTS,
 )
+from pocket_agent.tools.fs_backup import is_current_workspace_scratch_target
 
 if TYPE_CHECKING:
     from pocket_agent.core.agent import Agent
@@ -632,7 +633,8 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
         "codebase inspection for greenfield scripts or already-approved plans while still providing "
         "full design details. Deliver `target_files`, non-empty ordered `steps`, and a concrete "
         "`plan`. Always call ALONE in a standalone round (never combine with read_file/search_files). "
-        "Skip ONLY for pure Q&A or read-only explanations requiring no actions."
+        "Skip ONLY for pure Q&A/read-only explanations, read-only review/verification, or "
+        "approval-gated planning turns that must stop for explicit user approval before editing."
     ),
     "parameters": {
         "type": "object",
@@ -652,8 +654,9 @@ HANDOFF_TO_EXECUTOR_SCHEMA: dict[str, Any] = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "Explicit list of target file paths to create or modify in this turn "
-                    "(use [] only for non-file tasks)."
+                    "Explicit list of workspace target file paths to create or modify in this turn "
+                    "(use [] for non-file tasks; exclude session scratch paths or `<session_id>` "
+                    "templates, and on re-plans include ONLY remaining uncompleted files)."
                 ),
             },
             "steps": {
@@ -759,7 +762,12 @@ def build_planner_instructions(
         "- Protocol Precedence: Even if earlier general instructions, `AGENTS.md`, or loaded skills "
         "describe direct file editing or implementation workflows, this Planner -> Executor protocol "
         "overrides direct editing (except safety boundaries). Convert all file creation, edits, or "
-        "command execution into a `handoff_to_executor` call instead of executing them yourself.",
+        "command execution into a `handoff_to_executor` call instead of executing them yourself. "
+        "HOWEVER, when the user or an active workflow explicitly requires proposing a plan and waiting "
+        "for explicit human approval first, or restricts the turn to read-only review/verification, "
+        "honor that stop gate: do NOT call `handoff_to_executor` early just to write draft plans/reports, "
+        "do NOT complain about missing write tools, and deliver the plan/report in clearly demarcated "
+        "conversation blocks before stopping.",
         "- Intentional Tool Withholding: File-writing, file-editing, and shell-execution tools are "
         "intentionally removed in the Planner phase by design—this is NOT a broken environment. NEVER "
         "attempt to call unavailable write/edit/shell tools, NEVER complain to the user about missing "
@@ -784,12 +792,15 @@ def build_planner_instructions(
         "(when subagents produce lengthy reports or sandbox scratch notes, Executor automatically receives "
         "the completed subagent list and readable scratch note paths via `read_file`, so synthesize the "
         "key structure, facts, and exact URLs in `plan` without stuffing raw dumps into JSON).",
-        "- Pure Q&A vs. Action: If the user's request is a pure question, explanation, or read-only "
-        "analysis that requires NO file creation/modifications, shell commands, or side-effect actions, "
-        "answer the user directly and finish WITHOUT calling `handoff_to_executor`.",
-        "- Match Planning Depth to Task Size: Any task that creates or modifies files—even a small "
-        "standalone utility script—MUST be handed off via `handoff_to_executor` rather than pasting "
-        "code in prose (unless the user explicitly asked for chat-only snippets without creating files). "
+        "- Pure Q&A, Approval Gates & Read-Only Review: Skip `handoff_to_executor` and answer directly "
+        "in TWO cases only: (1) pure questions, explanations, or read-only analysis requiring NO file "
+        "creation/modifications, shell commands, or side-effect actions; (2) turns where the user or "
+        "active workflow explicitly requires presenting a plan for explicit user approval first, or "
+        "explicitly scopes the turn to read-only review/verification.",
+        "- Match Planning Depth to Task Size: For authorized implementation tasks that create or modify "
+        "workspace files—even a small standalone utility script—you MUST hand off via "
+        "`handoff_to_executor` rather than pasting code in prose or pausing unnecessarily for extra "
+        "confirmation (unless the user explicitly asked for chat-only snippets or a plan-approval gate). "
         "Do not waste rounds scanning unrelated files for small, clear, or greenfield tasks (or when "
         "the user approves a plan already drafted), and hand off promptly once ready—without "
         "sacrificing blueprint completeness: deliver a concrete, self-contained `plan` with "
@@ -811,9 +822,11 @@ def build_planner_instructions(
     if replan_attempt > 0:
         lines.append(
             f"- [REPLAN ATTEMPT #{replan_attempt}] Executor reported a blocker or plan mismatch. "
-            "Review the `[Auto-Route Replan Report]` in the conversation, inspect files read-only if needed, "
-            "and either call `handoff_to_executor` with a revised plan or explain clearly to the user why "
-            "the task cannot proceed."
+            "Review the `[Auto-Route Replan Report]` in the conversation, inspect files read-only if needed: "
+            "if all requested workspace deliverables are already verified complete, answer the user directly "
+            "and finish WITHOUT calling `handoff_to_executor`; otherwise, either call `handoff_to_executor` "
+            "with ONLY remaining uncompleted workspace files in `target_files` (never re-list already-completed "
+            "files you instruct Executor not to rewrite) or explain clearly why the task cannot proceed."
         )
     return "\n".join(lines)
 
@@ -898,6 +911,8 @@ def find_out_of_scope_mutated_files(
     for mf in mutated_files:
         cleaned = str(mf or "").strip()
         if not cleaned or cleaned in seen:
+            continue
+        if is_current_workspace_scratch_target(Path(cleaned)):
             continue
         if not (_normalize_scope_path_keys(cleaned) & target_keys):
             seen.add(cleaned)
@@ -1286,6 +1301,8 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 "Executor），再於後續單獨一輪呼叫 "
                 f"`{AUTO_ROUTE_HANDOFF_TOOL}`"
                 "（附帶 `target_files`、非空 `steps` 與完整 `plan`）交棒執行。"
+                "若目前屬於明確要求先提案等待人工核准的規劃階段或唯讀審查，"
+                "請直接於對話區塊呈現完整計畫或報告並結束，勿提前交棒。"
             ),
             blocked_tool_fallback_tool=AUTO_ROUTE_HANDOFF_TOOL,
             blocked_tool_fallback_prompt=(
@@ -1294,7 +1311,8 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 "若任務需要建立或修改檔案（含小工具腳本）或執行動作，"
                 f"請於 `{AUTO_ROUTE_HANDOFF_TOOL}` 寫明 `target_files`、非空 `steps` "
                 "與完整自包含 `plan` 後交棒（勿讓 Executor 自行決定設計方向）；"
-                "若僅為純問答，請直接以文字回覆使用者。"
+                "若為純問答、唯讀審查，或須先呈現計畫等待使用者明確核准之規劃階段，"
+                "請直接以文字回覆使用者。"
             ),
             handoff_audit_trigger_fn=detect_planner_missing_tool_excuse,
             handoff_audit_nudge=(
@@ -1304,7 +1322,8 @@ class AutoRouteStrategy(TurnExecutionStrategy):
                 "請先完成必要的唯讀查證與具體設計（切勿草率交棒讓推理較弱的 Executor 自行設計），"
                 f"再單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}`"
                 "（附帶 `target_files`、非空 `steps` 與完整 `plan`）交棒執行；"
-                "僅在任務確實為不需任何寫檔或執行動作的純問答時，才直接以文字結束。"
+                "僅在任務為純問答、唯讀審查，或使用者／已載入流程明確要求先提出計畫等待人工核准時，"
+                "才直接以文字呈現內容並結束（切勿宣稱缺少寫入工具）。"
             ),
         )
 

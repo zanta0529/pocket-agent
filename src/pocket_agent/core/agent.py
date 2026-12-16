@@ -97,7 +97,13 @@ from pocket_agent.tools.fs import (  # noqa: F401
     call_fs_tool,
     resolve_workspace_roots,
 )
-from pocket_agent.tools.fs_backup import TurnFileRecord, TurnSnapshot, restore_turn_files, turn_backup_scope
+from pocket_agent.tools.fs_backup import (
+    TurnFileRecord,
+    TurnSnapshot,
+    is_current_workspace_scratch_target,
+    restore_turn_files,
+    turn_backup_scope,
+)
 from pocket_agent.tools.image import image_tool, save_image_b64
 from pocket_agent.tools.shell import SHELL_TOOLS, call_shell_tool, is_shell_tool  # noqa: F401
 from pocket_agent.tools.web import WEB_TOOLS, call_web_tool, is_soft_web_error, is_web_tool  # noqa: F401
@@ -1910,7 +1916,7 @@ class Agent:
         """判斷工具呼叫是否屬於具副作用之實作動作（用於落地稽核與異常回滾判斷）。"""
         if name in self._FS_WRITE_TOOLS or name in self._DOC_WRITE_TOOLS or name == "run_command":
             return True
-        if name in self._CONTROL_AND_META_TOOLS:
+        if name in self._CONTROL_AND_META_TOOLS or name == "write_scratch_note":
             return False
         return name not in getattr(self, "_safe_read_tools", set())
 
@@ -1926,6 +1932,17 @@ class Agent:
         except Exception:
             pass
         return keys
+
+    @staticmethod
+    def _is_scratch_audit_placeholder(raw_path: str) -> bool:
+        """判斷交棒目標是否為會話暫存路徑或 `<session_id>` 模板（落地稽核應予略過）。"""
+        cleaned = str(raw_path or "").strip().strip("'\"")
+        if not cleaned:
+            return False
+        if is_current_workspace_scratch_target(Path(cleaned)):
+            return True
+        norm = cleaned.replace("\\", "/").lower()
+        return "/scratch/" in norm and ("<session_id>" in norm or "{session_id}" in norm)
 
     @staticmethod
     def _build_auto_replan_signal(
@@ -2470,30 +2487,35 @@ class Agent:
                     and round_idx < max_rounds
                     and not self.cancel_requested
                 ):
-                    missing_targets = [
-                        tf
-                        for tf in opts.expected_target_files
-                        if not (self._normalize_target_keys(tf) & touched_target_keys)
+                    audit_targets = [
+                        tf for tf in opts.expected_target_files if not self._is_scratch_audit_placeholder(tf)
                     ]
-                    if not mutating_tool_executed or missing_targets:
-                        audit_nudge_count += 1
-                        self._append_intermediate_assistant_text(
-                            input_items,
-                            text,
-                            commit_to_history=commit_to_history,
-                        )
-                        missing_str = "、".join(missing_targets) if missing_targets else "（尚未執行任何實作動作）"
-                        audit_msg = (
-                            f"[系統落地稽核] 本輪尚有以下計畫目標未實際執行或未觸及：{missing_str}。\n"
-                            "請立即使用工具完成對應變更或執行動作；"
-                            + (
-                                "若因計畫不符或阻塞而無法執行，請單獨呼叫 `report_to_planner` 回報，切勿僅以文字結束。"
-                                if replan_on_failure
-                                else "若確實無法執行，請具體說明實際阻礙。"
+                    if audit_targets:
+                        missing_targets = [
+                            tf for tf in audit_targets if not (self._normalize_target_keys(tf) & touched_target_keys)
+                        ]
+                        if not mutating_tool_executed or missing_targets:
+                            audit_nudge_count += 1
+                            self._append_intermediate_assistant_text(
+                                input_items,
+                                text,
+                                commit_to_history=commit_to_history,
                             )
-                        )
-                        input_items.append({"role": "user", "content": audit_msg})
-                        continue
+                            missing_str = "、".join(missing_targets) if missing_targets else "（尚未執行任何實作動作）"
+                            audit_msg = (
+                                f"[系統落地稽核] 本輪尚有以下計畫目標未實際執行或未觸及：{missing_str}。\n"
+                                "請立即使用工具完成對應變更或執行動作；"
+                                + (
+                                    (
+                                        "若因計畫不符或阻塞而無法執行，"
+                                        "請單獨呼叫 `report_to_planner` 回報，切勿僅以文字結束。"
+                                    )
+                                    if replan_on_failure
+                                    else "若確實無法執行，請具體說明實際阻礙。"
+                                )
+                            )
+                            input_items.append({"role": "user", "content": audit_msg})
+                            continue
                 if (
                     opts.handoff_audit_nudge
                     and handoff_audit_nudge_count == 0
@@ -2876,14 +2898,31 @@ class Agent:
                 )
 
                 if self._is_mutating_tool(fc["name"]):
-                    mutating_tool_executed = True
-                    self._last_loop_mutating_executed = True
-                    self._turn_committed_steps = True
+                    raw_target = ""
+                    ignore_scratch_mutation = False
                     if fc["name"] in self._FS_WRITE_TOOLS:
                         raw_target = str(args.get("path") or args.get("target_file") or args.get("file") or "").strip()
-                        touched_target_keys.update(self._normalize_target_keys(raw_target))
+                        if raw_target:
+                            is_scratch_target = is_current_workspace_scratch_target(Path(raw_target))
+                            is_explicit_target = bool(
+                                opts.expected_target_files
+                                and any(
+                                    self._normalize_target_keys(tf) & self._normalize_target_keys(raw_target)
+                                    for tf in opts.expected_target_files
+                                )
+                            )
+                            ignore_scratch_mutation = is_scratch_target and not is_explicit_target
+
+                    if not ignore_scratch_mutation:
+                        mutating_tool_executed = True
+                        self._last_loop_mutating_executed = True
+                        self._turn_committed_steps = True
+
+                    if fc["name"] in self._FS_WRITE_TOOLS:
+                        if not ignore_scratch_mutation:
+                            touched_target_keys.update(self._normalize_target_keys(raw_target))
                         if ok_status and tool_status == "ok" and raw_target:
-                            if raw_target not in completed_mutated_files:
+                            if not ignore_scratch_mutation and raw_target not in completed_mutated_files:
                                 completed_mutated_files.append(raw_target)
                                 self._last_loop_mutated_files = tuple(completed_mutated_files)
                             edit_soft_fail_streak = 0
