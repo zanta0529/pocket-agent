@@ -81,7 +81,16 @@ def test_module_aliases_backward_compatibility():
 
 def test_mcp_servers_output_chars_aligned():
     """驗證獨立 MCP 伺服器模組與 constants.py 維持對齊。"""
-    from mcp_servers import browser_mcp, mssql_mcp, mysql_mcp, netdiag_mcp, rhel_mcp, sqlite_mcp, win_rdp_mcp
+    from mcp_servers import (
+        browser_mcp,
+        mongodb_mcp,
+        mssql_mcp,
+        mysql_mcp,
+        netdiag_mcp,
+        rhel_mcp,
+        sqlite_mcp,
+        win_rdp_mcp,
+    )
     from mcp_servers._shared import CONSTANTS
 
     assert CONSTANTS.max_output_chars == constants.DEFAULT_TOOL_OUTPUT_CHARS
@@ -104,6 +113,16 @@ def test_mcp_servers_output_chars_aligned():
     assert sqlite_mcp.MAX_OUTPUT_CHARS == constants.DEFAULT_TOOL_OUTPUT_CHARS
     assert mysql_mcp.MAX_OUTPUT_CHARS == constants.DEFAULT_TOOL_OUTPUT_CHARS
     assert mssql_mcp.MAX_OUTPUT_CHARS == constants.DEFAULT_TOOL_OUTPUT_CHARS
+    assert mongodb_mcp.MAX_OUTPUT_CHARS == constants.DEFAULT_TOOL_OUTPUT_CHARS
+    assert CONSTANTS.mongodb_creds_cache_ttl_sec == constants.MONGODB_CREDS_CACHE_TTL_SEC
+    assert CONSTANTS.mongodb_default_connect_timeout_sec == constants.MONGODB_DEFAULT_CONNECT_TIMEOUT_SEC
+    assert CONSTANTS.mongodb_default_query_timeout_ms == constants.MONGODB_DEFAULT_QUERY_TIMEOUT_MS
+    assert CONSTANTS.mongodb_find_default_limit == constants.MONGODB_FIND_DEFAULT_LIMIT
+    assert CONSTANTS.mongodb_find_max_limit == constants.MONGODB_FIND_MAX_LIMIT
+    assert CONSTANTS.mongodb_max_pipeline_stages == constants.MONGODB_MAX_PIPELINE_STAGES
+    assert CONSTANTS.mongodb_max_query_depth == constants.MONGODB_MAX_QUERY_DEPTH
+    assert CONSTANTS.mongodb_wt_cache_warn_ratio == constants.MONGODB_WT_CACHE_WARN_RATIO
+    assert CONSTANTS.mongodb_oplog_warn_hours == constants.MONGODB_OPLOG_WARN_HOURS
     assert netdiag_mcp.MAX_OUTPUT_CHARS == constants.DEFAULT_TOOL_OUTPUT_CHARS
     assert CONSTANTS.netdiag_default_timeout_sec == constants.NETDIAG_DEFAULT_TIMEOUT_SEC
     assert CONSTANTS.netdiag_max_samples == constants.NETDIAG_MAX_SAMPLES

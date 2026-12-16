@@ -22,6 +22,8 @@ def test_mcp_manager_identifies_sensitive_tools():
     assert manager.is_sensitive_tool("win_rdp_query") is True
     assert manager.is_sensitive_tool("win_system_overview") is True
     assert manager.is_sensitive_tool("mcp__custom__win_read_config") is True
+    assert manager.is_sensitive_tool("mongodb_server_status") is True
+    assert manager.is_sensitive_tool("mcp__custom__mongodb_run_find_query") is True
     assert manager.is_sensitive_tool("unrelated_tool") is False
 
     # 模擬向 Manager 註冊帶有 is_sensitive=True 的 ToolEntry

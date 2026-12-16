@@ -636,3 +636,66 @@ def test_runtime_conn_prompt_schema_note_and_sensitive_resolution():
 
     inst = build_agent_instructions(system_prompt="")
     assert "[執行期連線憑證機制]" in inst
+
+
+def test_mongodb_conn_param_specs_and_uri_prompt_skip(monkeypatch):
+    """驗證 MongoDB 連線參數抹除、URI 模式略過 Host/Port 與敏感伺服器判定。"""
+    from pocket_agent.extensions.mcp import _resolve_is_sensitive
+
+    assert _resolve_is_sensitive("mongodb", {}) is True
+    assert _resolve_is_sensitive("custom_db", {"args": ["mcp_servers/mongodb_mcp.py"]}) is True
+
+    mgr = MCPManager()
+    prompted_calls = []
+
+    def fake_prompt(server_name, missing_keys):
+        prompted_calls.append((server_name, list(missing_keys)))
+        return {"MONGODB_USER": "reader", "MONGODB_PASSWORD": "pw"}
+
+    mgr.on_prompt_conn = fake_prompt
+    fake_session = SimpleNamespace(
+        list_tools=AsyncMock(
+            return_value=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(
+                        name="mongodb_list_databases",
+                        description="list dbs",
+                        inputSchema={
+                            "type": "object",
+                            "properties": {
+                                "mongodb_host": {"type": "string"},
+                                "mongodb_port": {"type": "string"},
+                                "mongodb_user": {"type": "string"},
+                                "mongodb_password": {"type": "string"},
+                                "mongodb_database": {"type": "string"},
+                                "mongodb_uri": {"type": "string"},
+                            },
+                            "required": ["mongodb_host", "mongodb_port"],
+                        },
+                    )
+                ]
+            )
+        ),
+        call_tool=AsyncMock(return_value=SimpleNamespace(content=[SimpleNamespace(text="ok")])),
+    )
+
+    asyncio.run(
+        mgr._register_connected_server(
+            "mongodb",
+            {"safe_read_tools": ["mongodb_list_databases"]},
+            fake_session,
+        )
+    )
+    entry = mgr.find_entry("mongodb_list_databases")
+    assert entry is not None
+    assert entry.is_sensitive is True
+    assert entry.is_trusted is False
+    assert entry.schema["parameters"]["properties"] == {}
+    assert entry.schema["parameters"]["required"] == []
+
+    monkeypatch.setenv("MONGODB_URI", "mongodb+srv://cluster0.example.net/")
+    conn_args, _ = asyncio.run(mgr._resolve_entry_ssh_conn_locked(entry))
+    assert prompted_calls == [("mongodb", ["MONGODB_USER", "MONGODB_PASSWORD"])]
+    assert conn_args["mongodb_uri"] == "mongodb+srv://cluster0.example.net/"
+    assert conn_args["mongodb_user"] == "reader"
+    assert conn_args["mongodb_password"] == "pw"

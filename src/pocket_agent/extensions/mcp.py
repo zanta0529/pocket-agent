@@ -99,6 +99,12 @@ CONN_PARAM_SPECS: dict[str, ConnParamSpec] = {
     "mssql_user": ConnParamSpec("MSSQL_USER", "SQL Server 登入帳號 (Username)"),
     "mssql_password": ConnParamSpec("MSSQL_PASSWORD", "SQL Server 登入密碼 (Password)", is_secret=True),
     "mssql_database": ConnParamSpec("MSSQL_DATABASE", "SQL Server 資料庫名稱 (Database)"),
+    "mongodb_host": ConnParamSpec("MONGODB_HOST", "MongoDB 主機位址 (IP / Host)"),
+    "mongodb_port": ConnParamSpec("MONGODB_PORT", "MongoDB 連接埠 (Port)", "27017"),
+    "mongodb_user": ConnParamSpec("MONGODB_USER", "MongoDB 登入帳號 (Username)"),
+    "mongodb_password": ConnParamSpec("MONGODB_PASSWORD", "MongoDB 登入密碼 (Password)", is_secret=True),
+    "mongodb_database": ConnParamSpec("MONGODB_DATABASE", "MongoDB 資料庫名稱 (Database)"),
+    "mongodb_uri": ConnParamSpec("MONGODB_URI", "MongoDB 連線字串 (URI)", is_secret=True),
     "db_path": ConnParamSpec("DB_PATH", "SQLite 資料庫路徑 (DB_PATH)"),
     "github_token": ConnParamSpec(
         "GITHUB_TOKEN",
@@ -213,6 +219,7 @@ _DEFAULT_SERVER_DESCRIPTIONS: dict[str, str] = {
     "sqlite": "本機 SQLite 資料庫唯讀查詢與健康診斷",
     "mysql": "遠端 MySQL / MariaDB 資料庫唯讀查詢與巡檢",
     "mssql": "遠端 SQL Server 資料庫唯讀查詢與巡檢",
+    "mongodb": "遠端 MongoDB 資料庫唯讀查詢與巡檢",
     "memory": "本機跨會話長期記憶檢索與寫入",
     "rhel": "遠端 Linux (RHEL) SSH 唯讀系統巡檢與日誌診斷",
     "rhel-ops": "遠端 Linux (RHEL) SSH 唯讀系統巡檢與日誌診斷",
@@ -243,7 +250,7 @@ def _resolve_is_sensitive(name: str, spec: dict) -> bool:
     cmd_str = str(spec.get("command", "")).lower()
     args_str = " ".join(str(a).lower() for a in (spec.get("args") or []))
     return (
-        name.lower() in ("rhel-ops", "rhel", "win-rdp", "win_rdp", "mysql", "mssql")
+        name.lower() in ("rhel-ops", "rhel", "win-rdp", "win_rdp", "mysql", "mssql", "mongodb")
         or "rhel_mcp" in cmd_str
         or "rhel_mcp" in args_str
         or "win_rdp_mcp" in cmd_str
@@ -252,6 +259,8 @@ def _resolve_is_sensitive(name: str, spec: dict) -> bool:
         or "mysql_mcp" in args_str
         or "mssql_mcp" in cmd_str
         or "mssql_mcp" in args_str
+        or "mongodb_mcp" in cmd_str
+        or "mongodb_mcp" in args_str
     )
 
 
@@ -874,20 +883,41 @@ class MCPManager:
                         resolved["RHEL_SSH_KEY_PASSPHRASE"] = str(cand)
                         break
 
+        mongo_uri_val = resolved.get("MONGODB_URI", "")
+        has_mongo_uri = bool(mongo_uri_val)
+        mongo_uri_has_creds = False
+        if has_mongo_uri:
+            try:
+                from urllib.parse import urlsplit
+
+                mongo_uri_has_creds = bool(urlsplit(mongo_uri_val).username)
+            except Exception:
+                mongo_uri_has_creds = False
+        raw_no_auth = server_env.get("MONGODB_ALLOW_NO_AUTH") or os.getenv("MONGODB_ALLOW_NO_AUTH") or ""
+        mongo_no_auth = str(raw_no_auth).strip().lower() in ("true", "1", "yes", "on")
+
         # 判定哪些必要參數缺失需要動態向使用者詢問
         for env_key in entry.conn_params.values():
             if env_key in resolved:
                 continue
-            # 金鑰路徑、Passphrase 與選填資料庫名稱均為選填，絕不主動視為 missing 攔截詢問
+            # 金鑰路徑、Passphrase、URI 與選填資料庫名稱均為選填，絕不主動視為 missing 攔截詢問
             if env_key in (
                 "RHEL_SSH_KEY_PATH",
                 "RHEL_SSH_KEY_PASSPHRASE",
                 "MYSQL_DATABASE",
                 "MSSQL_DATABASE",
+                "MONGODB_DATABASE",
+                "MONGODB_URI",
             ):
                 continue
             # 若已提供金鑰路徑，密碼（作為 Passphrase）亦為選填，不強制詢問
             if has_key and env_key == "RHEL_SSH_PASSWORD":
+                continue
+            # 若已提供 MONGODB_URI，Host/Port 由 URI 決定，不強制詢問
+            if has_mongo_uri and env_key in ("MONGODB_HOST", "MONGODB_PORT"):
+                continue
+            # 若 URI 已內嵌帳密或顯式允許無認證模式，不強制詢問 MongoDB 帳密
+            if (mongo_uri_has_creds or mongo_no_auth) and env_key in ("MONGODB_USER", "MONGODB_PASSWORD"):
                 continue
             missing.append(env_key)
 
@@ -1074,6 +1104,7 @@ class MCPManager:
             or raw_name.startswith("win_")
             or raw_name.startswith("mysql_")
             or raw_name.startswith("mssql_")
+            or raw_name.startswith("mongodb_")
         )
 
     def is_trusted_tool(self, tool_name: str) -> bool:

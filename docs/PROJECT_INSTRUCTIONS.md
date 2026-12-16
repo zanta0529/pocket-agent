@@ -9,7 +9,7 @@
 - 認證採 OpenAI／Google Gemini OAuth PKCE 雙軌，敏感憑證優先存於 OS `keyring`，不支援時改用主密碼保護之 JWE 加密庫（`encrypted_provider`），**嚴禁明碼降級**。
 - MCP 工具整合詳見 [mcp-architecture.md](architecture/mcp-architecture.md)；文件產出（`doc.py`）使用 python-docx／python-pptx／ReportLab，二進位讀取（`document.py`）支援 `.pdf`（`pymupdf4llm` 優先、失敗降級 `pypdf`）、`.docx`、`.pptx`。
 - 會話以 HMAC-SHA256 簽章 JSON 存於 `~/.pocket-agent/sessions/*.json`，系統設定為 `config.json`／`.env`，外部 MCP 設定為 `mcp_config.yaml`。
-- 核心本機索引與快取（統一工作區 FTS5 Trigram 索引、Skill 檢索、Repo Map AST 快取）一律使用標準庫 `sqlite3`，禁止在核心引入第三方資料庫或 ORM（`pymysql`／`pymssql` 限 `mcp_servers/` 資料庫伺服器、`dnspython` 限 `mcp_servers/netdiag/`）。
+- 核心本機索引與快取（統一工作區 FTS5 Trigram 索引、Skill 檢索、Repo Map AST 快取）一律使用標準庫 `sqlite3`，禁止在核心引入第三方資料庫或 ORM（`pymysql`／`pymssql`／`pymongo` 限 `mcp_servers/` 資料庫伺服器、`dnspython` 限 `mcp_servers/netdiag/` 與 `pymongo` SRV 解析）。
 
 ## 2. 目錄與責任邊界
 

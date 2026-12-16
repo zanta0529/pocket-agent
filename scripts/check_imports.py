@@ -24,6 +24,7 @@ PACKAGE_MAPPING = {
     "win32con": "pywin32",
     "win32job": "pywin32",
     "dns": "dnspython",
+    "bson": "pymongo",
 }
 
 
