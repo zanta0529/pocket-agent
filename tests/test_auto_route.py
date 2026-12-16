@@ -3190,3 +3190,133 @@ def test_auto_route_preserves_phase_evidence_when_compaction_shortens_history(tm
     assert "[Auto-Route Replan Report #1]" in replan_msg
     assert "Workspace Operations So Far:" in replan_msg
     assert "missing.py" in replan_msg
+
+
+def test_auto_route_planner_supports_approval_gated_plan_and_keeps_scratch_excluded():
+    """Planner 應支援人工核准停頓與唯讀審查，同時嚴格排除 write_scratch_note 與寫檔工具。"""
+    assert "approval-gated" in HANDOFF_TO_EXECUTOR_SCHEMA["description"]
+
+    p_inst = build_planner_instructions()
+    assert "explicit human approval" in p_inst
+    assert "write_to_file" not in p_inst
+    assert "write_scratch_note" not in p_inst
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventThinking("Drafting approval-gated plan..."),
+                EventText("## Plan-Revision: 1\n\n請確認是否核准此計畫。"),
+            ]
+        ],
+    )
+    executor_eng = _ScriptedEngine("gemini-4-hydrogen", [])
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+
+    _, reply, _ = asyncio.run(agent.chat("請先提出修改計畫，等我確認再實作"))
+    assert "Plan-Revision: 1" in reply
+    assert len(planner_eng.calls) == 1
+    assert len(executor_eng.calls) == 0
+    assert "write_scratch_note" not in planner_eng.calls[0]["tool_names"]
+    assert "write_to_file" not in planner_eng.calls[0]["tool_names"]
+    assert "人工核准" in planner_eng.calls[0]["instructions"]
+    assert "write_scratch_note" not in planner_eng.calls[0]["instructions"]
+    assert agent.last_turn_route_summary == "P"
+
+
+def test_is_mutating_tool_and_out_of_scope_ignore_session_scratch_paths(tmp_path, monkeypatch):
+    """沙盒筆記與暫存檔寫入不應視為工作區實作異動，也不應觸發 Out-of-Scope 警示。"""
+    from pathlib import Path
+
+    from pocket_agent.core.routing import find_out_of_scope_mutated_files
+    from pocket_agent.tools.fs_backup import is_current_workspace_scratch_target
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    fake_scratch = tmp_path / ".pocket-agent" / "scratch" / "sess-1"
+    monkeypatch.setattr(
+        "pocket_agent.system.paths.scratch_dir",
+        lambda session_id=None, *, create=False: fake_scratch,
+    )
+
+    assert is_current_workspace_scratch_target(Path("~/.pocket-agent/scratch/sess-1/notes.md")) is True
+    assert is_current_workspace_scratch_target(Path(str(fake_scratch / "task" / "build-summary.md"))) is True
+
+    out_of_scope = find_out_of_scope_mutated_files(
+        ["src/app.py"],
+        [
+            "src/app.py",
+            str(fake_scratch / "notes.md"),
+            str(fake_scratch / "task" / "build-summary.md"),
+            "src/extra.py",
+        ],
+    )
+    assert out_of_scope == ["src/extra.py"]
+
+    target = tmp_path / "target.py"
+    target.write_text("x = 1\n", encoding="utf-8")
+    scratch_note = fake_scratch / "notes.md"
+    handoff_args = json.dumps(
+        {
+            "plan": f"Modify {target}.",
+            "target_files": [str(target)],
+            "steps": [f"Update {target}"],
+        }
+    )
+
+    planner_eng = _ScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_args),
+            ]
+        ],
+    )
+    executor_eng = _ScriptedEngine(
+        "gemini-4-hydrogen",
+        [
+            [
+                EventToolCallStart("e_scratch", "write_to_file"),
+                EventToolCallDone(
+                    "e_scratch",
+                    "write_to_file",
+                    json.dumps({"path": str(scratch_note), "content": "draft note\n"}),
+                ),
+            ],
+            [EventText("只寫了筆記，尚未修改目標。")],
+            [
+                EventToolCallStart("e_real", "replace_file_content"),
+                EventToolCallDone(
+                    "e_real",
+                    "replace_file_content",
+                    json.dumps(
+                        {
+                            "path": str(target),
+                            "start_line": 1,
+                            "end_line": 1,
+                            "target": "x = 1",
+                            "replacement": "x = 2",
+                        }
+                    ),
+                ),
+            ],
+            [EventText("已完成 target.py 修改。")],
+        ],
+    )
+    agent = _make_auto_route_agent(planner_eng, executor_eng)
+    agent.workspace_dirs = [str(tmp_path)]
+    agent.accept_edits = True
+    agent.on_confirm = lambda _desc: True
+
+    assert agent._is_mutating_tool("write_scratch_note") is False
+    assert agent._is_mutating_tool("write_to_file") is True
+
+    _, reply, _ = asyncio.run(agent.chat("更新 target.py"))
+    assert "已完成 target.py 修改" in reply
+    assert len(executor_eng.calls) == 4
+    nudge_msgs = " ".join(str(m.get("content", "")) for m in executor_eng.calls[2]["input_items"])
+    assert "[系統落地稽核]" in nudge_msgs
+    assert target.read_text(encoding="utf-8") == "x = 2\n"
+    assert agent._last_loop_mutated_files == (str(target),)

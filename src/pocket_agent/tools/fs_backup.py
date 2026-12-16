@@ -119,7 +119,7 @@ def is_current_workspace_scratch_target(target: Path) -> bool:
     """判定已驗證路徑是否位於目前會話專屬的隔離暫存目錄（scratch/<session_id>/）之下。"""
     try:
         scratch_root = paths.scratch_dir().resolve(strict=False)
-        resolved = target.resolve(strict=False)
+        resolved = target.expanduser().resolve(strict=False)
         return resolved != scratch_root and resolved.is_relative_to(scratch_root)
     except Exception:
         return False

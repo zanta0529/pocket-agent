@@ -97,7 +97,13 @@ from pocket_agent.tools.fs import (  # noqa: F401
     call_fs_tool,
     resolve_workspace_roots,
 )
-from pocket_agent.tools.fs_backup import TurnFileRecord, TurnSnapshot, restore_turn_files, turn_backup_scope
+from pocket_agent.tools.fs_backup import (
+    TurnFileRecord,
+    TurnSnapshot,
+    is_current_workspace_scratch_target,
+    restore_turn_files,
+    turn_backup_scope,
+)
 from pocket_agent.tools.image import image_tool, save_image_b64
 from pocket_agent.tools.shell import SHELL_TOOLS, call_shell_tool, is_shell_tool  # noqa: F401
 from pocket_agent.tools.web import WEB_TOOLS, call_web_tool, is_soft_web_error, is_web_tool  # noqa: F401
@@ -1910,7 +1916,7 @@ class Agent:
         """判斷工具呼叫是否屬於具副作用之實作動作（用於落地稽核與異常回滾判斷）。"""
         if name in self._FS_WRITE_TOOLS or name in self._DOC_WRITE_TOOLS or name == "run_command":
             return True
-        if name in self._CONTROL_AND_META_TOOLS:
+        if name in self._CONTROL_AND_META_TOOLS or name == "write_scratch_note":
             return False
         return name not in getattr(self, "_safe_read_tools", set())
 
@@ -2876,14 +2882,31 @@ class Agent:
                 )
 
                 if self._is_mutating_tool(fc["name"]):
-                    mutating_tool_executed = True
-                    self._last_loop_mutating_executed = True
-                    self._turn_committed_steps = True
+                    raw_target = ""
+                    ignore_scratch_mutation = False
                     if fc["name"] in self._FS_WRITE_TOOLS:
                         raw_target = str(args.get("path") or args.get("target_file") or args.get("file") or "").strip()
-                        touched_target_keys.update(self._normalize_target_keys(raw_target))
+                        if raw_target:
+                            is_scratch_target = is_current_workspace_scratch_target(Path(raw_target))
+                            is_explicit_target = bool(
+                                opts.expected_target_files
+                                and any(
+                                    self._normalize_target_keys(tf) & self._normalize_target_keys(raw_target)
+                                    for tf in opts.expected_target_files
+                                )
+                            )
+                            ignore_scratch_mutation = is_scratch_target and not is_explicit_target
+
+                    if not ignore_scratch_mutation:
+                        mutating_tool_executed = True
+                        self._last_loop_mutating_executed = True
+                        self._turn_committed_steps = True
+
+                    if fc["name"] in self._FS_WRITE_TOOLS:
+                        if not ignore_scratch_mutation:
+                            touched_target_keys.update(self._normalize_target_keys(raw_target))
                         if ok_status and tool_status == "ok" and raw_target:
-                            if raw_target not in completed_mutated_files:
+                            if not ignore_scratch_mutation and raw_target not in completed_mutated_files:
                                 completed_mutated_files.append(raw_target)
                                 self._last_loop_mutated_files = tuple(completed_mutated_files)
                             edit_soft_fail_streak = 0
