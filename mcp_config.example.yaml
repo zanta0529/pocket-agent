@@ -262,6 +262,7 @@ servers:
   #     - rhel_security_status
   #     - rhel_read_config
   #     - rhel_selinux_context
+  #     - rhel_check_paths
   #     - rhel_cert_expiry
   #     - rhel_process_inspect
   #     - rhel_network_connections
@@ -280,6 +281,7 @@ servers:
   #     RHEL_KNOWN_HOSTS_FILE: ""            # 選填：自訂 SSH known_hosts 檔案路徑（留空預設為 <本工具之家目錄>/rhel_known_hosts）
   #     RHEL_CONNECT_TIMEOUT: "10"
   #     RHEL_CMD_TIMEOUT: "30"               # 選填：遠端診斷指令執行逾時秒數（5~120，留空預設為連線逾時 + 15 秒）
+  #     RHEL_EXTRA_ALLOWED_PATHS: ""         # 選填：額外授權 rhel_check_paths / rhel_selinux_context 探測的目錄前綴（逗號分隔；/home/ 下須精確至三層子目錄，預設留空不開放）
 
   # 遠端 Windows 主機 RDP (Port 3389) 視覺控制與結構化唯讀巡檢
   # (僅限帳號密碼驗證；win_rdp_mouse_action 與 win_rdp_keyboard_action 不列入 safe_read_tools 以強制互動確認)

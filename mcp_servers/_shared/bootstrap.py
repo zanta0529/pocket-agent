@@ -60,6 +60,9 @@ class McpConstants:
     rhel_max_cmd_timeout_sec: int = 120
     rhel_max_batch_services: int = 10
     rhel_max_cert_files: int = 30
+    rhel_max_check_paths: int = 15
+    rhel_max_pkg_config_files: int = 50
+    rhel_max_extra_allowed_paths: int = 20
     win_rdp_creds_cache_ttl_sec: float = 600.0
     win_rdp_default_timeout_sec: int = 60
     win_rdp_min_timeout_sec: int = 5
@@ -199,6 +202,9 @@ def load_constants() -> McpConstants:
             rhel_max_cmd_timeout_sec=sys_const.RHEL_MAX_CMD_TIMEOUT_SEC,
             rhel_max_batch_services=sys_const.RHEL_MAX_BATCH_SERVICES,
             rhel_max_cert_files=sys_const.RHEL_MAX_CERT_FILES,
+            rhel_max_check_paths=sys_const.RHEL_MAX_CHECK_PATHS,
+            rhel_max_pkg_config_files=sys_const.RHEL_MAX_PKG_CONFIG_FILES,
+            rhel_max_extra_allowed_paths=sys_const.RHEL_MAX_EXTRA_ALLOWED_PATHS,
             win_rdp_creds_cache_ttl_sec=sys_const.WIN_RDP_CREDS_CACHE_TTL_SEC,
             win_rdp_default_timeout_sec=sys_const.WIN_RDP_DEFAULT_TIMEOUT_SEC,
             win_rdp_min_timeout_sec=sys_const.WIN_RDP_MIN_TIMEOUT_SEC,

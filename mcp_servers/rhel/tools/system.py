@@ -3,6 +3,7 @@
 import shlex
 from typing import Any
 
+from mcp_servers._shared import CONSTANTS
 from mcp_servers.rhel import security, ssh_client
 
 
@@ -66,13 +67,14 @@ def rhel_package_info(
     verify_integrity: bool = False,
     recent_count: int = 0,
     search: str = "",
+    list_config_files: bool = False,
     ssh_host: str = "",
     ssh_port: str = "",
     ssh_user: str = "",
     ssh_password: str = "",
     ssh_key_path: str = "",
 ) -> str:
-    """查詢本機 RPM 資料庫：單一套件資訊與完整性驗證、近期異動套件或關鍵字搜尋（零 DNF 副作用）"""
+    """查詢本機 RPM 資料庫：單一套件資訊、設定檔路徑（rpm -qc）、完整性驗證或關鍵字搜尋（零 DNF 副作用）。"""
     if package_name.strip():
         try:
             safe_pkg = security.validate_identifier(package_name, "package_name")
@@ -96,6 +98,25 @@ def rhel_package_info(
                 "case $rc in 0) echo 'verification=unchanged' ;; "
                 "1) echo 'verification=differences_or_verification_error' ;; "
                 "*) echo '[ERROR] RPM 驗證失敗'; exit 1 ;; esac"
+            )
+        elif list_config_files:
+            denied_csv = shlex.quote(security.denied_path_keywords_csv())
+            limit = CONSTANTS.rhel_max_pkg_config_files
+            awk_script = (
+                'BEGIN {dn = split(denied_csv, da, ",")} '
+                "/^[[:space:]]*$/ || /^\\(contains no files\\)$/ {next} "
+                "{low = tolower($0); blocked = 0; "
+                'for (i = 1; i <= dn; i++) if (da[i] != "" && index(low, da[i]) > 0) {blocked = 1; break} '
+                "if (blocked) {skipped++; next} "
+                "if (n < lim) print; n++} "
+                'END {print "config_files=" n+0; if (skipped > 0) print "redacted_skipped=" skipped+0}'
+            )
+            cmd = (
+                f"rpm -q {quoted} >/dev/null 2>&1 || "
+                "{ echo '[ERROR] 套件未安裝或資料庫查詢失敗'; exit 1; }; "
+                "echo '=== Package Config Files (rpm -qc) ===' && "
+                f"(rpm -qc {quoted} 2>/dev/null || true) | "
+                f"awk -v denied_csv={denied_csv} -v lim={limit} '{awk_script}'"
             )
         else:
             cmd = (
@@ -161,27 +182,63 @@ def rhel_container_status(
     ssh_password: str = "",
     ssh_key_path: str = "",
 ) -> str:
-    """安全唯讀探查容器環境：systemd 服務與單元狀態，以及已啟動 daemon/socket 之最小容器清單。"""
+    """唯讀探查 Docker 與 Podman（含無 socket rootful、既有 rootless 與 conmon／user 單元）及安全遮罩掛載。"""
+    denied_csv = shlex.quote(security.denied_path_keywords_csv())
+    fmt = "{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Mounts}}"
+    mounts_awk = (
+        'BEGIN {FS = "\\t"; OFS = "\\t"; dn = split(denied_csv, da, ","); '
+        'print "ID", "NAMES", "IMAGE", "STATE", "STATUS", "PORTS", "MOUNTS"} '
+        "NR <= 50 { "
+        'if ($7 != "") { '
+        'm = split($7, ms, ","); out = ""; '
+        "for (i = 1; i <= m; i++) { "
+        "low = tolower(ms[i]); blk = 0; "
+        'for (j = 1; j <= dn; j++) if (da[j] != "" && index(low, da[j]) > 0) {blk = 1; break} '
+        'seg = blk ? "[REDACTED_PATH]" : ms[i]; '
+        'out = (i == 1 ? seg : out "," seg) '
+        "} "
+        "$7 = out "
+        "} "
+        "print "
+        "} "
+        'END {if (NR == 0) print "(無容器)"}'
+    )
+    awk_pipe = f"awk -v denied_csv={denied_csv} '{mounts_awk}'"
     cmd = (
         "echo '=== Container Runtime Services ===' && "
         "(systemctl show podman.socket podman.service docker.service containerd.service "
         "--no-pager --property=Id,LoadState,ActiveState,SubState 2>/dev/null || true); "
         "echo '=== Active Container Systemd Units ===' && "
-        "(systemctl list-units 'libpod-*' 'docker-*' --no-pager --no-legend --plain 2>/dev/null "
+        "(systemctl list-units 'libpod-*' 'docker-*' 'container-*' --no-pager --no-legend --plain 2>/dev/null "
         '| awk \'NR<=50 {u=$1; sub(/@[^.]+/, "@*", u); print u, $2, $3, $4} '
         'END {print "container_units=" NR}\'); '
         "echo '=== Docker Containers (only if active) ===' && "
         "(if systemctl is-active --quiet docker.service 2>/dev/null && command -v docker >/dev/null 2>&1; then "
-        "docker ps -a --format 'table {{.ID}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}' "
-        "2>/dev/null | sed -n '1,51p' || echo '無法查詢 docker（可能權限不足）'; "
+        f"(docker ps -a --format '{fmt}' 2>/dev/null || true) | {awk_pipe}; "
         "else echo 'docker.service 未啟用'; fi); "
-        "echo '=== Podman Containers (only if system socket active) ===' && "
+        "echo '=== Podman Containers (System / Rootful) ===' && "
         "(if [ -S /run/podman/podman.sock ] && systemctl is-active --quiet podman.socket 2>/dev/null "
         "&& command -v podman >/dev/null 2>&1; then "
-        "podman --url unix:///run/podman/podman.sock ps -a "
-        "--format 'table {{.ID}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}' "
-        "2>/dev/null | sed -n '1,51p' || echo '無法查詢 podman socket（可能權限不足）'; "
-        "else echo 'podman.socket 未啟用（不自動啟動 rootless storage）'; fi)"
+        f"(podman --url unix:///run/podman/podman.sock ps -a --format '{fmt}' 2>/dev/null || true) | {awk_pipe}; "
+        'elif [ "$(id -u)" -eq 0 ] && [ -d /var/lib/containers/storage ] '
+        "&& command -v podman >/dev/null 2>&1; then "
+        f"(podman ps -a --format '{fmt}' 2>/dev/null || true) | {awk_pipe}; "
+        "else echo 'podman system socket 未啟用或無 rootful storage（不自動初始化）'; fi); "
+        "echo '=== Podman Containers (Current User Rootless, Existing Storage Only) ===' && "
+        '(if [ "$(id -u)" -ne 0 ] && command -v podman >/dev/null 2>&1 && '
+        '( [ -d "$HOME/.local/share/containers/storage" ] || [ -d "/run/user/$(id -u)/containers" ] ); then '
+        f"(podman ps -a --format '{fmt}' 2>/dev/null || true) | {awk_pipe}; "
+        'elif [ "$(id -u)" -eq 0 ]; then '
+        "echo '目前為 root 帳號（略過 rootless 查詢）'; "
+        "else echo '目前帳號無既有 rootless Podman storage（不自動初始化）'; fi); "
+        "echo '=== Rootless Podman Activity & User Units ===' && "
+        "(ps -eo user,comm --no-headers 2>/dev/null | "
+        'awk \'$2 == "conmon" {c[$1]++} END {found = 0; '
+        'for (u in c) {print "conmon_owner=" u " count=" c[u]; found = 1} '
+        'if (!found) print "conmon_owners=none"}\'); '
+        "(systemctl --user list-units --type=service --state=running,failed --no-pager --no-legend --plain "
+        '2>/dev/null | awk \'NR<=30 {u=$1; sub(/@[^.]+/, "@*", u); print u, $2, $3, $4} '
+        "END {print \"user_units=\" NR}' || echo 'user_units=unavailable')"
     )
     return ssh_client.run_remote(
         cmd, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, tool_name="rhel_container_status"

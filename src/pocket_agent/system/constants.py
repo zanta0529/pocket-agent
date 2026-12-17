@@ -133,6 +133,9 @@ RHEL_MIN_CMD_TIMEOUT_SEC = 5  # 遠端診斷指令最小執行逾時秒數
 RHEL_MAX_CMD_TIMEOUT_SEC = 120  # 遠端診斷指令最大執行逾時秒數
 RHEL_MAX_BATCH_SERVICES = 10  # rhel_service_status 單次批次查詢服務數量上限
 RHEL_MAX_CERT_FILES = 30  # rhel_cert_expiry 單次憑證到期巡檢最多掃描檔案數
+RHEL_MAX_CHECK_PATHS = 15  # rhel_check_paths 單次批次探測路徑數量上限
+RHEL_MAX_PKG_CONFIG_FILES = 50  # rhel_package_info 單次查詢 RPM 宣告設定檔路徑數上限
+RHEL_MAX_EXTRA_ALLOWED_PATHS = 20  # RHEL_EXTRA_ALLOWED_PATHS 最多解析的額外白名單前綴數量上限
 
 # 遠端 Windows RDP 視覺與巡檢 MCP (win_rdp) 快取、逾時、解析度與驗證常數
 WIN_RDP_CREDS_CACHE_TTL_SEC = 600.0  # 執行期記憶體憑證快取閒置 TTL 秒數 (10 分鐘)

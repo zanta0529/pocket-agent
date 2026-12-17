@@ -3,6 +3,7 @@
 from mcp_servers.rhel.server import mcp
 from mcp_servers.rhel.tools import (
     rhel_cert_expiry,
+    rhel_check_paths,
     rhel_container_status,
     rhel_cron_and_timers,
     rhel_hardware_info,
@@ -25,6 +26,7 @@ from mcp_servers.rhel.tools import (
 __all__ = [
     "mcp",
     "rhel_cert_expiry",
+    "rhel_check_paths",
     "rhel_container_status",
     "rhel_cron_and_timers",
     "rhel_hardware_info",

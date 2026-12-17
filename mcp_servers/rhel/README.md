@@ -18,7 +18,7 @@
 | `mcp_servers/rhel/tools/system.py`       | 系統概況、儲存與 LVM／RAID、套件、容器、排程與硬體工具                                              |
 | `mcp_servers/rhel/tools/network.py`      | 網路介面、路由表、封包統計與 Socket 連線工具                                                        |
 | `mcp_servers/rhel/tools/services.py`     | `systemd` 服務、`journald` 等級計數與行程探查工具                                                   |
-| `mcp_servers/rhel/tools/security_ops.py` | SELinux、Firewalld 與白名單設定檔摘要工具                                                           |
+| `mcp_servers/rhel/tools/security_ops.py` | SELinux、Firewalld、白名單設定檔摘要與批次路徑元資料工具                                         |
 | `mcp_servers/rhel/tools/diagnostics.py`  | 單次往返綜合健檢、核心異常水位與憑證到期巡檢工具                                                    |
 
 ---
@@ -44,6 +44,7 @@ servers:
       - rhel_security_status
       - rhel_read_config
       - rhel_selinux_context
+      - rhel_check_paths
       - rhel_cert_expiry
       - rhel_process_inspect
       - rhel_network_connections
@@ -61,6 +62,7 @@ servers:
       RHEL_STRICT_HOST_KEY: 'accept-new' # 主機金鑰檢查策略（accept-new 或 yes）
       RHEL_CONNECT_TIMEOUT: '10' # SSH 連線逾時秒數（3 ~ 60）
       RHEL_CMD_TIMEOUT: '' # 選填：遠端指令逾時秒數（5 ~ 120，留空預設連線逾時 + 15 秒）
+      RHEL_EXTRA_ALLOWED_PATHS: '' # 選填：額外授權元資料探測之目錄前綴（/home/ 下須精確至三層子目錄）
 ```
 
 ### 環境變數說明
@@ -76,12 +78,13 @@ servers:
 | `RHEL_CONNECT_TIMEOUT`    | `"10"`         | SSH 連線階段逾時秒數（夾緊於 `3` ~ `60` 秒）                                        |
 | `RHEL_CMD_TIMEOUT`        | `""`           | 遠端指令執行逾時秒數（夾緊於 `5` ~ `120` 秒；留空預設 `RHEL_CONNECT_TIMEOUT + 15`） |
 | `RHEL_STRICT_HOST_KEY`    | `"accept-new"` | 設為 `yes`／`strict`／`true`／`1` 時強制啟用 `StrictHostKeyChecking=yes`            |
+| `RHEL_EXTRA_ALLOWED_PATHS` | `""`          | 選填：額外授權 `rhel_check_paths` 與 `rhel_selinux_context` 探測的目錄前綴（逗號分隔；`/home/` 下須精確至三層子目錄如 `/home/billing/app/`，不開放讀取原文） |
 
-啟動 PocketAgent 後，可在 CLI 輸入 `/mcp` 確認 `rhel_ops` 已掛載 17 個工具，或輸入 `/mcp rhel_health_snapshot` 檢視單一工具說明。
+啟動 PocketAgent 後，可在 CLI 輸入 `/mcp` 確認 `rhel_ops` 已掛載 18 個工具，或輸入 `/mcp rhel_health_snapshot` 檢視單一工具說明。
 
 ---
 
-## 工具清單速查（共 17 項唯讀工具）
+## 工具清單速查（共 18 項唯讀工具）
 
 ### 1. 綜合健檢與系統核心
 
@@ -97,8 +100,8 @@ servers:
 | 工具名稱                | 用途說明                                                                                                                                              | 主要參數                                                     |
 | :---------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------- |
 | `rhel_storage_and_fs`   | 檢查 `df -hT`、Inodes (`df -i`)、區塊裝置 (`lsblk -e 7` 含 `TYPE`/`ROTA`)、LVM VG／LV（含 Thin Pool 使用率）、`/proc/mdstat` 與掛載安全選項           | 無                                                           |
-| `rhel_package_info`     | 唯讀查詢本機 RPM 資料庫：單一套件資訊 (`rpm -qi`) 與完整性驗證 (`rpm -V --noscripts`)、近期異動套件 (`recent_count`) 或關鍵字搜尋 (`search`)          | `package_name`、`verify_integrity`、`recent_count`、`search` |
-| `rhel_container_status` | 檢查容器服務 `systemd` 狀態與單元，並僅於既有 `docker.service`／`podman.socket` 已啟動時查詢最小容器欄位（`ID`／`Image`／`State`／`Status`／`Ports`） | 無                                                           |
+| `rhel_package_info`     | 唯讀查詢本機 RPM 資料庫：單一套件資訊 (`rpm -qi`)、設定檔清單 (`rpm -qc`)、完整性驗證 (`rpm -V --noscripts`)、近期異動套件或關鍵字搜尋 | `package_name`、`verify_integrity`、`recent_count`、`search`、`list_config_files` |
+| `rhel_container_status` | 唯讀探查容器環境：systemd 服務與單元、Docker、無 socket rootful／既有 rootless Podman（含 `Names` 與遮罩後 `Mounts`）、`conmon` 跨帳號提示與 `systemctl --user` 單元 | 無                                                           |
 | `rhel_cron_and_timers`  | 查詢 `systemd` timers 排程與啟用狀態（遮罩 `@instance` 為 `@*`）及 `/etc/crontab` 項目計數（缺檔自動歸零，不回傳命令原文）                            | 無                                                           |
 
 ### 3. 網路與服務診斷
@@ -107,17 +110,18 @@ servers:
 | :------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------- |
 | `rhel_network_status`      | 檢查介面位址 (`ip -br addr`)、RX／TX 錯誤統計 (`ip -s -br link`)、IPv4／IPv6 路由表、DNS (`/etc/resolv.conf`) 與監聽埠及行程 (`ss -tulnp`) | 無                                                                       |
 | `rhel_network_connections` | 利用 `ss` 查詢連線狀態；支援 `summary_only=True` 執行 `ss -s` 統計摘要，或依協議、狀態與 Port 過濾                                         | `protocol`、`state`、`port`、`show_process`、`max_lines`、`summary_only` |
-| `rhel_service_status`      | 查詢 `systemd` 服務；未指定名稱或 `failed_only=True` 回傳前 50 筆結構化清單，指定時支援一次最多 10 個服務批次查詢屬性                      | `service_name`、`failed_only`                                            |
+| `rhel_service_status`      | 查詢 `systemd` 服務；未指定名稱或 `failed_only=True` 回傳前 50 筆結構化清單，指定時支援一次最多 10 個服務查詢屬性（含單元／工作目錄路徑、執行身分與裁剪後之 `ExecStartPath`） | `service_name`、`failed_only`                                            |
 | `rhel_query_journal`       | 查詢 `journalctl` 有界等級計數摘要（JSON 含 `sample_limit`、`sample_count`、`priorities` 與 `truncated` 旗標，不回傳訊息原文）             | `unit`、`priority`、`since`、`lines`                                     |
-| `rhel_process_inspect`     | 指定 PID 檢視狀態摘要、以固定字串大小寫不敏感搜尋行程（保留表頭），或依 CPU／Memory 排序（支援 SELinux 標籤）                              | `pid`、`search`、`sort_by`、`show_selinux`、`max_lines`                  |
+| `rhel_process_inspect`     | 指定 PID 檢視狀態摘要、`exe`/`cwd` 執行路徑與遠端白名單入口識別（`argv0`、`catalina_base`/`catalina_home`、`prefix_dir`、`config_file`、`*.jar`/`*.war`、`*.py`/`*.js`、`-m <module>` 及 `nginx: master process`，不含其餘參數與 `environ`），或依關鍵字搜尋／CPU／Memory 排序 | `pid`、`search`、`sort_by`、`show_selinux`、`max_lines`                  |
 
 ### 4. 資安、設定摘要與憑證
 
 | 工具名稱               | 用途說明                                                                                                                                                   | 主要參數                 |
 | :--------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------- |
 | `rhel_security_status` | 檢查 SELinux 模式與 Firewalld 預設／作用中區域、Runtime 及 Permanent 規則摘要                                                                              | 無                       |
-| `rhel_read_config`     | 僅透過白名單結構化策略摘要 5 個系統設定檔：`/etc/selinux/config`、`/etc/ssh/sshd_config`、`/etc/sysctl.conf`、`/etc/security/limits.conf`、`/etc/fstab`    | `file_path`、`max_lines` |
+| `rhel_read_config`     | 僅透過白名單結構化策略摘要 10 個標準設定檔（`/etc/selinux/config`、`/etc/ssh/sshd_config`、`/etc/sysctl.conf`、`/etc/security/limits.conf`、`/etc/fstab`、`/etc/login.defs`、`/etc/security/pwquality.conf`、`/etc/nginx/nginx.conf`、`/etc/my.cnf`、`/etc/my.cnf.d/mariadb-server.cnf`）及 `/etc/`、`/opt/`、`/srv/`、`/usr/local/` 下自訂路徑 `nginx.conf` | `file_path`、`max_lines` |
 | `rhel_selinux_context` | 經遠端 `realpath -e` 守衛驗證後，查詢白名單路徑下檔案或目錄的目前 SELinux 標籤 (`ls -dZ`) 與預期標籤 (`matchpathcon`)                                      | `target_path`            |
+| `rhel_check_paths`     | 批次驗證最多 15 個白名單絕對路徑之存在性與元資料（`owner:group`、`mode`、`size`、`mtime`），絕不讀取內容或列舉目錄                                        | `paths`                  |
 | `rhel_cert_expiry`     | 巡檢白名單公開憑證目錄（`/etc/pki/tls/certs`、`/etc/pki/ca-trust/source/anchors`、`/etc/nginx/ssl`、`/etc/httpd/conf/ssl.crt`）之 X.509 到期日（排除私鑰） | `cert_dir`               |
 
 ---
