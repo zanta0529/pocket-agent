@@ -5,7 +5,6 @@ import time
 
 import pytest
 
-from pocket_agent.core.agent import _LOG_FORMAT, _ConsoleFormatter
 from pocket_agent.core.context_budget import (
     DEFAULT_CONTEXT_WINDOW,
     SOURCE_CONFIG,
@@ -17,6 +16,7 @@ from pocket_agent.core.context_budget import (
 )
 from pocket_agent.core.spillover import SpilloverManager
 from pocket_agent.engines.base import BaseEngine, EventUsage, usage_field
+from pocket_agent.system.logging_setup import LOG_FORMAT, ConsoleFormatter
 from pocket_agent.system.paths import session_scope
 
 
@@ -218,7 +218,7 @@ def test_read_file_single_long_line_notice(tmp_path):
 
 
 def test_console_formatter_warning_indent_and_color():
-    formatter = _ConsoleFormatter(_LOG_FORMAT)
+    formatter = ConsoleFormatter(LOG_FORMAT)
     record = logging.LogRecord(
         name="pocket-agent",
         level=logging.WARNING,
