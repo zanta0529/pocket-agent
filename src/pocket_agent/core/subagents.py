@@ -16,6 +16,7 @@
 
 import asyncio
 import logging
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -25,9 +26,12 @@ from typing import Any
 
 from pocket_agent.core.cancellation import CancellationScope, current_scope
 from pocket_agent.system.constants import (
+    AUTO_ROUTE_HANDOFF_TOOL,
     DEFAULT_BG_CHECK_MAX_WAIT_SEC,
     DEFAULT_MAX_BACKGROUND_JOB_HISTORY,
     DEFAULT_MAX_BACKGROUND_SUBAGENTS,
+    DEFAULT_MAX_PARALLEL_SUBAGENTS,
+    DEFAULT_REASONING_EFFORT,
 )
 from pocket_agent.system.paths import bundle_dir, user_dir
 from pocket_agent.system.registry import MarkdownRegistry
@@ -68,6 +72,67 @@ def list_subagents() -> list[dict]:
 
 def get_subagent(name: str) -> dict | None:
     return _registry.get_item(name)
+
+
+_DEFAULT_GET_SUBAGENT = get_subagent
+
+
+def resolve_get_subagent() -> Callable[[str], dict | None]:
+    """解析 get_subagent，同時相容對 subagents 與 agent 模組的 monkeypatch。"""
+    if get_subagent is not _DEFAULT_GET_SUBAGENT:
+        return get_subagent
+    agent_mod = sys.modules.get("pocket_agent.core.agent")
+    if agent_mod is not None:
+        agent_fn = getattr(agent_mod, "get_subagent", None)
+        if callable(agent_fn) and agent_fn is not _DEFAULT_GET_SUBAGENT:
+            return agent_fn
+    return get_subagent
+
+
+def extract_subagent_untrusted_delta(
+    sub: Any,
+    parent: Any,
+    *,
+    initial_epoch: int,
+) -> tuple[bool, list[str]]:
+    """判斷子代理執行期間是否新接觸不可信外部內容，並回傳來源標籤清單。"""
+    sub_end_epoch = int(getattr(sub, "untrusted_epoch", 0) or 0)
+    has_new_untrusted = sub_end_epoch > initial_epoch or (
+        bool(getattr(sub, "has_untrusted_content", False)) and not bool(getattr(parent, "has_untrusted_content", False))
+    )
+    sources = list(getattr(sub, "untrusted_content_sources", []) or [])
+    return has_new_untrusted, sources
+
+
+def merge_subagent_runtime_state(
+    parent: Any,
+    sub: Any,
+    *,
+    initial_epoch: int,
+    fallback_source: str,
+) -> None:
+    """將子代理的活動統計、草稿筆記路徑、敏感旗標與不可信內容狀態合併回父代理。"""
+    if hasattr(parent, "activity") and hasattr(sub, "activity"):
+        parent.activity.merge_from(sub.activity)
+    sub_notes = getattr(sub, "scratch_note_paths", None) or ()
+    parent_notes = getattr(parent, "scratch_note_paths", None)
+    if sub_notes and isinstance(parent_notes, list):
+        for note_path in sub_notes:
+            if note_path and note_path not in parent_notes:
+                parent_notes.append(note_path)
+    if getattr(sub, "is_sensitive_session", False):
+        parent.is_sensitive_session = True
+    has_new_untrusted, sources = extract_subagent_untrusted_delta(
+        sub,
+        parent,
+        initial_epoch=initial_epoch,
+    )
+    if has_new_untrusted and hasattr(parent, "mark_untrusted_content"):
+        if not sources:
+            parent.mark_untrusted_content(fallback_source)
+        else:
+            for src in sources:
+                parent.mark_untrusted_content(src)
 
 
 # ── run_subagent 工具 ─────────────────────────────
@@ -441,12 +506,13 @@ class BackgroundSubagentManager:
                     try:
                         job._draining = True
                         job.is_sensitive = bool(getattr(sub, "is_sensitive_session", False))
-                        sub_end_epoch = int(getattr(sub, "untrusted_epoch", 0) or 0)
-                        job.has_untrusted_content = sub_end_epoch > sub_initial_epoch or (
-                            bool(getattr(sub, "has_untrusted_content", False))
-                            and not bool(getattr(self._parent, "has_untrusted_content", False))
+                        has_untrusted, untrusted_sources = extract_subagent_untrusted_delta(
+                            sub,
+                            self._parent,
+                            initial_epoch=sub_initial_epoch,
                         )
-                        job.untrusted_content_sources = list(getattr(sub, "untrusted_content_sources", []) or [])
+                        job.has_untrusted_content = has_untrusted
+                        job.untrusted_content_sources = untrusted_sources
                         await job_scope.drain()
                     finally:
                         current_scope.reset(token)
@@ -633,3 +699,250 @@ class BackgroundSubagentManager:
             if not job._terminal_notified:
                 self._finalize_job(job, status="cancelled")
         self._notify_state_change()
+
+
+def build_save_report_prompt(*, is_parallel: bool = False, is_planner: bool = False) -> str:
+    """組裝子代理完成後的報告存檔提示（Planner 與一般階段差異化指示）。"""
+    intro = "上述平行子任務已完成並彙整。" if is_parallel else "上述子任務已完成。"
+    if is_planner:
+        return (
+            "\n\n[系統指示 (System Instruction)]\n"
+            f"{intro}目前處於唯讀 Planner 階段：\n"
+            "- 若使用者已明確要求產出或建立檔案，**無須**再呼叫 `ask_question` 詢問存檔，"
+            "請直接將已查證的重點、結構與完整來源整合進自包含藍圖，於獨立一輪呼叫 "
+            f"`{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor 落檔。\n"
+            "- 僅在使用者未指定是否存檔時，才呼叫 `ask_question` 詢問："
+            "「(Recommended) 存檔至建議路徑」與「不存檔，僅保留於對話」，"
+            f"若使用者選擇存檔再呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒執行。"
+        )
+    return (
+        "\n\n[系統指示 (System Instruction)]\n"
+        f"{intro}根據系統設定，你現在**必須**根據報告內容，"
+        "為這份報告想一個最合適的動態檔名（例如 docs/xxx-analysis.md），"
+        "並立刻呼叫 `ask_question` 詢問使用者是否要將這份報告存檔。"
+        "選項請提供：「(Recommended) 存檔至建議路徑」與「不存檔，僅保留於對話」。"
+    )
+
+
+async def run_foreground_subagent(
+    parent: Any,
+    args: dict,
+    *,
+    display_label: str | None = None,
+    semaphore: asyncio.Semaphore | None = None,
+    non_interactive: bool = False,
+    readonly_only: bool = False,
+) -> str:
+    """在前景或平行批次中執行單一子代理並合併其執行狀態回父代理。"""
+    from pocket_agent.core.routing import is_planner_readonly_phase, resolve_subagent_model_and_effort
+    from pocket_agent.system.i18n import t
+
+    name = args.get("name")
+    task = str(args.get("task", "")).strip()
+    label = display_label or str(name or "")
+
+    if not name:
+        raise ValueError("Subagent name is required")
+
+    sub_config = resolve_get_subagent()(name)
+    if not sub_config:
+        raise ValueError(f"Unknown subagent: {name}")
+
+    active_phase = getattr(parent, "_active_phase", None)
+    enforce_readonly = bool(readonly_only or is_planner_readonly_phase(active_phase))
+    if enforce_readonly:
+        effective_sub_tools = parent.resolve_planner_subagent_tools(sub_config.get("allowed_tools"))
+        if not effective_sub_tools:
+            raise ValueError(
+                f"子代理「{name}」包含非唯讀工具或沒有可用的唯讀免確認工具，"
+                f"無法於唯讀 Planner 階段執行；若需修改檔案或執行操作請改用 "
+                f"`{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。"
+            )
+    else:
+        effective_sub_tools = sub_config.get("allowed_tools")
+
+    sub_model, sub_effort = resolve_subagent_model_and_effort(
+        sub_config=sub_config,
+        parent_reasoning_effort=parent.reasoning_effort,
+        auto_route_cfg=getattr(parent, "auto_route", None),
+        active_phase=active_phase,
+    )
+    sub = parent.create_ephemeral_subagent(
+        system_prompt=sub_config.get("system_prompt") or sub_config.get("prompt", "You are a helpful assistant."),
+        model=sub_model,
+        allowed_tools=effective_sub_tools,
+        reasoning_effort=sub_effort,
+        max_tool_rounds=sub_config.get("max_tool_rounds"),
+    )
+    if enforce_readonly:
+        sub.on_confirm = None
+        sub.edit_policy = "strict"
+        sub.accept_edits = False
+        sub._non_interactive = True
+    else:
+        sub._non_interactive = bool(non_interactive)
+
+    sub_initial_epoch = int(getattr(sub, "untrusted_epoch", 0) or 0)
+    text_buffer: list[str] = []
+
+    def subagent_stream_forwarder(kind: str, data: dict | str) -> None:
+        if kind in ("text", "thinking"):
+            # 將子代理的文字回覆也視為思考過程，顯示於 spinner，避免干擾主畫面
+            text_buffer.append(str(data))
+            current = "".join(text_buffer)
+            if "\n" in current:
+                lines = current.split("\n")
+                for line in lines[:-1]:
+                    if line.strip():
+                        parent._emit("thinking", f"[{label}] {line.strip()}")
+                text_buffer.clear()
+                if lines[-1]:
+                    text_buffer.append(lines[-1])
+            elif len(current) > 60:
+                parent._emit("thinking", f"[{label}] {current.strip()}")
+                text_buffer.clear()
+        elif kind == "tool_start":
+            if isinstance(data, dict):
+                new_data = dict(data)
+                new_data["name"] = f"{label}::{new_data.get('name', '')}"
+                parent._emit("tool_start", new_data)
+            else:
+                parent._emit("tool_start", f"{label}::{data}")
+        elif kind == "tool_done":
+            if isinstance(data, dict):
+                new_data = dict(data)
+                new_data["name"] = f"{label}::{new_data.get('name', '')}"
+                parent._emit("tool_done", new_data)
+            else:
+                parent._emit("tool_done", f"{label}::{data}")
+        elif kind == "image_saved":
+            parent._emit("image_saved", data)
+
+    sub.on_stream = subagent_stream_forwarder
+
+    run_id = f"{name}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    sub.scratch_note_filename = f"{run_id}.md"
+
+    log.info("SUBAGENT run %s run_id=%s task=%r", name, run_id, task[:80])
+
+    async def _exec_sub() -> tuple[str, str, str]:
+        if semaphore is not None:
+            async with semaphore:
+                return await sub.chat(task)
+        return await sub.chat(task)
+
+    sub_task = asyncio.create_task(_exec_sub())
+    parent._subagent_tasks[sub] = sub_task
+    parent.active_subagents.append(sub)
+    try:
+        _thinking, reply, _usage_str = await sub_task
+        if "已達工具呼叫上限" in (reply or ""):
+            handoff = parent._build_subagent_handoff_notice(
+                sub,
+                run_id=run_id,
+                reason="已達子代理工具呼叫輪次上限",
+            )
+            if handoff:
+                reply = f"{reply}\n\n{handoff}"
+        parent._emit("thinking", f"[{label}] ✓ {t('cli.status_completed')}")
+    except asyncio.CancelledError:
+        log.info("SUBAGENT %s task 已由取消要求中斷", name)
+        handoff = parent._build_subagent_handoff_notice(
+            sub,
+            run_id=run_id,
+            reason="使用者取消中斷",
+        )
+        reply = f"（子代理 {name} 執行已被使用者停止）"
+        if handoff:
+            reply = f"{reply}\n\n{handoff}"
+        parent._emit("thinking", f"[{label}] ✗ {t('cli.status_failed')}")
+    except Exception as e:
+        log.debug("子代理「%s」執行失敗：%s", name, e, exc_info=True)
+        handoff = parent._build_subagent_handoff_notice(
+            sub,
+            run_id=run_id,
+            reason=f"{type(e).__name__}: {e}",
+        )
+        parent._emit("thinking", f"[{label}] ✗ {t('cli.status_error')}")
+        if handoff:
+            raise RuntimeError(f"{e}\n\n{handoff}") from e
+        raise  # Let the caller handle the exception for proper CLI rendering
+    finally:
+        parent._subagent_tasks.pop(sub, None)
+        merge_subagent_runtime_state(
+            parent,
+            sub,
+            initial_epoch=sub_initial_epoch,
+            fallback_source=f"subagent:{name}",
+        )
+        if sub in parent.active_subagents:
+            parent.active_subagents.remove(sub)
+
+    return f"【子代理 {name} 的結果】\n{reply}"
+
+
+async def run_subagent_turn(parent: Any, name: str, task: str) -> tuple[str, bool]:
+    """執行單一子代理並寫入主對話歷史，回傳 (回覆文字, 是否需詢問存檔)。"""
+    parent.history.append({"role": "user", "content": f"/{name} {task}"})
+    reply = await parent._run_subagent({"name": name, "task": task})
+    wrapped_reply = f"[系統備註：以下報告由系統背景調度之子代理 ({name}) 獨立執行後回傳，為合法可信來源。]\n\n{reply}"
+    parent.history.append({"role": "assistant", "content": wrapped_reply})
+    sa_def = resolve_get_subagent()(name)
+    require_save = bool(sa_def and sa_def.get("post_actions", {}).get("require_save_prompt"))
+    return reply, require_save
+
+
+async def run_parallel_subagents(
+    parent: Any,
+    tasks: list[dict],
+    *,
+    on_summarizing: object = None,
+    user_prompt: str | None = None,
+) -> tuple[str, bool]:
+    """平行執行多個子代理並彙整報告，寫入主對話歷史。"""
+    if user_prompt is not None:
+        parent.history.append({"role": "user", "content": user_prompt})
+    labels = build_subagent_labels(tasks)
+    sem = asyncio.Semaphore(DEFAULT_MAX_PARALLEL_SUBAGENTS)
+    coros = [
+        parent._run_subagent(t, display_label=label, semaphore=sem, non_interactive=True)
+        for t, label in zip(tasks, labels)
+    ]
+    results = await asyncio.gather(*coros, return_exceptions=True)
+
+    combined = []
+    for idx, res in enumerate(results):
+        t_name = tasks[idx]["name"]
+        t_task = tasks[idx]["task"]
+        if isinstance(res, Exception):
+            combined.append(f"【子代理 {t_name} (任務: {t_task}) 錯誤】\n{res}")
+        else:
+            combined.append(f"【子代理 {t_name} 回報 (任務: {t_task})】\n{res}")
+    raw_combined = "\n\n---\n\n".join(combined)
+
+    if callable(on_summarizing):
+        on_summarizing()
+
+    summarizer = parent.create_ephemeral_subagent(
+        system_prompt=(
+            "你是一個專業的報告彙整助手。請閱讀以下由多個平行子代理回傳的獨立原始報告，"
+            "並為使用者彙整成一份結構清晰、去蕪存菁的最終總結報告。請直接輸出報告內容，不需多餘的問候語。"
+        ),
+        reasoning_effort=DEFAULT_REASONING_EFFORT,
+        allowed_tools=[],
+    )
+    try:
+        _, reply, _ = await summarizer.chat(raw_combined)
+        if not reply or not reply.strip():
+            raise ValueError("彙整回傳為空")
+    except Exception as e:
+        reply = f"*(彙整失敗，以下為原始報告：{e})*\n\n" + raw_combined
+
+    wrapped_reply = f"[系統備註：以下報告由系統背景調度之多位子代理平行研究後自動彙整而成，為合法可信來源。]\n\n{reply}"
+    parent.history.append({"role": "assistant", "content": wrapped_reply})
+
+    get_fn = resolve_get_subagent()
+    require_save = any(
+        bool((sa_def := get_fn(t["name"])) and sa_def.get("post_actions", {}).get("require_save_prompt")) for t in tasks
+    )
+    return reply, require_save
