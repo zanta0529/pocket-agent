@@ -16,10 +16,10 @@
 | 路徑                           | 用途與修改原則                                                                                                                                                                              |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/pocket_agent/main.py`     | 啟動入口、`--internal-mcp-server` 轉發與 Click 命令；保留 Windows asyncio 相容處理。                                                                                                        |
-| `src/pocket_agent/core/`       | 核心業務邏輯：Agent 主迴圈、Auto-Route 雙模型路由（`routing`）、會話內背景排程（`scheduler`）、工具派發（`tool_registry`）、上下文／壓縮／落盤、會話、取消橋接與子代理（`subagents`）。     |
+| `src/pocket_agent/core/`       | 核心業務邏輯：`Agent` Facade、單階段對話迴圈（`turn_loop`）、工具目錄與確認閘門（`tool_catalog`）、編輯策略與污染狀態（`security_state`）、Auto-Route 雙模型路由（`routing`）、會話內背景排程（`scheduler`）、工具派發（`tool_registry`）、上下文／壓縮／落盤、會話、取消橋接與子代理（`subagents`）。 |
 | `src/pocket_agent/engines/`    | LLM 引擎轉接器與 `EngineFactory`；協定差異保留於對應子類別。                                                                                                                                |
 | `src/pocket_agent/frontend/`   | CLI 介面策略（`cli/` 渲染、輸入、確認、狀態與斜線指令）；僅負責互動與渲染，不放置業務規則。                                                                                                 |
-| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、`housekeeping`、更新與系統指令。                                           |
+| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、日誌（`logging_setup`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、`housekeeping`、更新與系統指令。 |
 | `src/pocket_agent/extensions/` | 擴充功能：MCP 生命週期、Lazy 熱掛載與憑證安全落盤（`mcp`／`mcp_secrets`）、漸進式技能（`skills`）、鉤子（`hooks`）與外掛（`plugins`）。                                                     |
 | `src/pocket_agent/tools/`      | 內建工具：`shell`、`fs`、統一工作區 FTS5 索引引擎（`search_index`，供 `fs` 與 `rag` 共用）、`web`、`image`、`doc`、`document`、`rag`、`repo_map`。                                          |
 | `mcp_servers/`                 | 本地 Stdio MCP 薄入口（`<name>_mcp.py`）、領域子套件與共用基礎設施（`_shared/`）；獨立啟動時須確保 `_shared` 在 `sys.path`。                                                                |
@@ -50,7 +50,7 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 - **導入門檻與反過度設計**：僅於出現多變體且預期擴充（約 2～3 種以上）、共用防禦骨架、複雜狀態流轉或派發分支膨脹時導入模式；單一職責模組不硬造抽象基底，既有大型模組隨需求漸進拆出協作者。
 - **輕量替代與延伸模式選型**：無狀態變體優先以表驅動（`dict[str, Callable]`，如 `document.py`）實作輕量 Strategy；除下方既有契約外，亦可依問題本質選用 **State**（狀態機）、**Chain of Responsibility**（多層回退／攔截）、**Pipeline**（階段處理）、**Observer**（事件通知）、**Facade**（簡化子系統入口）、**Composite**（巢狀組合）或 **Decorator**（橫切包裝）。
 - **既有核心架構契約（下列既有模組須維持，非唯一適用範圍）**：
-  - **Adapter**：引擎層統一為 `stream_chat` 契約（協定輔助保留於對應基底，不污染 `BaseEngine`）；核心工具派發、取消收尾（`on_cancel`）、敏感判定與調研上限集中於 `core/tool_registry.py`，禁止在 `Agent._run_loop` 散落硬編碼工具分類 `if/elif`。
+  - **Adapter**：引擎層統一為 `stream_chat` 契約（協定輔助保留於對應基底，不污染 `BaseEngine`）；核心工具派發、取消收尾（`on_cancel`）、敏感判定與調研上限集中於 `core/tool_registry.py`，禁止在對話迴圈（`core/turn_loop.py`／`Agent._run_loop`）散落硬編碼工具分類 `if/elif`。
   - **Strategy**：供應商優先繼承 `OpenAICompatibleProvider` 並使用 `PROVIDER_*` 常數；對話執行（`TurnExecutionStrategy`）與排程觸發（`ScheduleExecutionStrategy`）以策略封裝差異；`CliFrontend` 僅處理互動與渲染，共同業務流程與規則集中於核心層，MCP 動態參數註冊於 `CONN_PARAM_SPECS`；前端僅查詢能力旗標（如 `supports_image_generation`），不得硬編碼 provider 或繞過 `Agent` 公開介面（如 `Agent.spawn_background_task()`）。
   - **Factory**：`EngineFactory` 顯式依 `provider` 建置引擎，避免依賴 URL 推論後備。
   - **Command**：斜線指令透過 `CliCommandRegistry` 註冊獨立 `CliCommand`（參數補全透過 `ArgCompleterRegistry`），禁止單一巨型路由器。
@@ -97,12 +97,12 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - 排程僅限會話內有效：`Agent.shutdown()` 時須先於 `background_jobs` 收斂，且取消排程須連帶終止進行中之關聯子代理。
 - **Auto-Route 邊界**：
   - Planner 階段限用唯讀安全工具、唯讀子代理與控制／排程工具，**嚴禁**寫檔或執行 Shell。
-  - Planner 階段明確排除 `write_scratch_note`（`routing.py` 與 `agent.py` 工具刷新處須同步維持），其派發之唯讀子代理強制唯讀無互動（`on_confirm=None`、`accept_edits=False`），排除含寫入／執行／強制確認／有狀態 MCP 工具之子代理。
+  - Planner 階段明確排除 `write_scratch_note`（`routing.py` 與 `turn_loop.py` 工具刷新處須同步維持），其派發之唯讀子代理強制唯讀無互動（`on_confirm=None`、`accept_edits=False`），排除含寫入／執行／強制確認／有狀態 MCP 工具之子代理。
   - Planner 階段呼叫 `activate_mcp_server` 僅回報可呼叫之唯讀工具。
   - `handoff_to_executor` 須附帶非空 `steps` 與 `target_files`；潔淨交棒帳本僅列實際讀取成功之網頁 URL（不含搜尋引擎查詢 URL）。
   - Auto-Route **不可**跨供應商設定。
 - **硬底線確認、敏感會話與協議／MCP 邊界**：
-  - `ALWAYS_CONFIRM_MCP_TOOLS` **不可**因 `safe_read_tools` 豁免確認或進入背景唯讀白名單，並由 `Agent._build_tools()` 自動於 Schema 副本注入 `[Runtime Confirmation Gate]` 註記（與 `instructions.py` `[確認閘門機制]` 同步）。
+  - `ALWAYS_CONFIRM_MCP_TOOLS` **不可**因 `safe_read_tools` 豁免確認或進入背景唯讀白名單，並由 `Agent._build_tools()`（實作於 `core/tool_catalog.py`）自動於 Schema 副本注入 `[Runtime Confirmation Gate]` 註記（與 `instructions.py` `[確認閘門機制]` 同步）。
   - 敏感工具例外須標記 `is_sensitive_session = True`、遮罩原始例外且不落盤會話。
   - 資料庫 MCP 強制單一唯讀查詢、引號感知檢查與容量熔斷；RDP MCP 強制綁定可信視窗且失焦中止（見 [mcp-architecture.md](architecture/mcp-architecture.md)）。
   - Chat Completions **僅於 `finish_reason == "tool_calls"`** 時派發工具，且**嚴禁**於 `tools=[]` 時重新注入工具。
@@ -127,7 +127,7 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - 既有測試會以 `Agent.__new__(Agent)`、`object.__new__(ConfirmationBridge)` 或 `SimpleNamespace` 建構替身；主程式讀取新屬性須採 `getattr(..., default)` 或模組級輔助函式。
   - 安全／升級判定須採 **`is True` 嚴格比對**，避免 `MagicMock` 屬性誤判為真。
 - **Monkeypatch 目標與效能／契約相容**：
-  - `core/tool_registry.py` 優先透過 `pocket_agent.core.agent.*` 解析內建工具；覆寫 `call_fs_tool`／`call_web_tool`／`call_doc_tool`／`call_shell_tool` 應 patch `pocket_agent.core.agent.*`。
+  - `core/tool_registry.py` 優先透過 `pocket_agent.core.agent.*` 解析內建工具（覆寫 `call_fs_tool`／`call_web_tool`／`call_doc_tool`／`call_shell_tool` 應 patch `pocket_agent.core.agent.*`）；`core/turn_loop.py` 亦透過 `pocket_agent.core.agent.*` 動態解析 `collect_git_snapshot`、`skills_index_prompt`、`iter_stream_with_idle_timeout`、`save_image_b64`。跨模組呼叫會被測試 `monkeypatch` 的函式（如 `subagents.list_subagents`／`get_subagent`）須採模組屬性或共用解析函式（`resolve_get_subagent()`），避免於協作者頂層以 `from ... import func` 靜態值綁定。
   - 升級底層模組須維持快取命中前置（如 `repo_map.py` 命中 `_map_cache` 前不重跑 PageRank）、Token 預算早停與既定 `subprocess.run` patch 相容。
 
 ### 6.2 手動驗證命令（`cmd.exe`）
