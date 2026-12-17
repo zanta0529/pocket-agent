@@ -82,6 +82,17 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 | `system.git_snapshot_enabled` | `boolean` | `true`          | `POCKET_AGENT_GIT_SNAPSHOT`     | 會話啟動時是否於 Prompt 靜態前綴注入一次性唯讀 Git 快照（非 Git 目錄自動略過，不啟動子行程）。           |
 | `system.stream_idle_timeout_sec` | `number` \| `null` | `null` | `POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC` | LLM 串流讀取與無實質事件閒置逾時秒數（有效範圍 `15`～`1800` 秒），同步套用於底層 HTTP Socket 讀取與事件流守衛。設為 `null` 時採用自動預設：雲端供應商 `120` 秒、本機 Ollama／loopback `300` 秒；當有效 `reasoning_effort` 為 `"high"` 且啟用推理參數時自動放寬至 `300` 秒。 |
 
+#### 串流閒置逾時診斷（`last_event` 說明）
+
+當串流等待超過 `system.stream_idle_timeout_sec` 未收到任何實質輸出事件時，終端機與日誌會顯示 `LLM stream idle timeout: no meaningful event received within <秒數>s (last_event=<階段>)` 並觸發自動重試。可依 `last_event` 快速判斷阻塞位置：
+
+| `last_event` 值 | 含意 | 建議處置 |
+| :-------------- | :--- | :------- |
+| `none` | 尚未收到 HTTP 回應標頭或任何串流事件（常見於免費層排隊、網路阻塞或超大 Prompt Prefill 耗時過長）。 | 調高 `system.stream_idle_timeout_sec`（或 `POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC`）、切換低延遲路由或改以平行子代理拆分任務。 |
+| `stream.opened` | Chat Completions 串流連線已建立，但逾時前皆未收到有效內容 chunk（例如僅收到 SSE 心跳或上游長時間靜默思考）。 | 降低 `system.reasoning_effort`、縮小單輪上下文或適度放寬 `system.stream_idle_timeout_sec`。 |
+| `delta.unhandled:<欄位名>` | 串流有收到非空 `delta`，但內容落在未標準化的供應商擴充欄位（僅記錄欄位名稱，不記錄內容）。 | 開啟 `system.log_level` 為 `"DEBUG"` 檢視 `~/.pocket-agent/logs/agent_YYYY-MM-DD.log`，確認是否為特定供應商專屬推理／擴充欄位。 |
+| `response.created`、`reasoning.added`、`reasoning.done` 等 | OpenAI Responses API 已回報生命週期或推理階段事件，但尚未進入正文或工具呼叫輸出即達逾時上限。 | 視需要調高 `system.stream_idle_timeout_sec` 或調整推理強度（`/reasoning`）。 |
+
 #### 上下文預算控制 (Context Budget)
 
 | 鍵值 (Key)                            | 型別                | 預設值 | 說明                                                                                       |

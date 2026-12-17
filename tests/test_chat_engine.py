@@ -7,12 +7,14 @@ import pytest
 from pocket_agent.engines.azure_engine import AzureEngine
 from pocket_agent.engines.base import (
     EventIncomplete,
+    EventStreamProgress,
     EventText,
     EventThinking,
     EventToolCallDelta,
     EventToolCallDone,
     EventToolCallStart,
     EventUsage,
+    iter_stream_with_idle_timeout,
 )
 from pocket_agent.engines.cerebras_engine import CerebrasEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
@@ -572,5 +574,110 @@ def test_chat_engine_stop_without_usage_completes_and_cancel_does_not_emit_eof()
 
         assert not any(isinstance(e, EventIncomplete) for e in cancel_events)
         assert cancel_stream.closed is True
+
+    asyncio.run(_run())
+
+
+def test_chat_engine_idle_timeout_reports_stream_opened_stage():
+    """串流建立後卡住無任何實質事件時，逾時錯誤應回報 last_event=stream.opened 並關閉串流。"""
+
+    class _HangingStream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            await asyncio.sleep(5.0)
+            if False:
+                yield None
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def _run() -> None:
+        fake_stream = _HangingStream()
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(return_value=fake_stream)
+
+        engine = StandardChatCompletionsEngine(client=mock_client, model="test-model")
+        wrapped = iter_stream_with_idle_timeout(
+            engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None),
+            0.05,
+        )
+        with pytest.raises(TimeoutError, match=r"last_event=stream\.opened"):
+            async for _ in wrapped:
+                pass
+        assert fake_stream.closed is True
+
+    asyncio.run(_run())
+
+
+def test_chat_engine_reports_unhandled_delta_keys_once_and_filters_progress():
+    """未知非空 delta 擴充欄位每輪僅上報一次鍵名、不外洩值，且經 idle timeout 過濾後不污染輸出。"""
+
+    class _UnhandledThenHangStream:
+        def __init__(self, chunks) -> None:
+            self._chunks = list(chunks)
+            self.closed = False
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for c in self._chunks:
+                yield c
+            await asyncio.sleep(5.0)
+
+        async def close(self) -> None:
+            self.closed = True
+
+    def _extra_chunk():
+        delta = SimpleNamespace(
+            tool_calls=None,
+            content=None,
+            model_extra={"reasoning_details": [{"text": "secret"}], "custom_meta": 1},
+        )
+        return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=None)], usage=None)
+
+    async def _run() -> None:
+        finite_stream = _AsyncChunkStream(
+            [_extra_chunk(), _extra_chunk(), _make_chunk(content="ok", finish_reason="stop")]
+        )
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(return_value=finite_stream)
+
+        engine = StandardChatCompletionsEngine(client=mock_client, model="test-model")
+        direct_events = [
+            ev async for ev in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None)
+        ]
+        progress = [ev.stage for ev in direct_events if isinstance(ev, EventStreamProgress)]
+        assert progress == ["stream.opened", "delta.unhandled:custom_meta,reasoning_details"]
+        assert all("secret" not in stage for stage in progress)
+
+        filtered_stream = _AsyncChunkStream(
+            [_extra_chunk(), _extra_chunk(), _make_chunk(content="ok", finish_reason="stop")]
+        )
+        mock_client.chat.completions.create = AsyncMock(return_value=filtered_stream)
+        filtered_events = [
+            ev
+            async for ev in iter_stream_with_idle_timeout(
+                engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None),
+                1.0,
+            )
+        ]
+        assert filtered_events == [EventText("ok")]
+
+        hanging_stream = _UnhandledThenHangStream([_extra_chunk(), _extra_chunk()])
+        mock_client.chat.completions.create = AsyncMock(return_value=hanging_stream)
+        wrapped = iter_stream_with_idle_timeout(
+            engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None),
+            0.05,
+        )
+        with pytest.raises(TimeoutError, match=r"last_event=delta\.unhandled:custom_meta,reasoning_details"):
+            async for _ in wrapped:
+                pass
+        assert hanging_stream.closed is True
 
     asyncio.run(_run())

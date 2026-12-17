@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 from pocket_agent.engines.base import (
     BaseEngine,
     EventIncomplete,
+    EventStreamProgress,
     EventText,
     EventThinking,
     EventToolCallDelta,
@@ -19,6 +20,11 @@ from pocket_agent.engines.base import (
 from pocket_agent.engines.rate_limits import format_rate_limit_quota
 
 log = logging.getLogger("pocket-agent")
+
+_KNOWN_DELTA_FIELDS: frozenset[str] = frozenset(
+    {"role", "content", "tool_calls", "refusal", "function_call", "reasoning", "reasoning_content"}
+)
+_UNHANDLED_DELTA_KEY_LIMIT = 4
 
 
 class ThinkTagStreamParser:
@@ -159,6 +165,29 @@ class StandardChatCompletionsEngine(BaseEngine):
             if isinstance(val, str) and val:
                 return val
         return None
+
+    @staticmethod
+    def _extract_unhandled_delta_keys(delta: Any) -> tuple[str, ...]:
+        """擷取串流 delta 中非空且不在標準處理集合內的擴充欄位名稱（僅取鍵名，絕不記錄值）。"""
+        candidates: dict[str, Any] = {}
+        if isinstance(delta, dict):
+            candidates.update(delta)
+        else:
+            model_extra = getattr(delta, "model_extra", None)
+            if isinstance(model_extra, dict):
+                candidates.update(model_extra)
+            obj_dict = getattr(delta, "__dict__", None)
+            if isinstance(obj_dict, dict):
+                for key, val in obj_dict.items():
+                    if not key.startswith("_") and key not in ("model_extra", "model_fields_set"):
+                        candidates.setdefault(key, val)
+
+        keys = sorted(
+            key
+            for key, val in candidates.items()
+            if isinstance(key, str) and key and key not in _KNOWN_DELTA_FIELDS and val not in (None, "", [], {})
+        )
+        return tuple(keys[:_UNHANDLED_DELTA_KEY_LIMIT])
 
     @staticmethod
     def _block_field(obj: Any, key: str) -> Any:
@@ -350,8 +379,10 @@ class StandardChatCompletionsEngine(BaseEngine):
         cancelled = False
         completed_cleanly = False
         incomplete_reason: str | None = None
+        unhandled_delta_reported = False
 
         try:
+            yield EventStreamProgress("stream.opened")
             async for chunk in stream:
                 if cancel_check and cancel_check():
                     cancelled = True
@@ -364,6 +395,7 @@ class StandardChatCompletionsEngine(BaseEngine):
                 if not delta and not finish_reason and not usage:
                     continue
 
+                emitted_meaningful = False
                 if delta and delta.tool_calls:
                     for tc in delta.tool_calls:
                         idx = tc.index
@@ -371,10 +403,12 @@ class StandardChatCompletionsEngine(BaseEngine):
                             cid = tc.id or f"call_{idx}"
                             name = tc.function.name or ""
                             tool_calls_buffer[idx] = {"id": cid, "name": name, "args": ""}
+                            emitted_meaningful = True
                             yield EventToolCallStart(cid, name)
 
                         if tc.function and tc.function.arguments:
                             tool_calls_buffer[idx]["args"] += tc.function.arguments
+                            emitted_meaningful = True
                             yield EventToolCallDelta(tool_calls_buffer[idx]["id"], tc.function.arguments)
 
                 if finish_reason:
@@ -385,6 +419,7 @@ class StandardChatCompletionsEngine(BaseEngine):
 
                     if finish_reason == "tool_calls":
                         for idx, tc_data in tool_calls_buffer.items():
+                            emitted_meaningful = True
                             yield EventToolCallDone(tc_data["id"], tc_data["name"], tc_data["args"])
                     elif tool_calls_buffer:
                         log.warning(
@@ -397,10 +432,12 @@ class StandardChatCompletionsEngine(BaseEngine):
 
                 reasoning_delta = self._extract_reasoning_delta(delta) if delta else None
                 if reasoning_delta:
+                    emitted_meaningful = True
                     yield EventThinking(reasoning_delta)
 
                 if delta and delta.content:
                     for evt in self._extract_content_events(delta.content, think_parser):
+                        emitted_meaningful = True
                         yield evt
 
                 if usage:
@@ -408,7 +445,20 @@ class StandardChatCompletionsEngine(BaseEngine):
                         usage.get("total_tokens", 0) if isinstance(usage, dict) else getattr(usage, "total_tokens", 0)
                     )
                     if total_tokens > 0:
+                        emitted_meaningful = True
                         yield EventUsage(total_tokens, usage_field(usage, "prompt_tokens"))
+
+                if not emitted_meaningful and not finish_reason and delta is not None and not unhandled_delta_reported:
+                    unhandled_keys = self._extract_unhandled_delta_keys(delta)
+                    if unhandled_keys:
+                        unhandled_delta_reported = True
+                        keys_csv = ",".join(unhandled_keys)
+                        log.debug(
+                            "Chat completion delta contains unhandled non-empty field(s) for %s: %s",
+                            self.model,
+                            keys_csv,
+                        )
+                        yield EventStreamProgress(f"delta.unhandled:{keys_csv}")
 
             for evt in think_parser.flush():
                 yield evt
