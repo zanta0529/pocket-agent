@@ -7,6 +7,7 @@ from mcp_servers.rhel.tools.diagnostics import (
 )
 from mcp_servers.rhel.tools.network import rhel_network_connections, rhel_network_status
 from mcp_servers.rhel.tools.security_ops import (
+    rhel_check_paths,
     rhel_list_directory,
     rhel_read_config,
     rhel_security_status,
@@ -28,6 +29,7 @@ from mcp_servers.rhel.tools.system import (
 
 __all__ = [
     "rhel_cert_expiry",
+    "rhel_check_paths",
     "rhel_container_status",
     "rhel_cron_and_timers",
     "rhel_hardware_info",

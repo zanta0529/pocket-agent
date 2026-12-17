@@ -11,6 +11,7 @@ from mcp_servers._shared import CONSTANTS  # noqa: E402
 from mcp_servers.rhel import (  # noqa: E402
     mcp,
     rhel_cert_expiry,
+    rhel_check_paths,
     rhel_container_status,
     rhel_cron_and_timers,
     rhel_hardware_info,
@@ -36,6 +37,7 @@ __all__ = [
     "MAX_OUTPUT_CHARS",
     "mcp",
     "rhel_cert_expiry",
+    "rhel_check_paths",
     "rhel_container_status",
     "rhel_cron_and_timers",
     "rhel_hardware_info",

@@ -1,5 +1,6 @@
 """RHEL MCP 安全驗證、遠端路徑守衛與多行 fail-closed 輸出遮罩策略（Strategy Pattern）。"""
 
+import os
 import posixpath
 import re
 import shlex
@@ -42,7 +43,7 @@ _ALLOWED_CONFIG_PREFIXES = (
     "/run/systemd/",
     "/srv/",
     "/usr/lib/systemd/",
-    "/usr/local/etc/",
+    "/usr/local/",
     "/usr/share/",
     "/var/log/",
 )
@@ -78,7 +79,15 @@ _DENIED_PATH_KEYWORDS = (
     "btmp",
     "lastlog",
     ".netrc",
+    "history",
+    ".my.cnf",
+    ".pgpass",
+    ".aws",
+    ".gnupg",
+    "authorized_keys",
+    "credentials",
 )
+_BLOCKED_EXTRA_ROOTS = frozenset({"root", "proc", "sys", "dev", "boot"})
 
 _REDACT_KV_RE = re.compile(
     r"(?i)(\b(?:password|passwd|secret|token|api_key|apikey|client_secret|passphrase"
@@ -139,11 +148,70 @@ def validate_since(value: str) -> str:
     return clean
 
 
-def _validate_path_against_prefixes(
-    file_path: str,
-    prefixes: tuple[str, ...],
-    error_prefix: str,
-) -> str:
+def denied_path_glob_pattern() -> str:
+    """回傳供遠端 shell case 比對之敏感路徑萬用字元模式。"""
+    return "|".join(f"*{keyword}*" for keyword in _DENIED_PATH_KEYWORDS)
+
+
+def denied_path_keywords_csv() -> str:
+    """回傳逗號分隔之敏感保護關鍵字清單（供遠端 awk 檢查）。"""
+    return ",".join(_DENIED_PATH_KEYWORDS)
+
+
+def contains_denied_path_keyword(value: str) -> bool:
+    """判斷路徑或設定值是否包含敏感保護關鍵字（大小寫不敏感）。"""
+    low = value.lower()
+    return any(kw in low for kw in _DENIED_PATH_KEYWORDS)
+
+
+def _allowed_glob_pattern(prefixes: tuple[str, ...], *, include_roots: bool = True) -> str:
+    allowed = [f"{prefix.rstrip('/')}/*" for prefix in prefixes]
+    if include_roots:
+        allowed.extend(prefix.rstrip("/") for prefix in prefixes)
+    return "|".join(allowed)
+
+
+def get_extra_allowed_config_prefixes() -> tuple[str, ...]:
+    """解析 Opt-in 環境變數 RHEL_EXTRA_ALLOWED_PATHS（預設空、強制 /home/ 三層深度）。"""
+    raw_env = (os.getenv("RHEL_EXTRA_ALLOWED_PATHS") or "").strip()
+    if not raw_env:
+        return ()
+    result: list[str] = []
+    for item in [part.strip() for part in raw_env.split(",") if part.strip()][: CONSTANTS.rhel_max_extra_allowed_paths]:
+        try:
+            norm = validate_path_syntax(item)
+        except ValueError:
+            continue
+        if norm == "/" or contains_denied_path_keyword(norm):
+            continue
+        segs = [seg for seg in norm.split("/") if seg]
+        if len(segs) < 2 or segs[0] in _BLOCKED_EXTRA_ROOTS:
+            continue
+        if segs[0] == "home" and len(segs) < 3:
+            continue
+        prefix = norm.rstrip("/") + "/"
+        if prefix not in result:
+            result.append(prefix)
+    return tuple(result)
+
+
+def get_metadata_allowed_prefixes() -> tuple[str, ...]:
+    """回傳元資料探測工具允許之目錄前綴（預設白名單加上 Opt-in 額外授權前綴）。"""
+    return tuple(dict.fromkeys((*_ALLOWED_CONFIG_PREFIXES, *get_extra_allowed_config_prefixes())))
+
+
+def allowed_config_glob_pattern(*, include_roots: bool = True) -> str:
+    """回傳供遠端 shell case 比對之設定檔目錄白名單萬用字元模式。"""
+    return _allowed_glob_pattern(_ALLOWED_CONFIG_PREFIXES, include_roots=include_roots)
+
+
+def allowed_metadata_glob_pattern(*, include_roots: bool = True) -> str:
+    """回傳供遠端 shell case 比對之元資料探測目錄白名單萬用字元模式。"""
+    return _allowed_glob_pattern(get_metadata_allowed_prefixes(), include_roots=include_roots)
+
+
+def validate_path_syntax(file_path: str) -> str:
+    """驗證絕對路徑基本語法（不含 '..' 與非法字元）並正規化，不檢查白名單或關鍵字。"""
     raw = file_path.strip()
     if not raw.startswith("/"):
         raise ValueError("設定檔路徑必須為絕對路徑（以 / 開頭）。")
@@ -151,8 +219,15 @@ def _validate_path_against_prefixes(
         raise ValueError("拒絕存取：路徑不得包含 '..' 跳躍符號。")
     if not _SAFE_PATH_RE.match(raw):
         raise ValueError("拒絕存取：路徑包含不允許的特殊字元。")
+    return posixpath.normpath(raw)
 
-    norm = posixpath.normpath(raw)
+
+def _validate_path_against_prefixes(
+    file_path: str,
+    prefixes: tuple[str, ...],
+    error_prefix: str,
+) -> str:
+    norm = validate_path_syntax(file_path)
     if not any(norm.startswith(prefix) or norm == prefix.rstrip("/") for prefix in prefixes):
         allowed_str = "、".join(prefixes)
         raise ValueError(f"{error_prefix}（{allowed_str}）。")
@@ -172,6 +247,14 @@ def validate_config_path(file_path: str) -> str:
     )
 
 
+def validate_metadata_path(file_path: str) -> str:
+    return _validate_path_against_prefixes(
+        file_path,
+        get_metadata_allowed_prefixes(),
+        "拒絕存取：指定路徑不在允許的唯讀元資料探查目錄白名單內",
+    )
+
+
 def validate_cert_dir(dir_path: str) -> str:
     return _validate_path_against_prefixes(
         dir_path,
@@ -187,10 +270,8 @@ def _build_remote_path_guard(
     directory: bool | None = False,
 ) -> str:
     """以同一套規則在遠端檢查實際解析後路徑。"""
-    denied = "|".join(f"*{keyword}*" for keyword in _DENIED_PATH_KEYWORDS)
-    allowed = [f"{prefix.rstrip('/')}/*" for prefix in prefixes]
-    if directory is True or directory is None:
-        allowed.extend(prefix.rstrip("/") for prefix in prefixes)
+    denied = denied_path_glob_pattern()
+    allowed_pat = _allowed_glob_pattern(prefixes, include_roots=(directory is True or directory is None))
     if directory is True:
         type_check = '[ -d "$real" ]'
     elif directory is False:
@@ -203,7 +284,7 @@ def _build_remote_path_guard(
         "lower=$(printf '%s' \"$real\" | LC_ALL=C tr '[:upper:]' '[:lower:]') || exit 1; "
         f'case "$lower" in {denied}) '
         "echo '[ERROR] 拒絕存取：解析後路徑包含敏感關鍵字'; exit 1 ;; esac; "
-        f'case "$real" in {"|".join(allowed)}) ;; '
+        f'case "$real" in {allowed_pat}) ;; '
         "*) echo '[ERROR] 拒絕存取：解析後路徑不在目錄白名單內'; exit 1 ;; esac; "
         f"{type_check} || "
         "{ echo '[ERROR] 不支援的檔案類型'; exit 1; }; "
@@ -213,6 +294,11 @@ def _build_remote_path_guard(
 def remote_path_guard(path: str, *, directory: bool | None = False) -> str:
     """以同一套規則在遠端檢查實際解析後路徑。"""
     return _build_remote_path_guard(path, _ALLOWED_CONFIG_PREFIXES, directory=directory)
+
+
+def remote_metadata_path_guard(path: str, *, directory: bool | None = False) -> str:
+    """在遠端檢查元資料探測目標路徑（含 Opt-in 額外授權前綴）。"""
+    return _build_remote_path_guard(path, get_metadata_allowed_prefixes(), directory=directory)
 
 
 def remote_cert_dir_guard(path: str) -> str:

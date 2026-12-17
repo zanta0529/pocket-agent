@@ -25,6 +25,7 @@ def _clean_rhel_env_and_cache(monkeypatch, tmp_path):
         "RHEL_SSH_KEY_PATH",
         "RHEL_SSH_KEY_PASSPHRASE",
         "RHEL_KNOWN_HOSTS_FILE",
+        "RHEL_EXTRA_ALLOWED_PATHS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -1044,6 +1045,7 @@ def test_diagnostics_tools_and_mcp_registration(monkeypatch):
     assert "rhel_health_snapshot" in registered_names
     assert "rhel_kernel_health" in registered_names
     assert "rhel_cert_expiry" in registered_names
+    assert "rhel_check_paths" in registered_names
     assert "rhel_list_directory" not in registered_names
 
 
@@ -1142,3 +1144,140 @@ def test_ipv6_auth_fail_clears_cache_and_err_trap_propagates(monkeypatch, tmp_pa
     assert "raw-secret-stderr" not in res_partial
     log_text = (tmp_path / "agent.log").read_text(encoding="utf-8")
     assert "status=PARTIAL_ERROR" in log_text
+
+
+def test_read_config_extended_allowlist_strategies(monkeypatch):
+    """驗證 login.defs、pwquality.conf、nginx.conf 與 MariaDB 設定檔白名單策略。"""
+    _set_full_creds(monkeypatch)
+
+    cases = [
+        ("/etc/login.defs", "PASS_MIN_LEN 12\nENCRYPT_METHOD SHA512\n", "PASS_MIN_LEN 12"),
+        ("/etc/security/pwquality.conf", "minlen=12\ndcredit=-1\n", "minlen=12"),
+        (
+            "/etc/nginx/nginx.conf",
+            "worker_processes auto\ninclude /etc/nginx/conf.d/*.conf\n",
+            "worker_processes auto",
+        ),
+        ("/usr/local/nginx/conf/nginx.conf", "listen 8080\n", "listen 8080"),
+        ("/opt/openresty/nginx/conf/nginx.conf", "server_name billing.local\n", "server_name billing.local"),
+        ("/etc/my.cnf", "!includedir /etc/my.cnf.d\n", "!includedir /etc/my.cnf.d"),
+        ("/etc/my.cnf.d/mariadb-server.cnf", "port=3306\nbind-address=127.0.0.1\n", "bind-address=127.0.0.1"),
+    ]
+    for path, raw_stdout, expected in cases:
+        fake_proc = SimpleNamespace(returncode=0, stdout=raw_stdout, stderr="")
+        with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=fake_proc):
+            out = rhel_mcp.rhel_read_config(path)
+        assert expected in out
+
+    bad_pwq = SimpleNamespace(returncode=0, stdout="minlen=abc\n", stderr="")
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=bad_pwq):
+        assert rhel_mcp.rhel_read_config("/etc/security/pwquality.conf").startswith("[ERROR]")
+
+
+def test_package_info_list_config_files(monkeypatch):
+    """驗證 rhel_package_info list_config_files=True 使用 rpm -qc 並限制筆數。"""
+    _set_full_creds(monkeypatch)
+    fake_proc = SimpleNamespace(returncode=0, stdout="/etc/nginx/nginx.conf\nconfig_files=1", stderr="")
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=fake_proc) as mock_run:
+        out = rhel_mcp.rhel_package_info("nginx", list_config_files=True)
+    assert "/etc/nginx/nginx.conf" in out
+    cmd = shlex.split(mock_run.call_args.args[0][-1])[2]
+    assert "rpm -qc nginx" in cmd
+    assert "lim=50" in cmd
+
+
+def test_check_paths_batch_and_mixed_policy(monkeypatch):
+    """驗證 rhel_check_paths 批次探測、混合政策攔截、數量上限與空輸入拒收。"""
+    _set_full_creds(monkeypatch)
+
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh") as mock_run:
+        assert rhel_mcp.rhel_check_paths("").startswith("[ERROR]")
+        too_many = ",".join(f"/etc/f{i}.conf" for i in range(16))
+        assert rhel_mcp.rhel_check_paths(too_many).startswith("[ERROR]")
+        mock_run.assert_not_called()
+
+    fake_proc = SimpleNamespace(
+        returncode=0,
+        stdout=(
+            "=== Path Metadata Check ===\n/etc/nginx/nginx.conf | status=exists | type=file | owner=root:root mode=644"
+        ),
+        stderr="",
+    )
+    with patch("mcp_servers.rhel.ssh_client.capture_ssh", return_value=fake_proc) as mock_run:
+        out = rhel_mcp.rhel_check_paths("/etc/nginx/nginx.conf\n/usr/local/nginx/conf/nginx.conf\n/etc/shadow")
+    assert "/etc/nginx/nginx.conf | status=exists" in out
+    assert "/etc/shadow | status=blocked | reason=policy_denied" in out
+    cmd = shlex.split(mock_run.call_args.args[0][-1])[2]
+    assert "/usr/local/nginx/conf/nginx.conf" in cmd
+    assert "/etc/shadow" not in cmd
+
+
+def test_service_status_metadata_and_process_runtime_paths(monkeypatch):
+    """驗證 rhel_service_status 路徑與身分屬性及 rhel_process_inspect Runtime Paths 區段。"""
+    _set_full_creds(monkeypatch)
+
+    svc_out = (
+        "Id=tomcat.service\n"
+        "FragmentPath=/etc/systemd/system/tomcat.service\n"
+        "User=tomcat\n"
+        "ExecStartPath=/opt/tomcat/bin/startup.sh"
+    )
+    with patch(
+        "mcp_servers.rhel.ssh_client.capture_ssh",
+        return_value=SimpleNamespace(returncode=0, stdout=svc_out, stderr=""),
+    ) as mock_run:
+        out_svc = rhel_mcp.rhel_service_status("tomcat.service")
+    assert "ExecStartPath=/opt/tomcat/bin/startup.sh" in out_svc
+    cmd_svc = shlex.split(mock_run.call_args.args[0][-1])[2]
+    assert "FragmentPath,DropInPaths,User,Group,WorkingDirectory" in cmd_svc
+
+    proc_stdout = (
+        "exe=/usr/bin/java\n"
+        "cwd=/opt/tomcat\n"
+        "=== Process Entrypoint Hints (Allowlisted) ===\n"
+        "argv0=/usr/bin/java\n"
+        "catalina_base=/opt/tomcat\n"
+        "jar_or_war=/opt/billing/app.jar"
+    )
+    with patch(
+        "mcp_servers.rhel.ssh_client.capture_ssh",
+        return_value=SimpleNamespace(returncode=0, stdout=proc_stdout, stderr=""),
+    ) as mock_run:
+        out_proc = rhel_mcp.rhel_process_inspect(pid="4321")
+    assert "exe=/usr/bin/java" in out_proc
+    assert "catalina_base=/opt/tomcat" in out_proc
+    assert "jar_or_war=/opt/billing/app.jar" in out_proc
+    cmd_proc = shlex.split(mock_run.call_args.args[0][-1])[2]
+    assert "Process Runtime Paths" in cmd_proc
+    assert "Process Entrypoint Hints (Allowlisted)" in cmd_proc
+    assert "readlink -f" in cmd_proc
+
+
+def test_container_status_podman_sections_and_extra_allowed_paths(monkeypatch):
+    """驗證 rhel_container_status 涵蓋無 socket Podman 與 conmon，以及 RHEL_EXTRA_ALLOWED_PATHS 整合。"""
+    _set_full_creds(monkeypatch)
+    with patch(
+        "mcp_servers.rhel.ssh_client.capture_ssh",
+        return_value=SimpleNamespace(returncode=0, stdout="conmon_owner=appuser count=1", stderr=""),
+    ) as mock_run:
+        out_c = rhel_mcp.rhel_container_status()
+    assert "conmon_owner=appuser count=1" in out_c
+    cmd_c = shlex.split(mock_run.call_args.args[0][-1])[2]
+    assert "Podman Containers (System / Rootful)" in cmd_c
+    assert "Podman Containers (Current User Rootless, Existing Storage Only)" in cmd_c
+    assert "Rootless Podman Activity & User Units" in cmd_c
+
+    monkeypatch.setenv("RHEL_EXTRA_ALLOWED_PATHS", "/home/billing/app")
+    with patch(
+        "mcp_servers.rhel.ssh_client.capture_ssh",
+        return_value=SimpleNamespace(
+            returncode=0,
+            stdout="=== Path Metadata Check ===\n/home/billing/app/server.py | status=exists | type=file",
+            stderr="",
+        ),
+    ) as mock_run:
+        out_p = rhel_mcp.rhel_check_paths("/home/billing/app/server.py\n/home/billing/.bash_history")
+    assert "/home/billing/app/server.py | status=exists" in out_p
+    assert "/home/billing/.bash_history | status=blocked | reason=policy_denied" in out_p
+    cmd_p = shlex.split(mock_run.call_args.args[0][-1])[2]
+    assert "/home/billing/app" in cmd_p

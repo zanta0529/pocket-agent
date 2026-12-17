@@ -174,8 +174,199 @@ def test_service_command_excludes_logs_and_execution_properties() -> None:
     command = remote.call_args.args[0]
     assert "systemctl show" in command
     assert "systemctl status" not in command
-    assert "ExecStart" not in command
     assert "Environment" not in command
+    assert "ExecStartPath=" in command
+    assert "FragmentPath,DropInPaths,User,Group,WorkingDirectory" in command
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        (
+            "Id=tomcat.service\n"
+            "ExecStart={ path=/opt/tomcat/bin/startup.sh ; "
+            "argv[]=/opt/tomcat/bin/startup.sh -Dpw=synthetic-value }"
+        ),
+        "Id=tomcat.service\nEnvironment=DB_PASS=synthetic-value",
+        "Id=tomcat.service\nEnvironmentFile=/etc/sysconfig/tomcat",
+    ],
+)
+def test_service_status_rejects_unredacted_execstart_or_environment(bad_output: str) -> None:
+    with patch.object(rhel_ssh, "run_remote", return_value=bad_output):
+        result = rhel_mcp.rhel_service_status("tomcat.service")
+    assert result.startswith("[ERROR]")
+    assert "synthetic-value" not in result
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="需 POSIX Bash")
+def test_service_status_awk_strips_execstart_argv_on_posix() -> None:
+    with patch.object(rhel_ssh, "run_remote", return_value="Id=tomcat.service") as remote:
+        rhel_mcp.rhel_service_status("tomcat.service")
+    cmd = remote.call_args.args[0]
+    awk_part = cmd.split(" | ", 1)[1]
+    fake_show = (
+        "Id=tomcat.service\n"
+        "User=tomcat\n"
+        "WorkingDirectory=/opt/apache-tomcat-9.0.85\n"
+        "ExecStart={ path=/opt/apache-tomcat-9.0.85/bin/startup.sh ; "
+        "argv[]=/opt/apache-tomcat-9.0.85/bin/startup.sh -Ddb.password=synthetic-value ; }\n"
+        "DropInPaths=/etc/systemd/system/tomcat.service.d/secret.conf\n"
+    )
+    proc = subprocess.run(["bash", "-c", awk_part], input=fake_show, capture_output=True, text=True, timeout=3)
+    assert proc.returncode == 0
+    assert "ExecStartPath=/opt/apache-tomcat-9.0.85/bin/startup.sh" in proc.stdout
+    assert "DropInPaths=[REDACTED_PATH]" in proc.stdout
+    assert "synthetic-value" not in proc.stdout
+    assert "argv[]" not in proc.stdout
+
+
+def test_check_paths_security_guards_and_no_directory_listing() -> None:
+    with patch.object(rhel_ssh, "run_remote") as remote:
+        assert rhel_mcp.rhel_check_paths("/etc/shadow").startswith("[ERROR]")
+        assert rhel_mcp.rhel_check_paths("/etc/../root/.bashrc").startswith("[ERROR]")
+        assert rhel_mcp.rhel_check_paths("/etc/hosts;id").startswith("[ERROR]")
+    remote.assert_not_called()
+
+    with patch.object(rhel_ssh, "run_remote", return_value="OK") as remote:
+        rhel_mcp.rhel_check_paths("/etc/nginx/nginx.conf")
+    cmd = remote.call_args.args[0]
+    assert "realpath -e" in cmd
+    assert "stat -c" in cmd
+    assert "*secret*" in cmd
+    assert "cat " not in cmd
+    assert "find " not in cmd
+    assert 'echo "$real' not in cmd
+
+
+def test_package_list_config_files_uses_rpm_qc_only() -> None:
+    with patch.object(rhel_ssh, "run_remote", return_value="config_files=0") as remote:
+        rhel_mcp.rhel_package_info("nginx", list_config_files=True)
+    cmd = remote.call_args.args[0]
+    assert "rpm -qc" in cmd
+    assert "rpm -ql" not in cmd
+    assert "dnf" not in cmd
+
+
+def test_process_inspect_pid_excludes_cmdline_and_environ() -> None:
+    with patch.object(rhel_ssh, "run_remote", return_value="OK") as remote:
+        rhel_mcp.rhel_process_inspect(pid="1234")
+        pid_cmd = remote.call_args.args[0]
+        rhel_mcp.rhel_process_inspect(search="java")
+        search_cmd = remote.call_args.args[0]
+        rhel_mcp.rhel_process_inspect(sort_by="cpu")
+        sort_cmd = remote.call_args.args[0]
+    assert "environ" not in pid_cmd
+    assert "ps -fp" not in pid_cmd
+    assert "ps -ef" not in pid_cmd
+    assert "readlink -f" in pid_cmd
+    assert "Process Entrypoint Hints (Allowlisted)" in pid_cmd
+    assert "catalina_base" in pid_cmd
+    assert "[REDACTED_PATH]" in pid_cmd
+    for list_cmd in (search_cmd, sort_cmd):
+        assert "cmdline" not in list_cmd
+        assert "environ" not in list_cmd
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        "=== Process Entrypoint Hints (Allowlisted) ===\n-Ddb.password=synthetic-value",
+        "=== Process Entrypoint Hints (Allowlisted) ===\nmysql -u billing -psynthetic-value",
+        "=== Process Entrypoint Hints (Allowlisted) ===\narg=synthetic-value",
+        "=== Process Entrypoint Hints (Allowlisted) ===\nscript=/opt/../etc/shadow.py",
+    ],
+)
+def test_process_inspect_rejects_unapproved_entrypoint_output(bad_output: str) -> None:
+    with patch.object(rhel_ssh, "run_remote", return_value=bad_output):
+        result = rhel_mcp.rhel_process_inspect(pid="1234")
+    assert result.startswith("[ERROR]")
+    assert "synthetic-value" not in result
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="需 POSIX Bash")
+def test_process_inspect_awk_extracts_allowlisted_entrypoints_on_posix() -> None:
+    with patch.object(rhel_ssh, "run_remote", return_value="OK") as remote:
+        rhel_mcp.rhel_process_inspect(pid="1234")
+    cmd = remote.call_args.args[0]
+    awk_part = "awk -v denied_csv=" + cmd.split("awk -v denied_csv=", 1)[1].split("; fi;", 1)[0]
+    pipe_cmd = "tr '\\0' '\\n' | " + awk_part
+
+    cases = [
+        (
+            b"java\x00-Dcatalina.base=/opt/apache-tomcat-9.0.85\x00"
+            b"-Ddb.password=synthetic-value\x00org.apache.catalina.startup.Bootstrap\x00start",
+            (
+                "argv0=java",
+                "catalina_base=/opt/apache-tomcat-9.0.85",
+                "main_class=org.apache.catalina.startup.Bootstrap",
+            ),
+        ),
+        (
+            b"java\x00-Dspring.datasource.password=synthetic-value\x00-jar\x00/opt/billing/billing-api.jar",
+            ("argv0=java", "jar_or_war=/opt/billing/billing-api.jar"),
+        ),
+        (
+            b"python3\x00/opt/app/worker.py\x00billing_user\x00synthetic-value",
+            ("argv0=python3", "script=/opt/app/worker.py"),
+        ),
+        (
+            b"python3\x00-m\x00uvicorn\x00app.main:app\x00--password\x00synthetic-value",
+            ("argv0=python3", "module=uvicorn"),
+        ),
+        (
+            b"java\x00-jar\x00/opt/secret/app.jar",
+            ("jar_or_war=[REDACTED_PATH]",),
+        ),
+        (
+            b"nginx: master process /usr/local/nginx/sbin/nginx "
+            b"-p /usr/local/nginx -c /usr/local/nginx/conf/nginx.conf -g synthetic-value;",
+            (
+                "argv0=/usr/local/nginx/sbin/nginx",
+                "prefix_dir=/usr/local/nginx",
+                "config_file=/usr/local/nginx/conf/nginx.conf",
+            ),
+        ),
+        (
+            b"mariadbd\x00--defaults-file=/usr/local/mariadb/my.cnf\x00--password=synthetic-value",
+            ("argv0=mariadbd", "config_file=/usr/local/mariadb/my.cnf"),
+        ),
+        (
+            b"mysql\x00-u\x00billing\x00-p\x00synthetic-value",
+            ("argv0=mysql",),
+        ),
+    ]
+    for raw_cmdline, expected_lines in cases:
+        proc = subprocess.run(["bash", "-c", pipe_cmd], input=raw_cmdline, capture_output=True, timeout=3)
+        assert proc.returncode == 0
+        stdout = proc.stdout.decode("utf-8")
+        assert "synthetic-value" not in stdout
+        assert "billing_user" not in stdout
+        if raw_cmdline.startswith(b"mysql\x00"):
+            assert "prefix_dir=" not in stdout
+        for expected in expected_lines:
+            assert expected in stdout
+
+
+def test_nginx_and_mariadb_config_strategies_fail_closed() -> None:
+    from mcp_servers.rhel.config_parsers import MariaDbConfigStrategy, NginxConfigStrategy, get_config_strategy
+
+    nginx = NginxConfigStrategy()
+    assert nginx.validate_output("include /etc/nginx/conf.d/*.conf", 120) == "include /etc/nginx/conf.d/*.conf"
+    assert nginx.validate_output("ssl_certificate_key /etc/nginx/ssl/app.key", 120).startswith("[ERROR]")
+    assert nginx.validate_output("include /etc/nginx/secret.conf", 120).startswith("[ERROR]")
+
+    assert isinstance(get_config_strategy("/usr/local/nginx/conf/nginx.conf"), NginxConfigStrategy)
+    assert isinstance(get_config_strategy("/opt/openresty/nginx/conf/nginx.conf"), NginxConfigStrategy)
+    assert get_config_strategy("/usr/share/nginx/nginx.conf") is None
+    assert get_config_strategy("/opt/secret/nginx.conf") is None
+    assert get_config_strategy("/home/admin/nginx.conf") is None
+
+    maria = MariaDbConfigStrategy("/etc/my.cnf")
+    assert maria.validate_output("!includedir /etc/my.cnf.d\nport=3306\nskip-networking", 120) == (
+        "!includedir /etc/my.cnf.d\nport=3306\nskip-networking"
+    )
+    assert maria.validate_output("password=synthetic-value", 120).startswith("[ERROR]")
+    assert maria.validate_output("!includedir /etc/secret.d", 120).startswith("[ERROR]")
 
 
 def test_cron_and_security_commands_do_not_return_raw_sources() -> None:
@@ -222,10 +413,57 @@ def test_container_status_safe_readonly_guards_and_fields() -> None:
     command = remote.call_args.args[0]
     assert "systemctl is-active --quiet docker.service" in command
     assert "/run/podman/podman.sock" in command
-    assert "--format 'table {{.ID}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}'" in command
+    assert "/var/lib/containers/storage" in command
+    assert ".local/share/containers/storage" in command
+    assert "conmon" in command
+    assert "{{.Mounts}}" in command
+    assert "[REDACTED_PATH]" in command
     assert "docker inspect" not in command
     assert "podman inspect" not in command
     assert "{{.Command}}" not in command
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="需 POSIX Bash")
+def test_container_status_mounts_redaction_on_posix() -> None:
+    with patch.object(rhel_ssh, "run_remote", return_value="OK") as remote:
+        rhel_mcp.rhel_container_status()
+    cmd = remote.call_args.args[0]
+    awk_part = "awk -v denied_csv=" + cmd.split("awk -v denied_csv=", 1)[1].split("; else echo", 1)[0]
+    sample = (
+        "abc123\tbilling-web\tnginx:1.24\trunning\tUp 2d\t"
+        "0.0.0.0:80->80/tcp\t/opt/nginx/conf,/opt/app/secret.key,/home/app/.ssh\n"
+    )
+    proc = subprocess.run(["bash", "-c", awk_part], input=sample, capture_output=True, text=True, timeout=3)
+    assert proc.returncode == 0
+    assert "/opt/nginx/conf" in proc.stdout
+    assert "secret.key" not in proc.stdout
+    assert ".ssh" not in proc.stdout
+    assert "[REDACTED_PATH]" in proc.stdout
+
+
+def test_extra_allowed_paths_opt_in_and_home_depth_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RHEL_EXTRA_ALLOWED_PATHS", raising=False)
+    with patch.object(rhel_ssh, "run_remote") as remote:
+        assert rhel_mcp.rhel_check_paths("/home/billing/app/config.yml").startswith("[ERROR]")
+        assert rhel_mcp.rhel_selinux_context("/home/billing/app/config.yml").startswith("[ERROR]")
+    remote.assert_not_called()
+
+    monkeypatch.setenv(
+        "RHEL_EXTRA_ALLOWED_PATHS",
+        "/home,/home/billing,/root/app,/home/billing/secret_app,/home/billing/app,/data/services",
+    )
+    assert rhel_security.get_extra_allowed_config_prefixes() == ("/home/billing/app/", "/data/services/")
+
+    with patch.object(rhel_ssh, "run_remote", return_value="OK") as remote:
+        rhel_mcp.rhel_check_paths("/home/billing/app/application.yml")
+    assert "realpath -e" in remote.call_args.args[0]
+
+    with patch.object(rhel_ssh, "run_remote") as remote:
+        assert rhel_mcp.rhel_check_paths("/home/billing/.bash_history").startswith("[ERROR]")
+        assert rhel_mcp.rhel_check_paths("/home/billing/.my.cnf").startswith("[ERROR]")
+        assert rhel_mcp.rhel_check_paths("/home/billing/app/.pgpass").startswith("[ERROR]")
+        assert rhel_mcp.rhel_read_config("/home/billing/app/nginx.conf").startswith("[ERROR]")
+    remote.assert_not_called()
 
 
 def test_selinux_context_and_cert_expiry_security_guards() -> None:
