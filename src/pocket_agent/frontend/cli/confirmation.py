@@ -733,6 +733,20 @@ class ConfirmationBridge:
         else:
             self.renderer.message(t("confirmation.accept_edits_enabled"), "green")
 
+    def _show_permission_scope_in_panel(self, request: ConfirmationRequest | None) -> bool:
+        """判斷確認面板是否應顯示 a / A 對應的結構化授權規則。"""
+        if request is None or request.policy.is_fs_edit or not request.policy.allow_allowlist:
+            return False
+        if not request.permission_rule:
+            return False
+        if self._is_mcp_request(request):
+            return evaluate_mcp_permission(request.mcp_server, request.tool_name or "") != PermissionDecision.ASK
+        if self._is_non_fs_escalated():
+            return False
+        if request.raw_command is not None and evaluate_shell_permission(request.raw_command) == PermissionDecision.ASK:
+            return False
+        return True
+
     def _render_confirm_panel(
         self,
         command: str,
@@ -771,6 +785,8 @@ class ConfirmationBridge:
                 notices.append(t(request.risk_reason_key))
             if request.out_of_plan:
                 notices.append(t("confirmation.fs_risk_out_of_plan"))
+        if self._show_permission_scope_in_panel(request) and request is not None and request.permission_rule:
+            planned = f"{planned}\n{t('confirmation.permission_scope_line', rule=request.permission_rule)}"
         if notices:
             planned = "\n".join(notices) + f"\n\n{planned}"
             border_style = "bold red"
@@ -809,7 +825,7 @@ class ConfirmationBridge:
             decision = evaluate_mcp_permission(request.mcp_server, request.tool_name or "")
             if not request.policy.allow_allowlist or decision == PermissionDecision.ASK or not request.permission_rule:
                 return t("confirmation.prompt_options_single"), False
-            return t("confirmation.prompt_options_mcp", rule=request.permission_rule), False
+            return t("confirmation.prompt_options_scoped"), False
 
         if (
             not request.policy.allow_allowlist
@@ -821,7 +837,7 @@ class ConfirmationBridge:
         ):
             return t("confirmation.prompt_options_single"), False
         if request.permission_rule:
-            return t("confirmation.prompt_options_rule", rule=request.permission_rule), False
+            return t("confirmation.prompt_options_scoped"), False
         return t("confirmation.prompt_options"), False
 
     def _apply_fixed_choice(self, answer: str, request: ConfirmationRequest) -> bool | None:
@@ -937,6 +953,17 @@ class ConfirmationBridge:
             return False
         return None
 
+    @staticmethod
+    def _is_likely_choice_typo(answer: str) -> bool:
+        """辨識手滑誤按選項鍵（如 aa、yy、nn、ya），避免誤當成自訂指示拒絕工具並寫入規範。"""
+        cleaned = answer.strip()
+        if not cleaned:
+            return False
+        if cleaned.isascii() and not any(ch.isspace() for ch in cleaned) and len(cleaned) <= 3:
+            return True
+        unique_chars = {ch.lower() for ch in cleaned}
+        return len(unique_chars) == 1 and next(iter(unique_chars)) in ("y", "a", "n", "c")
+
     def _record_custom_instruction(self, custom_inst: str) -> bool | str:
         if not custom_inst:
             self.renderer.message(t("confirmation.custom_instruction_empty"), "yellow")
@@ -969,36 +996,40 @@ class ConfirmationBridge:
         status = self._render_confirm_panel(command, is_fs_edit=is_fs_edit, request=request)
         prompt_msg, allow_shift_tab = self._build_prompt_options(request, is_sync=True)
         try:
-            if allow_shift_tab and sys.stdin.isatty():
-                import prompt_toolkit
-                from prompt_toolkit.keys import Keys
+            while True:
+                if allow_shift_tab and sys.stdin.isatty():
+                    import prompt_toolkit
+                    from prompt_toolkit.keys import Keys
 
-                bindings = KeyBindings()
+                    bindings = KeyBindings()
 
-                @bindings.add(Keys.BackTab)
-                def _accept_all(event: Any) -> None:
-                    event.app.exit(result="__ACCEPT_EDITS__")
+                    @bindings.add(Keys.BackTab)
+                    def _accept_all(event: Any) -> None:
+                        event.app.exit(result="__ACCEPT_EDITS__")
 
-                ans = prompt_toolkit.prompt(
-                    prompt_msg,
-                    key_bindings=bindings,
-                    bottom_toolbar=lambda: toolbar(self.state, shutil.get_terminal_size().columns),
-                )
-                ans = ans.strip() if ans is not None else ""
-            else:
-                ans = builtins.input(prompt_msg).strip()
+                    ans = prompt_toolkit.prompt(
+                        prompt_msg,
+                        key_bindings=bindings,
+                        bottom_toolbar=lambda: toolbar(self.state, shutil.get_terminal_size().columns),
+                    )
+                    ans = ans.strip() if ans is not None else ""
+                else:
+                    ans = builtins.input(prompt_msg).strip()
 
-            fixed = self._apply_fixed_choice(ans, request)
-            if fixed is not None:
-                return fixed
-            if ans in ("c", "C"):
-                self.renderer._ensure_newline()
-                inst_prompt = t("confirmation.custom_instruction_prompt")
-                custom_inst = builtins.input(inst_prompt).strip()
-                return self._record_custom_instruction(custom_inst)
-            if ans:
-                return self._record_custom_instruction(ans)
-            return False
+                fixed = self._apply_fixed_choice(ans, request)
+                if fixed is not None:
+                    return fixed
+                if ans in ("c", "C"):
+                    self.renderer._ensure_newline()
+                    inst_prompt = t("confirmation.custom_instruction_prompt")
+                    custom_inst = builtins.input(inst_prompt).strip()
+                    return self._record_custom_instruction(custom_inst)
+                if ans:
+                    if self._is_likely_choice_typo(ans):
+                        self.renderer.message(t("confirmation.invalid_choice_retry", choice=ans), "yellow")
+                        continue
+                    return self._record_custom_instruction(ans)
+                return False
         except EOFError, KeyboardInterrupt:
             return False
         finally:
@@ -1038,27 +1069,31 @@ class ConfirmationBridge:
                         event.app.exit(result="__ACCEPT_EDITS__")
 
                 session: PromptSession[str] = PromptSession()
-                answer = (
-                    await session.prompt_async(
-                        prompt,
-                        key_bindings=bindings,
-                        bottom_toolbar=lambda: toolbar(self.state, shutil.get_terminal_size().columns),
-                        handle_sigint=False,
-                    )
-                ).strip()
-                check_cancelled()
-
-                fixed = self._apply_fixed_choice(answer, request)
-                if fixed is not None:
-                    return fixed
-                if answer in ("c", "C"):
-                    inst_prompt = t("confirmation.custom_instruction_prompt")
-                    answer = (await session.prompt_async(inst_prompt, handle_sigint=False)).strip()
+                while True:
+                    answer = (
+                        await session.prompt_async(
+                            prompt,
+                            key_bindings=bindings,
+                            bottom_toolbar=lambda: toolbar(self.state, shutil.get_terminal_size().columns),
+                            handle_sigint=False,
+                        )
+                    ).strip()
                     check_cancelled()
-                    return self._record_custom_instruction(answer)
-                if answer:
-                    return self._record_custom_instruction(answer)
-                return False
+
+                    fixed = self._apply_fixed_choice(answer, request)
+                    if fixed is not None:
+                        return fixed
+                    if answer in ("c", "C"):
+                        inst_prompt = t("confirmation.custom_instruction_prompt")
+                        answer = (await session.prompt_async(inst_prompt, handle_sigint=False)).strip()
+                        check_cancelled()
+                        return self._record_custom_instruction(answer)
+                    if answer:
+                        if self._is_likely_choice_typo(answer):
+                            self.renderer.message(t("confirmation.invalid_choice_retry", choice=answer), "yellow")
+                            continue
+                        return self._record_custom_instruction(answer)
+                    return False
         except EOFError:
             return False
         finally:

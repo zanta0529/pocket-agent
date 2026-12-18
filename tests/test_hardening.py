@@ -653,10 +653,13 @@ def test_mcp_session_grant_prevents_self_taint_while_blocking_cross_boundary():
         assert "notion / notion-create-pages" in req_create.display_text
         assert "共 2 筆" in req_create.display_text
 
-        # 2. 受 mcp:notion 污染後仍提供 a (本會話) 與 A (永遠) 選項
+        # 2. 受 mcp:notion 污染後仍提供 a (本會話) 與 A (永遠) 選項，且規則集中於面板顯示
         prompt_str, _ = bridge._build_prompt_options(req_create, is_sync=False)
         assert "a:" in prompt_str and "A:" in prompt_str
-        assert "mcp(notion/notion-create-pages)" in prompt_str
+        assert "mcp(notion/notion-create-pages)" not in prompt_str
+        bridge._render_confirm_panel(req_create.display_text, is_fs_edit=False, request=req_create)
+        create_panel_text = str(renderer.console.print.call_args[0][0].renderable)
+        assert "授權規則（a / A）：mcp(notion/notion-create-pages)" in create_panel_text
         assert bridge._is_auto_allowed(req_create) is False
 
         # 3. 使用者按 a 核准此工具
@@ -708,5 +711,37 @@ def test_mcp_session_grant_prevents_self_taint_while_blocking_cross_boundary():
         assert deny_res.short_circuit is True
         assert "[ERROR]" in deny_res.output
         agent2.mcp.call.assert_not_awaited()
+
+    asyncio.run(_run())
+
+
+def test_confirmation_bridge_retries_choice_typo_instead_of_recording_instruction(monkeypatch):
+    """手滑輸入 aa / yy 等誤按選項應提示重試，不應拒絕工具或寫入 user_instructions。"""
+
+    async def _run():
+        agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+        state = SimpleNamespace(
+            accept_edits=True,
+            session_approved_commands=set(),
+            session_approved_files={},
+            session_approved_mcp_tools={},
+            session_approved_shell_rules=set(),
+        )
+        renderer = MagicMock()
+        bridge = ConfirmationBridge(agent, state, renderer)
+
+        answers = iter(["aa", "a"])
+        monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+        res = bridge._sync_confirm("mcp__notion__notion-create-pages", {"pages": [{"title": "A"}]})
+        assert res is True
+        assert agent.user_instructions == []
+        assert "mcp(notion/notion-create-pages)" in state.session_approved_mcp_tools
+        assert any("無效選項" in str(call.args[0]) for call in renderer.message.call_args_list)
+
+        # 完整句子仍可直接作為自訂指示
+        monkeypatch.setattr("builtins.input", lambda _prompt="": "請改用批次建立")
+        res_inst = bridge._sync_confirm("echo test")
+        assert res_inst == "請改用批次建立"
+        assert "請改用批次建立" in agent.user_instructions
 
     asyncio.run(_run())
