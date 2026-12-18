@@ -37,6 +37,7 @@ from pocket_agent.system.constants import (
     TOOL_TARGET_NOT_FOUND_PREFIX,
     WEB_RESEARCH_CHECKPOINT_INTERVAL,
 )
+from pocket_agent.system.permissions import PermissionDecision, evaluate_mcp_permission
 from pocket_agent.tools.doc import call_doc_tool, is_doc_tool
 from pocket_agent.tools.document import call_document_tool, is_document_tool
 from pocket_agent.tools.fs import (
@@ -891,6 +892,12 @@ class McpToolHandler(ToolHandler):
         return raw_name.startswith(("rhel_", "win_", "mysql_", "mssql_"))
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
+        server_name, raw_name = parse_mcp_tool_name(name)
+        if evaluate_mcp_permission(server_name, raw_name) == PermissionDecision.DENY:
+            return ToolExecutionResult(
+                output=f"[ERROR] 權限規則已拒絕執行 MCP 工具 {name}（符合 permissions.json deny 規則）。",
+                short_circuit=True,
+            )
         if agent._needs_mcp_confirm(name, args):
             if agent.on_confirm is None:
                 raise RuntimeError(f"缺乏使用者確認機制，拒絕執行 MCP 工具 {name}")

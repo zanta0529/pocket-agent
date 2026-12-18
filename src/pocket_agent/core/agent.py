@@ -46,6 +46,7 @@ from pocket_agent.core.security_state import (
     set_accept_edits,
     set_edit_policy,
     should_escalate_confirmation,
+    untrusted_source_set,
     untrusted_source_summary,
 )
 from pocket_agent.core.subagents import (
@@ -707,6 +708,10 @@ class Agent:
     def untrusted_source_summary(self) -> str:
         """回傳最近接觸之不可信外部來源簡短摘要，供確認面板提示。"""
         return untrusted_source_summary(self)
+
+    def untrusted_source_set(self) -> frozenset[str]:
+        """回傳本會話累積接觸的所有不可信外部來源集合。"""
+        return untrusted_source_set(self)
 
     def reset_session(self, *, session_id: str | None = None) -> None:
         """徹底清空當前會話歷史與相關狀態旗標，並清除已結束的背景工作紀錄。"""

@@ -66,6 +66,11 @@ def reset_untrusted_state(agent: Any) -> None:
         sources.clear()
     else:
         agent.untrusted_content_sources = []
+    source_set = getattr(agent, "_untrusted_source_set", None)
+    if isinstance(source_set, set):
+        source_set.clear()
+    else:
+        agent._untrusted_source_set = set()
     agent.untrusted_epoch = 0
     agent._acknowledged_untrusted_epoch = 0
 
@@ -84,6 +89,11 @@ def mark_untrusted_content(agent: Any, source: str) -> None:
     sources.append(clean)
     if len(sources) > UNTRUSTED_CONTENT_MAX_SOURCES:
         del sources[:-UNTRUSTED_CONTENT_MAX_SOURCES]
+    source_set = getattr(agent, "_untrusted_source_set", None)
+    if not isinstance(source_set, set):
+        source_set = set(sources)
+        agent._untrusted_source_set = source_set
+    source_set.add(clean)
 
 
 def acknowledge_untrusted_content(agent: Any) -> None:
@@ -141,12 +151,24 @@ def untrusted_source_summary(agent: Any) -> str:
     return ", ".join(sources[-3:]) or "external_content"
 
 
+def untrusted_source_set(agent: Any) -> frozenset[str]:
+    """回傳本會話累積接觸的所有不可信外部來源集合（不受摘要截斷影響）。"""
+    raw_set = getattr(agent, "_untrusted_source_set", None)
+    if isinstance(raw_set, set):
+        return frozenset(str(s) for s in raw_set if str(s).strip())
+    sources = getattr(agent, "untrusted_content_sources", None) or []
+    if isinstance(sources, (list, tuple, set, frozenset)):
+        return frozenset(str(s).strip() for s in sources if str(s).strip())
+    return frozenset()
+
+
 def inherit_security_state(parent: Any, child: Any) -> None:
     """將父代理的編輯確認策略、污染世代與計畫目標檔案邊界繼承至子代理。"""
     child.edit_policy = parent.effective_edit_policy()
     child.accept_edits = getattr(parent, "accept_edits", False)
     child.has_untrusted_content = bool(getattr(parent, "has_untrusted_content", False))
     child.untrusted_content_sources = list(getattr(parent, "untrusted_content_sources", []) or [])
+    child._untrusted_source_set = set(untrusted_source_set(parent))
     child.untrusted_epoch = int(getattr(parent, "untrusted_epoch", 0) or 0)
     child._acknowledged_untrusted_epoch = int(getattr(parent, "_acknowledged_untrusted_epoch", 0) or 0)
     child._active_target_files = tuple(getattr(parent, "_active_target_files", ()) or ())

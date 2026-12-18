@@ -146,6 +146,12 @@ class ClearCommand(CliCommand):
         approved_files = getattr(ctx.state, "session_approved_files", None)
         if isinstance(approved_files, dict):
             approved_files.clear()
+        approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None)
+        if isinstance(approved_mcp, dict):
+            approved_mcp.clear()
+        approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
+        if isinstance(approved_shell, set):
+            approved_shell.clear()
         ctx.renderer.message(t("misc_cmd.clear_done"))
         return CommandResult()
 

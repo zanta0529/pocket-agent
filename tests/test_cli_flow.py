@@ -230,6 +230,8 @@ def test_new_command_cleans_context_and_saves_old_session(tmp_path, monkeypatch)
     state.last_failed_input = "failed"
     state.session_approved_commands.add("git status")
     state.session_approved_files["/tmp/a.py"] = 1
+    state.session_approved_mcp_tools["mcp(notion/notion-create-pages)"] = frozenset({"mcp:notion"})
+    state.session_approved_shell_rules.add("shell(git diff *)")
     state.edit_policy = "strict"
     state.accept_edits = False
     agent.edit_policy = "strict"
@@ -253,6 +255,8 @@ def test_new_command_cleans_context_and_saves_old_session(tmp_path, monkeypatch)
     assert state.last_failed_input == ""
     assert len(state.session_approved_commands) == 0
     assert len(state.session_approved_files) == 0
+    assert len(state.session_approved_mcp_tools) == 0
+    assert len(state.session_approved_shell_rules) == 0
     assert state.edit_policy == "auto"
     assert state.accept_edits is True
     assert agent.edit_policy == "auto"

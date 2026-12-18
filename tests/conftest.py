@@ -54,6 +54,8 @@ def _isolate_pocket_user_dir(tmp_path_factory: pytest.TempPathFactory, monkeypat
     monkeypatch.setattr("pocket_agent.system.paths.user_dir", _fake_user_dir)
     monkeypatch.setattr("pocket_agent.system.housekeeping.user_dir", _fake_user_dir)
     monkeypatch.setattr("pocket_agent.extensions.hooks.HOOKS_PATH", fake_user_dir / "hooks.json")
+    monkeypatch.setattr("pocket_agent.system.permissions.ALLOWLIST_PATH", fake_user_dir / "allowlist.json")
+    monkeypatch.setattr("pocket_agent.system.permissions.PERMISSIONS_PATH", fake_user_dir / "permissions.json")
     monkeypatch.setattr("pocket_agent.tools.repo_map.default_repo_map.build_repo_map", lambda *_a, **_kw: "")
     monkeypatch.setattr("pocket_agent.core.agent.collect_git_snapshot", lambda *_a, **_kw: "")
     monkeypatch.setattr("pocket_agent.core.agent.skills_index_prompt", lambda *_a, **_kw: "")
