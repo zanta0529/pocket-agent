@@ -26,6 +26,7 @@ from pocket_agent.system.constants import (
     MCP_ACTIVATE_TOOL,
     PLANNER_EXECUTOR_MCP_PREVIEW_LIMIT,
 )
+from pocket_agent.system.permissions import PermissionDecision, evaluate_mcp_permission
 from pocket_agent.tools.doc import DOC_TOOLS
 from pocket_agent.tools.document import DOCUMENT_TOOLS
 from pocket_agent.tools.fs import FS_TOOLS, SCRATCH_TOOLS, _validate_safe_path
@@ -83,8 +84,11 @@ def needs_mcp_confirm(agent: Any, name: str, args: dict[str, Any]) -> bool:
 
     通過工作區檢查時，會就地將路徑參數正規化為絕對路徑，避免 MCP 子行程以不同 CWD 解析。
     """
-    _, raw_name = parse_mcp_tool_name(name)
+    server_name, raw_name = parse_mcp_tool_name(name)
     if name in ALWAYS_CONFIRM_MCP_TOOLS or raw_name in ALWAYS_CONFIRM_MCP_TOOLS:
+        return True
+    perm_decision = evaluate_mcp_permission(server_name, raw_name)
+    if perm_decision in (PermissionDecision.DENY, PermissionDecision.ASK):
         return True
     if name not in getattr(agent, "_safe_read_tools", set()):
         return True

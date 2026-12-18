@@ -57,5 +57,6 @@ Pocket Agent 透過 `keyring` 套件將 API Key 與 OAuth Token 寫入作業系�
 
 1. **安全 `.env` 載入防護 (`system/env_guard.py`)**：啟動時過濾 `.env` 檔案中可能劫持執行期或流量的高風險環境變數（包含 `PATH`、`PYTHONPATH`、`PYTHONHOME`、`LD_PRELOAD`、`DYLD_*`、`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 等），拒絕覆寫系統既有環境變數。
 2. **分級檔案編輯策略與不可信外部內容世代升級 (`edit_policy` / `untrusted_epoch`)**：預設採用 `system.edit_policy = "auto"`，工作區（CWD）內一般程式碼與文件自動放行（受 Workspace Jail ＋ 時光機備份保護），而工作區外路徑、隱藏設定目錄／代理控制檔（L2）與 Auto-Route `target_files` 以外檔案仍強制人工確認，並可用 `/edit-policy`（`/edit`）或 `Shift+Tab` 即時切換 `auto`／`ask`／`strict`。一旦對話讀入外部網頁或外部／非受信任 MCP 工具內容（`memory`、`sqlite` 等可透過 `system.trusted_mcp_servers` 或 `mcp_config.yaml` 標記為受信任本機 MCP；含前景／背景子代理新世代傳播），`Agent` 會推進 `untrusted_epoch` 並於當世代首次寫檔時升級顯示紅色警示，使用者確認 `a`（放行單檔）或 `Shift+Tab`（確認本世代）後於同世代內免重複詢問；Shell 與高風險操作則持續受嚴格保護。
-3. **離線去敏分享 (`/share`)**：`core/session_share.py` 匯出 HTML 時全面跳脫 HTML 實體、禁止任何 `<script>` 標籤並套用嚴格 CSP（`default-src 'none'`），同時預設對輸出執行常見憑證遮罩，且嚴禁匯出敏感會話。
-4. **靜態架構分層守衛 (`tests/test_architecture_layering.py`)**：透過 AST 掃描強制驗證 `system`、`tools`、`engines`、`extensions`、`core` 不得出現未登記之反向或跨層匯入（例如禁止底層反向依賴 `frontend`）。
+3. **統一權限規則引擎 (`permissions.json` 與 `/permissions`)**：以 `Deny > 硬底線 (ALWAYS_CONFIRM_MCP_TOOLS / Hard Block) > Ask > Allow > Default` 優先序統一治理 `mcp(server/tool)`、`mcp(server/*)` 與 `shell(prefix *)` 規則（向下相容舊版 `allowlist.json`）。對於非硬底線之 MCP 工具，即使在受污染會話中仍支援以 `a` 核准單一工具於本會話免重複自污染（一旦跨到其他工具或讀入新的外部污染來源立即重新升級確認），並可透過 `/permissions`（別名 `/perm`）檢視與增刪規則。
+4. **離線去敏分享 (`/share`)**：`core/session_share.py` 匯出 HTML 時全面跳脫 HTML 實體、禁止任何 `<script>` 標籤並套用嚴格 CSP（`default-src 'none'`），同時預設對輸出執行常見憑證遮罩，且嚴禁匯出敏感會話。
+5. **靜態架構分層守衛 (`tests/test_architecture_layering.py`)**：透過 AST 掃描強制驗證 `system`、`tools`、`engines`、`extensions`、`core` 不得出現未登記之反向或跨層匯入（例如禁止底層反向依賴 `frontend`）。

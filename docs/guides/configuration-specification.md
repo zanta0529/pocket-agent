@@ -308,3 +308,28 @@ servers:
 ```
 
 > 💡 更多關於安全注入、白名單與連線參數設定，請參閱：[MCP 伺服器掛載與注入機制](../architecture/mcp-architecture.md)。
+
+---
+
+## 5. 統一權限規則檔 (`permissions.json`)
+
+使用者全域目錄下的 `~/.pocket-agent/permissions.json` 提供 `deny`、`ask`、`allow` 三層權限規則（評估優先序：**`Deny > 系統硬底線 > Ask > Allow > Default`**），並持續向下相容舊版 `allowlist.json`：
+
+```json
+{
+  "deny": [
+    "mcp(notion/notion-delete-pages)"
+  ],
+  "ask": [
+    "mcp(github/*)"
+  ],
+  "allow": [
+    "mcp(notion/notion-create-pages)",
+    "shell(git diff *)"
+  ]
+}
+```
+
+- **支援語法**：`mcp(<server>/<tool>)`、`mcp(<server>/*)`、`mcp(*)`、`shell(<prefix> *)`（僅限不含 `& | > < ; $ \` % ^` 之安全指令）與精確 `shell(<command>)`。
+- **互動管理**：可於對話中使用 `/permissions`（別名 `/perm`）檢視、新增、移除規則或重設會話暫時核准，亦可在工具確認提示時按 `a`（本會話允許）或 `A`（永遠寫入 `permissions.json`）。
+- **硬底線保護**：`ALWAYS_CONFIRM_MCP_TOOLS`（如 `github_create_pr`、`netdiag_diagnose`、`win_rdp_*`）與高風險 Git／毀滅性指令不可透過 `allow` 規則豁免。

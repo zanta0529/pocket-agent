@@ -24,6 +24,7 @@
     "model": "Switch and save default provider and model (including Auto-Route)",
     "new": "Start a fresh conversation (auto-saves current session)",
     "parallel": "Launch multiple subagents in parallel (/parallel <name>:<task> | ...)",
+    "permissions": "Inspect or manage permission rules (permissions.json) and session grants",
     "prune": "Clean expired or excess session history (/prune [<days> | --keep <n>])",
     "reasoning": "Adjust reasoning effort (auto / high / medium / low / none)",
     "rename": "Rename current session title (/rename <new_title>)",
@@ -427,5 +428,26 @@
     "toast_notify": "⏰ [Schedule {schedule_id}] {prompt}",
     "toast_subagent_started": "⏰ [Schedule {schedule_id}] Started background subagent {name} ({job_id}); check /jobs when done",
     "toast_subagent_skipped": "⏰ [Schedule {schedule_id}] Skipped background subagent {name}: {reason}"
+  },
+  "perm_cmd": {
+    "usage": "Usage: /permissions [list | allow <rule> | ask <rule> | deny <rule> | remove [<rule>] | reset-session]",
+    "usage_add": "Usage: /permissions {action} <mcp(server/tool) | shell(prefix *)>",
+    "invalid_rule": "Invalid or unsafe permission rule syntax: {rule} (supports mcp(server/tool), mcp(server/*), shell(cmd *), etc.)",
+    "hard_floor_blocked": "✗ Security floor: {rule} requires mandatory manual confirmation and cannot be added to allow.",
+    "rule_added": "✓ Added [{action}] rule: {rule}",
+    "rule_removed": "✓ Removed permission rule: {rule}",
+    "rule_not_found": "No matching permission rule found: {rule}",
+    "no_rules_to_remove": "No rules in permissions.json to remove.",
+    "choose_remove": "Select a permission rule to remove",
+    "remove_cancelled": "Removal cancelled.",
+    "session_reset": "✓ Cleared all temporary tool/command/file approvals for this session.",
+    "state_on": "ON",
+    "state_off": "OFF",
+    "header": "🔐 Permissions Overview (edit_policy: {edit_policy} · untrusted escalation: {escalate})\n   Rules file: {path}",
+    "section_title": "\n[{list_name}] ({count})",
+    "empty_list": "(none)",
+    "legacy_allowlist": "\nℹ Legacy command allowlist (allowlist.json) has {count} exact entry(ies) (still honored).",
+    "session_header": "\n[SESSION TEMPORARY GRANTS] ({count})",
+    "tip": "\n💡 Tip: /permissions allow|ask|deny <rule> · /permissions remove · /permissions reset-session"
   }
 }

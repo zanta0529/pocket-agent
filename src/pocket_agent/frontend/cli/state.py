@@ -25,6 +25,10 @@ class CliState:
     context_used_tokens: int = 0  # 最近一輪的當前上下文水位（供 toolbar 顯示）
     session_approved_commands: set = field(default_factory=set)  # 本次對話中允許的指令清單
     session_approved_files: dict[str, int] = field(default_factory=dict)  # 本次對話中依污染世代允許的檔案路徑
+    session_approved_mcp_tools: dict[str, frozenset[str]] = field(
+        default_factory=dict
+    )  # 本次對話中允許的 MCP 工具規則 → 核准時已知外部來源集合
+    session_approved_shell_rules: set[str] = field(default_factory=set)  # 本次對話中允許的 shell(...) 規則
     edit_policy: str = DEFAULT_EDIT_POLICY  # 檔案編輯確認策略：auto / ask / strict
     accept_edits: bool = DEFAULT_EDIT_POLICY == "auto"  # Accept-edits mode：當次會話自動核准工作區內一般檔案編輯
     reasoning_effort: str = "auto"  # 推理強度：auto / high / medium / low / none

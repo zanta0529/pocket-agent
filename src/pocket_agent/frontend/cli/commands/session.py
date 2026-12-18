@@ -41,6 +41,12 @@ def _load_session_into_context(ctx: CommandContext, session_id: str) -> None:
     approved_files = getattr(ctx.state, "session_approved_files", None)
     if isinstance(approved_files, dict):
         approved_files.clear()
+    approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None)
+    if isinstance(approved_mcp, dict):
+        approved_mcp.clear()
+    approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
+    if isinstance(approved_shell, set):
+        approved_shell.clear()
     ctx.renderer.message(
         t(
             "session_cmd.loaded",
@@ -78,6 +84,12 @@ def _delete_session_by_id(ctx: CommandContext, session_id: str) -> None:
         approved_files = getattr(ctx.state, "session_approved_files", None)
         if isinstance(approved_files, dict):
             approved_files.clear()
+        approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None)
+        if isinstance(approved_mcp, dict):
+            approved_mcp.clear()
+        approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
+        if isinstance(approved_shell, set):
+            approved_shell.clear()
     ctx.renderer.message(t("session_cmd.deleted", title=title))
 
 
@@ -435,6 +447,12 @@ class NewCommand(CliCommand):
         approved_files = getattr(ctx.state, "session_approved_files", None)
         if isinstance(approved_files, dict):
             approved_files.clear()
+        approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None)
+        if isinstance(approved_mcp, dict):
+            approved_mcp.clear()
+        approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
+        if isinstance(approved_shell, set):
+            approved_shell.clear()
         ctx.state.edit_policy = getattr(ctx.agent, "edit_policy", default_policy)
         ctx.state.accept_edits = bool(getattr(ctx.agent, "accept_edits", default_policy == "auto"))
 

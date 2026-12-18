@@ -217,6 +217,8 @@ def test_call_document_tool_workspace_jail(tmp_path):
         ("home/.pocket-agent/.env", False, "安全限制：禁止存取敏感目錄或檔案"),
         ("home/.pocket-agent/allowlist.json", False, "安全限制：禁止存取敏感目錄或檔案"),
         ("home/.pocket-agent/allowlist.json", True, "安全限制：禁止存取敏感目錄或檔案"),
+        ("home/.pocket-agent/permissions.json", False, "安全限制：禁止存取敏感目錄或檔案"),
+        ("home/.pocket-agent/permissions.json", True, "安全限制：禁止存取敏感目錄或檔案"),
         ("home/.pocket-agent/sessions/20261125-090000-abc123.json", False, "安全限制：禁止存取敏感目錄或檔案"),
         ("outside/secret.txt", False, "超出允許的工作區範圍"),
     ],

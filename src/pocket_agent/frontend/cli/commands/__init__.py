@@ -18,6 +18,7 @@ from pocket_agent.frontend.cli.commands.misc import (
     UpdateCommand,
     UsageCommand,
 )
+from pocket_agent.frontend.cli.commands.permissions import PermissionsCommand
 from pocket_agent.frontend.cli.commands.schedule import ScheduleCommand
 from pocket_agent.frontend.cli.commands.session import (
     ActivityCommand,
@@ -116,6 +117,9 @@ def _build_registry() -> CliCommandRegistry:
     edit_policy_cmd = EditPolicyCommand()
     registry.register("edit-policy", edit_policy_cmd)
     registry.register("edit", edit_policy_cmd)
+    perm_cmd = PermissionsCommand()
+    registry.register("permissions", perm_cmd)
+    registry.register("perm", perm_cmd)
     registry.register("tune", TuneCommand())
     registry.register("undo", UndoCommand())
 

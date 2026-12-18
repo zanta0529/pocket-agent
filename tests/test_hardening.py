@@ -623,3 +623,83 @@ def test_edit_policy_command_switches_runtime_and_persists():
     assert state.edit_policy == "auto"
     assert state.accept_edits is True
     assert config.get("system.edit_policy") == "auto"
+
+
+def test_mcp_session_grant_prevents_self_taint_while_blocking_cross_boundary():
+    """附圖回歸：受 mcp:notion 污染後按 a 放行該工具，同源重複呼叫免問，跨工具或新外部來源仍升級。"""
+    from pocket_agent.core.tool_catalog import needs_mcp_confirm
+    from pocket_agent.system.permissions import add_permission_rule
+
+    async def _run():
+        agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+        agent.mark_untrusted_content("mcp:notion")
+        state = SimpleNamespace(
+            accept_edits=True,
+            session_approved_commands=set(),
+            session_approved_files={},
+            session_approved_mcp_tools={},
+            session_approved_shell_rules=set(),
+        )
+        renderer = MagicMock()
+        bridge = ConfirmationBridge(agent, state, renderer)
+
+        req_create = bridge._build_request(
+            (
+                "mcp__notion__notion-create-pages",
+                {"pages": [{"title": "DAWHO"}, {"title": "Sport"}]},
+            )
+        )
+        # 1. 通用 MCP 摘要化：不再傾印整段長 JSON，且顯示筆數與結構
+        assert "notion / notion-create-pages" in req_create.display_text
+        assert "共 2 筆" in req_create.display_text
+
+        # 2. 受 mcp:notion 污染後仍提供 a (本會話) 與 A (永遠) 選項
+        prompt_str, _ = bridge._build_prompt_options(req_create, is_sync=False)
+        assert "a:" in prompt_str and "A:" in prompt_str
+        assert "mcp(notion/notion-create-pages)" in prompt_str
+        assert bridge._is_auto_allowed(req_create) is False
+
+        # 3. 使用者按 a 核准此工具
+        assert bridge._apply_fixed_choice("a", req_create) is True
+        assert bridge._is_auto_allowed(req_create) is True
+
+        # 4. 模擬 notion-create-pages 執行後再度標記 mcp:notion（自我污染）→ 仍自動放行
+        agent.mark_untrusted_content("mcp:notion")
+        agent.mark_untrusted_content("mcp:notion")
+        assert bridge._is_auto_allowed(req_create) is True
+
+        # 5. 同會話呼叫其他 MCP 工具、Shell 或硬底線工具 → 仍須確認
+        req_delete = bridge._build_request(("mcp__notion__notion-delete-pages", {"page_ids": ["p1"]}))
+        req_shell = bridge._build_request(("echo hi",))
+        req_pr = bridge._build_request(("mcp__github__github_create_pr", {"owner": "o", "repo": "r", "head": "h"}))
+        assert bridge._is_auto_allowed(req_delete) is False
+        assert bridge._is_auto_allowed(req_shell) is False
+        assert bridge._is_auto_allowed(req_pr) is False
+
+        # 6. 一旦讀入新的外部污染來源（如 read_url_content），必須重新升級確認
+        agent.mark_untrusted_content("read_url_content")
+        assert bridge._is_auto_allowed(req_create) is False
+
+        # 7. 永久 allow 規則在純同源污染下免確認，遇跨來源污染仍升級一次
+        agent2 = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+        add_permission_rule("allow", "mcp(notion/notion-create-pages)")
+        bridge2 = ConfirmationBridge(agent2, SimpleNamespace(session_approved_mcp_tools={}), renderer)
+        agent2.mark_untrusted_content("mcp:notion")
+        assert bridge2._is_auto_allowed(req_create) is True
+        agent2.mark_untrusted_content("read_url_content")
+        assert bridge2._is_auto_allowed(req_create) is False
+
+        # 8. deny 與 ask 規則可覆寫 safe_read_tools
+        agent2._safe_read_tools = {"mcp__notion__notion-search", "mcp__notion__notion-fetch"}
+        add_permission_rule("ask", "mcp(notion/notion-search)")
+        add_permission_rule("deny", "mcp(notion/notion-fetch)")
+        assert needs_mcp_confirm(agent2, "mcp__notion__notion-search", {}) is True
+        assert needs_mcp_confirm(agent2, "mcp__notion__notion-fetch", {}) is True
+
+        agent2.mcp.call = AsyncMock(return_value="should not run")
+        deny_res = await McpToolHandler().execute("mcp__notion__notion-fetch", {}, "c-deny", agent2)
+        assert deny_res.short_circuit is True
+        assert "[ERROR]" in deny_res.output
+        agent2.mcp.call.assert_not_awaited()
+
+    asyncio.run(_run())

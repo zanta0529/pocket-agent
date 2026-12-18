@@ -47,6 +47,7 @@ BUILTIN_COMMAND_NAMES = (
     "model",
     "new",
     "parallel",
+    "permissions",
     "prune",
     "reasoning",
     "rename",
@@ -167,6 +168,7 @@ class SlashCommandCompleter(Completer):
             "edit-policy": "edit",
             "exit": "quit",
             "mcp": "tools",
+            "permissions": "perm",
             "reasoning": "effort",
             "usage": "quota",
         }

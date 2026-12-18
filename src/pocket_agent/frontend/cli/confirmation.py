@@ -20,8 +20,27 @@ from rich.text import Text
 from pocket_agent.core.cancellation import check_cancelled, current_scope
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.frontend.cli.render import reset_live_render_shape, toolbar
+from pocket_agent.system.constants import (
+    ALWAYS_CONFIRM_MCP_TOOLS,
+    CONFIRM_PREVIEW_MAX_FIELDS,
+    CONFIRM_PREVIEW_MAX_LIST_ITEMS,
+    CONFIRM_PREVIEW_MAX_TOTAL_CHARS,
+    CONFIRM_PREVIEW_MAX_VALUE_CHARS,
+)
 from pocket_agent.system.i18n import t
-from pocket_agent.system.permissions import add_command_to_allowlist, is_command_allowed
+from pocket_agent.system.permissions import (
+    CommandVerdict,
+    PermissionDecision,
+    add_command_to_allowlist,
+    add_permission_rule,
+    classify_command_safety,
+    evaluate_mcp_permission,
+    evaluate_shell_permission,
+    format_mcp_rule,
+    is_command_allowed,
+    matches_shell_rule,
+    suggest_shell_prefix_rule,
+)
 from pocket_agent.tools.fs_security import classify_fs_write_risk
 
 
@@ -250,6 +269,82 @@ def _format_browser_fill(tool_name: str, payload: dict[str, Any]) -> str:
     )
 
 
+def _truncate_preview_text(text: str, max_chars: int) -> str:
+    single = " ".join(text.split())
+    if len(single) <= max_chars:
+        return single
+    return f"{single[: max_chars - 1]}… ({len(single)} chars)"
+
+
+def _summarize_preview_value(value: Any, *, max_chars: int = CONFIRM_PREVIEW_MAX_VALUE_CHARS) -> str:
+    """將任意 JSON 參數值濃縮為單行高可讀性摘要，避免確認面板被長內容洗版。"""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if (stripped.startswith("[") and stripped.endswith("]")) or (
+            stripped.startswith("{") and stripped.endswith("}")
+        ):
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, (list, dict)):
+                return _summarize_preview_value(parsed, max_chars=max_chars)
+        return _truncate_preview_text(value, max_chars)
+
+    if isinstance(value, dict):
+        pairs = []
+        for idx, (k, v) in enumerate(value.items()):
+            if idx >= 4:
+                pairs.append(f"...+{len(value) - 4}")
+                break
+            pairs.append(f"{k}={_summarize_preview_value(v, max_chars=48)}")
+        return _truncate_preview_text("{ " + ", ".join(pairs) + " }", max_chars)
+
+    if isinstance(value, list):
+        count = len(value)
+        if count == 0:
+            return "[]"
+        preview_items = [
+            _summarize_preview_value(item, max_chars=72) for item in value[:CONFIRM_PREVIEW_MAX_LIST_ITEMS]
+        ]
+        joined = "; ".join(preview_items)
+        if count > CONFIRM_PREVIEW_MAX_LIST_ITEMS:
+            joined += "; " + t("confirmation.mcp_generic_more_items", count=count - CONFIRM_PREVIEW_MAX_LIST_ITEMS)
+        return f"{t('confirmation.mcp_generic_list_count', count=count)} [{joined}]"
+
+    return _truncate_preview_text(json.dumps(value, ensure_ascii=False), max_chars)
+
+
+def _format_generic_mcp_call(
+    tool_name: str,
+    mcp_server: str | None,
+    raw_tool: str,
+    payload: dict[str, Any],
+) -> str:
+    """為未客製 formatter 的 MCP 工具產生結構化精簡預覽摘要。"""
+    server_label = mcp_server or "mcp"
+    lines = [t("confirmation.mcp_generic_tool", server=server_label, tool=raw_tool, full_name=tool_name)]
+    if not payload:
+        lines.append(t("confirmation.mcp_generic_args_empty"))
+        return "\n".join(lines)
+
+    lines.append(t("confirmation.mcp_generic_args_header"))
+    items = list(payload.items())
+    for key, val in items[:CONFIRM_PREVIEW_MAX_FIELDS]:
+        lines.append(f"  • {key}: {_summarize_preview_value(val)}")
+    if len(items) > CONFIRM_PREVIEW_MAX_FIELDS:
+        lines.append("  " + t("confirmation.mcp_generic_more_items", count=len(items) - CONFIRM_PREVIEW_MAX_FIELDS))
+
+    rendered = "\n".join(lines)
+    if len(rendered) > CONFIRM_PREVIEW_MAX_TOTAL_CHARS:
+        rendered = (
+            rendered[: CONFIRM_PREVIEW_MAX_TOTAL_CHARS - 20].rstrip()
+            + "\n"
+            + t("confirmation.mcp_generic_truncated", total=len(rendered))
+        )
+    return rendered
+
+
 @dataclass(frozen=True)
 class ConfirmationPolicy:
     """結構化確認安全政策（與顯示文案完全解耦）。"""
@@ -272,6 +367,9 @@ class ConfirmationRequest:
     risk_tier: str = "normal"
     risk_reason_key: str = ""
     out_of_plan: bool = False
+    mcp_server: str | None = None
+    permission_rule: str | None = None
+    raw_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -378,6 +476,20 @@ def _get_agent_untrusted_sources(agent: Any) -> str:
     return "external_content"
 
 
+def _get_agent_untrusted_source_set(agent: Any) -> frozenset[str]:
+    if agent is None:
+        return frozenset()
+    fn = getattr(agent, "untrusted_source_set", None)
+    if callable(fn):
+        res = fn()
+        if isinstance(res, (set, frozenset)):
+            return frozenset(str(s) for s in res if str(s).strip())
+    sources = getattr(agent, "untrusted_content_sources", None)
+    if isinstance(sources, (list, tuple, set, frozenset)):
+        return frozenset(str(s).strip() for s in sources if str(s).strip())
+    return frozenset()
+
+
 class ConfirmationBridge:
     def __init__(self, agent: Any, state: Any, renderer: Any) -> None:
         self.agent = agent
@@ -442,21 +554,52 @@ class ConfirmationBridge:
                     risk_tier=risk_tier,
                     risk_reason_key=risk_reason_key,
                 )
-            return ConfirmationRequest(display_text=cmd, policy=_DEFAULT_POLICY)
+            safety = classify_command_safety(cmd)
+            if safety.verdict == CommandVerdict.CAUTION:
+                cmd_policy = ConfirmationPolicy(allow_auto_approve=False, allow_allowlist=False)
+                perm_rule = None
+            else:
+                cmd_policy = _DEFAULT_POLICY
+                perm_rule = suggest_shell_prefix_rule(cmd)
+            return ConfirmationRequest(
+                display_text=cmd,
+                policy=cmd_policy,
+                permission_rule=perm_rule,
+                raw_command=cmd,
+            )
         if len(args_tuple) == 2 and isinstance(args_tuple[0], str) and isinstance(args_tuple[1], dict):
             tool_name, payload = args_tuple[0], args_tuple[1]
-            _, raw_tool = parse_mcp_tool_name(tool_name)
+            mcp_server, raw_tool = parse_mcp_tool_name(tool_name)
+            mcp_rule = format_mcp_rule(mcp_server, raw_tool)
             spec = _MCP_CONFIRM_SPECS.get(raw_tool)
+            is_hard_floor = tool_name in ALWAYS_CONFIRM_MCP_TOOLS or raw_tool in ALWAYS_CONFIRM_MCP_TOOLS
             if spec is not None:
+                policy = spec.policy
+                if is_hard_floor and (policy.allow_auto_approve or policy.allow_allowlist):
+                    policy = ConfirmationPolicy(
+                        allow_auto_approve=False,
+                        allow_allowlist=False,
+                        allowlist_blocked_key=policy.allowlist_blocked_key,
+                    )
                 return ConfirmationRequest(
                     display_text=spec.formatter(tool_name, payload),
-                    policy=spec.policy,
+                    policy=policy,
                     tool_name=raw_tool,
+                    mcp_server=mcp_server,
+                    permission_rule=mcp_rule,
                 )
-            fallback_text = " ".join(
-                json.dumps(a, ensure_ascii=False) if isinstance(a, (dict, list)) else str(a) for a in args_tuple
+            policy = (
+                ConfirmationPolicy(allow_auto_approve=False, allow_allowlist=False)
+                if is_hard_floor
+                else _DEFAULT_POLICY
             )
-            return ConfirmationRequest(display_text=fallback_text, policy=_DEFAULT_POLICY, tool_name=raw_tool)
+            return ConfirmationRequest(
+                display_text=_format_generic_mcp_call(tool_name, mcp_server, raw_tool, payload),
+                policy=policy,
+                tool_name=raw_tool,
+                mcp_server=mcp_server,
+                permission_rule=mcp_rule,
+            )
         fallback_text = " ".join(
             json.dumps(a, ensure_ascii=False) if isinstance(a, (dict, list)) else str(a) for a in args_tuple
         )
@@ -499,6 +642,17 @@ class ConfirmationBridge:
     def _is_non_fs_escalated(self) -> bool:
         return _is_agent_non_fs_escalated(getattr(self, "agent", None))
 
+    @staticmethod
+    def _is_mcp_request(request: ConfirmationRequest) -> bool:
+        return request.tool_name is not None and (request.permission_rule or "").startswith("mcp(")
+
+    def _is_explicitly_denied(self, request: ConfirmationRequest) -> bool:
+        if self._is_mcp_request(request):
+            return evaluate_mcp_permission(request.mcp_server, request.tool_name or "") == PermissionDecision.DENY
+        if not request.policy.is_fs_edit and request.raw_command is not None:
+            return evaluate_shell_permission(request.raw_command) == PermissionDecision.DENY
+        return False
+
     def _is_auto_allowed(self, request: ConfirmationRequest) -> bool:
         policy = request.policy
         if not policy.allow_auto_approve:
@@ -521,12 +675,39 @@ class ConfirmationBridge:
                 return True
             return False
 
+        if self._is_mcp_request(request):
+            decision = evaluate_mcp_permission(request.mcp_server, request.tool_name or "")
+            if decision in (PermissionDecision.DENY, PermissionDecision.ASK):
+                return False
+            escalated = self._is_non_fs_escalated()
+            current_sources = _get_agent_untrusted_source_set(getattr(self, "agent", None))
+            approved_mcp = getattr(self.state, "session_approved_mcp_tools", None)
+            if isinstance(approved_mcp, dict) and request.permission_rule in approved_mcp:
+                if not escalated or current_sources <= approved_mcp[request.permission_rule]:
+                    return True
+            if decision == PermissionDecision.ALLOW:
+                if not escalated:
+                    return True
+                if request.mcp_server and current_sources <= {f"mcp:{request.mcp_server}"}:
+                    return True
+                return False
+            return False
+
+        cmd_text = (request.raw_command or request.display_text).strip()
+        decision = evaluate_shell_permission(cmd_text)
+        if decision in (PermissionDecision.DENY, PermissionDecision.ASK):
+            return False
         if self._is_non_fs_escalated():
             return False
+        if decision == PermissionDecision.ALLOW:
+            return True
         if is_command_allowed(request.display_text):
             return True
         approved_cmds = getattr(self.state, "session_approved_commands", set())
-        return request.display_text.strip() in approved_cmds
+        if request.display_text.strip() in approved_cmds:
+            return True
+        approved_shell = getattr(self.state, "session_approved_shell_rules", set())
+        return any(matches_shell_rule(rule, cmd_text) for rule in approved_shell)
 
     def _enable_accept_edits(self, *, acknowledge_taint: bool = False) -> None:
         self.state.edit_policy = "auto"
@@ -619,8 +800,23 @@ class ConfirmationBridge:
                     prompt += t("confirmation.prompt_accept_edits_async")
             return prompt, allow_shift_tab
 
-        if not request.policy.allow_allowlist or self._is_non_fs_escalated():
+        if self._is_mcp_request(request):
+            decision = evaluate_mcp_permission(request.mcp_server, request.tool_name or "")
+            if not request.policy.allow_allowlist or decision == PermissionDecision.ASK or not request.permission_rule:
+                return t("confirmation.prompt_options_single"), False
+            return t("confirmation.prompt_options_mcp", rule=request.permission_rule), False
+
+        if (
+            not request.policy.allow_allowlist
+            or self._is_non_fs_escalated()
+            or (
+                request.raw_command is not None
+                and evaluate_shell_permission(request.raw_command) == PermissionDecision.ASK
+            )
+        ):
             return t("confirmation.prompt_options_single"), False
+        if request.permission_rule:
+            return t("confirmation.prompt_options_rule", rule=request.permission_rule), False
         return t("confirmation.prompt_options"), False
 
     def _apply_fixed_choice(self, answer: str, request: ConfirmationRequest) -> bool | None:
@@ -652,11 +848,39 @@ class ConfirmationBridge:
                         "green",
                     )
                     return True
+            if self._is_mcp_request(request):
+                if evaluate_mcp_permission(request.mcp_server, request.tool_name or "") == PermissionDecision.ASK:
+                    self.renderer.message(t("confirmation.mcp_ask_single_only"), "yellow")
+                    return True
+                if request.permission_rule:
+                    approved_mcp = getattr(self.state, "session_approved_mcp_tools", None)
+                    if not isinstance(approved_mcp, dict):
+                        approved_mcp = {}
+                        self.state.session_approved_mcp_tools = approved_mcp
+                    current_sources = _get_agent_untrusted_source_set(getattr(self, "agent", None))
+                    grant_sources = set(current_sources)
+                    if request.mcp_server:
+                        grant_sources.add(f"mcp:{request.mcp_server}")
+                    approved_mcp[request.permission_rule] = frozenset(grant_sources)
+                    self.renderer.message(
+                        t("confirmation.session_mcp_approved", rule=request.permission_rule),
+                        "green",
+                    )
+                    return True
             if not request.policy.is_fs_edit and self._is_non_fs_escalated():
                 self.renderer.message(t("confirmation.untrusted_shell_single_only"), "yellow")
                 return True
             self.state.session_approved_commands.add(request.display_text.strip())
-            self.renderer.message(t("confirmation.session_approved", command=request.display_text), "green")
+            if request.permission_rule and request.permission_rule.startswith("shell("):
+                approved_shell = getattr(self.state, "session_approved_shell_rules", None)
+                if not isinstance(approved_shell, set):
+                    approved_shell = set()
+                    self.state.session_approved_shell_rules = approved_shell
+                approved_shell.add(request.permission_rule)
+            self.renderer.message(
+                t("confirmation.session_approved", command=request.permission_rule or request.display_text),
+                "green",
+            )
             return True
         if answer == "A":
             if not request.policy.allow_allowlist or not request.policy.allow_permanent_allowlist:
@@ -665,9 +889,41 @@ class ConfirmationBridge:
                 elif request.policy.is_fs_edit:
                     self.renderer.message(t("confirmation.fs_permanent_allowlist_blocked"), "yellow")
                 return True
+            if self._is_mcp_request(request):
+                if evaluate_mcp_permission(request.mcp_server, request.tool_name or "") == PermissionDecision.ASK:
+                    self.renderer.message(t("confirmation.mcp_ask_single_only"), "yellow")
+                    return True
+                if request.permission_rule:
+                    added_rule = add_permission_rule("allow", request.permission_rule)
+                    approved_mcp = getattr(self.state, "session_approved_mcp_tools", None)
+                    if not isinstance(approved_mcp, dict):
+                        approved_mcp = {}
+                        self.state.session_approved_mcp_tools = approved_mcp
+                    current_sources = _get_agent_untrusted_source_set(getattr(self, "agent", None))
+                    grant_sources = set(current_sources)
+                    if request.mcp_server:
+                        grant_sources.add(f"mcp:{request.mcp_server}")
+                    approved_mcp[request.permission_rule] = frozenset(grant_sources)
+                    self.renderer._ensure_newline()
+                    self.renderer.message(
+                        t("confirmation.permission_rule_added", rule=added_rule or request.permission_rule),
+                        "green",
+                    )
+                    return True
             if not request.policy.is_fs_edit and self._is_non_fs_escalated():
                 self.renderer.message(t("confirmation.untrusted_shell_single_only"), "yellow")
                 return True
+            if request.permission_rule and request.permission_rule.startswith("shell("):
+                added_rule = add_permission_rule("allow", request.permission_rule)
+                if added_rule:
+                    approved_shell = getattr(self.state, "session_approved_shell_rules", None)
+                    if not isinstance(approved_shell, set):
+                        approved_shell = set()
+                        self.state.session_approved_shell_rules = approved_shell
+                    approved_shell.add(added_rule)
+                    self.renderer._ensure_newline()
+                    self.renderer.message(t("confirmation.permission_rule_added", rule=added_rule), "green")
+                    return True
             allowed_cmd = add_command_to_allowlist(request.display_text)
             self.renderer._ensure_newline()
             self.renderer.message(t("confirmation.allowlisted", command=allowed_cmd), "green")
@@ -695,6 +951,13 @@ class ConfirmationBridge:
         request = self._enrich_request(self._build_request(args_tuple))
         command = request.display_text
         is_fs_edit = request.policy.is_fs_edit
+        if self._is_explicitly_denied(request):
+            self.renderer._ensure_newline()
+            self.renderer.message(
+                t("confirmation.rule_denied", rule=request.permission_rule or request.display_text),
+                "red",
+            )
+            return False
         if self._is_auto_allowed(request):
             return True
 
@@ -750,6 +1013,13 @@ class ConfirmationBridge:
                 request = self._enrich_request(self._build_request(args))
                 command = request.display_text
                 is_edit = request.policy.is_fs_edit
+                if self._is_explicitly_denied(request):
+                    self.renderer._ensure_newline()
+                    self.renderer.message(
+                        t("confirmation.rule_denied", rule=request.permission_rule or request.display_text),
+                        "red",
+                    )
+                    return False
                 if self._is_auto_allowed(request):
                     return True
 

@@ -132,3 +132,70 @@ def test_split_command_keeps_backslashes_on_windows(monkeypatch):
     monkeypatch.setattr(permissions.sys, "platform", "win32")
     assert permissions._split_command(r'type "C:\a b\c.txt"') == ["type", r"C:\a b\c.txt"]
     assert permissions._split_command(r"dir C:\foo") == ["dir", r"C:\foo"]
+
+
+def test_parse_permission_rule_and_prefix_suggestion():
+    from pocket_agent.system.permissions import parse_permission_rule, suggest_shell_prefix_rule
+
+    assert parse_permission_rule("mcp(Notion/Notion-Create-Pages)").raw == "mcp(notion/notion-create-pages)"
+    assert parse_permission_rule("mcp(notion/*)").raw == "mcp(notion/*)"
+    assert parse_permission_rule("mcp(*)").raw == "mcp(*)"
+    assert parse_permission_rule("mcp(/tool)") is None
+    assert parse_permission_rule("mcp(srv/a/b)") is None
+    assert parse_permission_rule("mcp(srv tool)") is None
+
+    assert parse_permission_rule("shell(git diff *)").raw == "shell(git diff *)"
+    assert parse_permission_rule("shell(*) ") is None
+    assert parse_permission_rule("shell(git diff | cat)") is None
+    assert parse_permission_rule('shell(python "unclosed)') is None
+
+    # 安全開發指令前綴泛化與危險指令拒泛化
+    assert suggest_shell_prefix_rule("git diff --stat HEAD~1") == "shell(git diff *)"
+    assert suggest_shell_prefix_rule(r"venv\Scripts\python.exe -m pytest tests\test_a.py") == (
+        r"shell(venv\Scripts\python.exe -m pytest *)"
+    )
+    assert suggest_shell_prefix_rule("git push origin main") == "shell(git push origin main)"
+    assert suggest_shell_prefix_rule("git reset --hard") is None
+    assert suggest_shell_prefix_rule('python -c "print(1)"') == 'shell(python -c "print(1)")'
+    assert suggest_shell_prefix_rule("echo ok && rm -rf /") is None
+
+
+def test_permission_rules_precedence_and_hard_floor(tmp_path):
+    from pocket_agent.system.permissions import (
+        CommandVerdict,
+        PermissionDecision,
+        add_permission_rule,
+        classify_command_safety,
+        evaluate_mcp_permission,
+        evaluate_shell_permission,
+        is_hard_floor_mcp_rule,
+        load_permission_rules,
+        remove_permission_rule,
+    )
+
+    perm_path = tmp_path / "permissions.json"
+    with patch("pocket_agent.system.permissions.PERMISSIONS_PATH", perm_path):
+        # Allow < Ask < Deny
+        assert add_permission_rule("allow", "mcp(notion/*)") == "mcp(notion/*)"
+        assert add_permission_rule("ask", "mcp(notion/notion-delete-pages)") == "mcp(notion/notion-delete-pages)"
+        assert add_permission_rule("deny", "mcp(notion/notion-delete-pages)") == "mcp(notion/notion-delete-pages)"
+        assert evaluate_mcp_permission("notion", "notion-create-pages") == PermissionDecision.ALLOW
+        assert evaluate_mcp_permission("notion", "notion-delete-pages") == PermissionDecision.DENY
+
+        assert remove_permission_rule("mcp(notion/notion-delete-pages)", list_name="deny") is True
+        assert evaluate_mcp_permission("notion", "notion-delete-pages") == PermissionDecision.ASK
+
+        # 硬底線工具即使手動寫入 allow / mcp(*) 仍維持 ASK
+        assert is_hard_floor_mcp_rule("mcp(github/github_create_pr)") is True
+        add_permission_rule("allow", "mcp(*)")
+        assert evaluate_mcp_permission("github", "github_create_pr") == PermissionDecision.ASK
+
+        # Shell 前綴與優先序（嚴格 token 邊界：git diff * 不放行 git diff-index）
+        add_permission_rule("allow", "shell(git diff *)")
+        add_permission_rule("deny", "shell(git diff --secret)")
+        assert evaluate_shell_permission("git diff --stat") == PermissionDecision.ALLOW
+        assert evaluate_shell_permission("git diff-index HEAD") == PermissionDecision.DEFAULT
+        assert evaluate_shell_permission("git diff --stat | cat") == PermissionDecision.DEFAULT
+        assert evaluate_shell_permission("git diff --secret") == PermissionDecision.DENY
+        assert classify_command_safety("git diff --secret").verdict == CommandVerdict.BLOCKED
+        assert len(load_permission_rules()["allow"]) >= 2

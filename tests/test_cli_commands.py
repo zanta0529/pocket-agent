@@ -686,3 +686,34 @@ def test_builtin_ci_and_issue_command_macros():
     assert "pyproject.toml" in issue_expanded
     assert "ask_question" in issue_expanded
     assert "#15" in issue_expanded
+
+
+def test_permissions_command_crud_and_reset_session():
+    agent = Mock()
+    state = CliState("openai", "model")
+    state.session_approved_mcp_tools["mcp(notion/notion-create-pages)"] = frozenset({"mcp:notion"})
+    state.session_approved_shell_rules.add("shell(git diff *)")
+    renderer = Mock()
+    handler = CommandHandler(agent, state, Mock(), renderer, [])
+
+    asyncio.run(handler.dispatch("/permissions allow mcp(notion/notion-create-pages)"))
+    asyncio.run(handler.dispatch("/permissions ask mcp(notion/notion-delete-pages)"))
+    asyncio.run(handler.dispatch("/permissions deny shell(rm -rf *)"))
+    asyncio.run(handler.dispatch("/perm list"))
+    printed = "\n".join(str(call.args[0]) for call in renderer.message.call_args_list)
+    assert "mcp(notion/notion-create-pages)" in printed
+    assert "mcp(notion/notion-delete-pages)" in printed
+    assert "shell(rm -rf *)" in printed
+
+    # 硬底線工具禁止列入 allow
+    with pytest.raises(ValueError, match="硬底線"):
+        asyncio.run(handler.dispatch("/permissions allow mcp(github/github_create_pr)"))
+
+    # 無效語法報錯
+    with pytest.raises(ValueError):
+        asyncio.run(handler.dispatch("/permissions allow shell(*)"))
+
+    asyncio.run(handler.dispatch("/permissions remove mcp(notion/notion-create-pages)"))
+    asyncio.run(handler.dispatch("/permissions reset-session"))
+    assert state.session_approved_mcp_tools == {}
+    assert state.session_approved_shell_rules == set()

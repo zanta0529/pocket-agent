@@ -54,6 +54,15 @@ _SCHEDULE_SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("clear", "arg_comp.schedule_sub_clear"),
 )
 
+_PERMISSIONS_SUBCOMMANDS: tuple[tuple[str, str], ...] = (
+    ("list", "arg_comp.perm_sub_list"),
+    ("allow", "arg_comp.perm_sub_allow"),
+    ("ask", "arg_comp.perm_sub_ask"),
+    ("deny", "arg_comp.perm_sub_deny"),
+    ("remove", "arg_comp.perm_sub_remove"),
+    ("reset-session", "arg_comp.perm_sub_reset_session"),
+)
+
 
 @dataclass(frozen=True)
 class ArgCompletionContext:
@@ -410,6 +419,7 @@ def _build_default_registry() -> ArgCompleterRegistry:
     registry.register("subagent", ChoiceArgCompleter(lambda ctx: _subagent_items(ctx, readonly_only=False)))
     registry.register("reasoning", ReasoningArgCompleter(), aliases=("effort",))
     registry.register("edit-policy", ChoiceArgCompleter(_edit_policy_items), aliases=("edit",))
+    registry.register("permissions", ChoiceArgCompleter(_i18n_choices(_PERMISSIONS_SUBCOMMANDS)), aliases=("perm",))
     registry.register("session", ChoiceArgCompleter(_i18n_choices(_SESSION_SUBCOMMANDS)))
     registry.register(
         "attachments",

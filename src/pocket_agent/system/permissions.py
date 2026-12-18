@@ -5,15 +5,24 @@ import shlex
 import sys
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import List
 
-from pocket_agent.system.constants import DEFAULT_EDIT_POLICY, VALID_EDIT_POLICIES
+from pocket_agent.system.constants import (
+    ALWAYS_CONFIRM_MCP_TOOLS,
+    DEFAULT_EDIT_POLICY,
+    PERMISSIONS_FILENAME,
+    VALID_EDIT_POLICIES,
+    VALID_PERMISSION_LISTS,
+)
 from pocket_agent.system.paths import user_dir
 
 log = logging.getLogger("pocket-agent")
 
 ALLOWLIST_PATH = user_dir() / "allowlist.json"
 ALLOWLIST_KEY = "allowed_commands"
+PERMISSIONS_PATH = user_dir() / PERMISSIONS_FILENAME
+_DANGEROUS_SHELL_CHARS: tuple[str, ...] = ("&", "|", ">", "<", ";", "$", "`", "\n", "\r", "%", "^")
 
 
 class CommandVerdict(StrEnum):
@@ -232,16 +241,341 @@ def _is_builtin_allowed(command: str) -> bool:
     return False
 
 
+class PermissionDecision(StrEnum):
+    """統一權限規則引擎評估結果（優先序：Deny > Ask > Allow > Default）。"""
+
+    DENY = "deny"
+    ASK = "ask"
+    ALLOW = "allow"
+    DEFAULT = "default"
+
+
+@dataclass(frozen=True)
+class PermissionRule:
+    """正規化後的權限規則項目。"""
+
+    kind: str  # "mcp" | "shell"
+    target: str
+    raw: str
+
+
+_PREFIX_SUBCMD_TOOLS: frozenset[str] = frozenset(
+    {
+        "git",
+        "npm",
+        "pnpm",
+        "yarn",
+        "pip",
+        "uv",
+        "cargo",
+        "go",
+        "docker",
+        "kubectl",
+        "ruff",
+        "poetry",
+        "gh",
+    }
+)
+_GIT_NO_PREFIX_SUBCMDS: frozenset[str] = frozenset({"push", "reset", "clean", "rebase", "checkout", "branch", "config"})
+_PYTHON_BINARIES: frozenset[str] = frozenset({"python", "python3", "python.exe", "python3.exe", "py", "py.exe"})
+_DIRECT_PREFIX_TOOLS: frozenset[str] = frozenset({"pytest", "mypy", "flake8"})
+
+
+def format_mcp_rule(server: str | None, raw_tool: str) -> str:
+    """將 MCP 伺服器與工具名稱格式化為結構化規則字串（如 mcp(notion/notion-create-pages)）。"""
+    tool = str(raw_tool or "").strip().lower()
+    srv = str(server or "").strip().lower()
+    if srv:
+        return f"mcp({srv}/{tool})"
+    return f"mcp({tool})"
+
+
+def parse_permission_rule(raw: str) -> PermissionRule | None:
+    """解析並正規化權限規則字串；語法無效或不安全時一律回傳 None（fail-closed）。"""
+    text = str(raw or "").strip()
+    if not text or not text.endswith(")"):
+        return None
+    lower = text.lower()
+    if lower.startswith("mcp("):
+        inner = text[4:-1].strip().lower()
+        if not inner or any(ch.isspace() for ch in inner):
+            return None
+        if "/" in inner:
+            parts = inner.split("/")
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                return None
+        return PermissionRule(kind="mcp", target=inner, raw=f"mcp({inner})")
+
+    if lower.startswith("shell("):
+        inner = text[6:-1].strip()
+        if not inner or inner == "*" or any(ch in inner for ch in _DANGEROUS_SHELL_CHARS):
+            return None
+        if inner.endswith(" *"):
+            prefix = inner[:-2].strip()
+            if not prefix or prefix == "*":
+                return None
+            try:
+                parts = _split_command(prefix)
+            except Exception:
+                return None
+            if not parts or not _normalize_command(prefix):
+                return None
+            norm_target = f"{prefix} *"
+            return PermissionRule(kind="shell", target=norm_target, raw=f"shell({norm_target})")
+        norm_exact = _normalize_command(inner)
+        if not norm_exact:
+            return None
+        return PermissionRule(kind="shell", target=norm_exact, raw=f"shell({norm_exact})")
+
+    return None
+
+
+def suggest_shell_prefix_rule(command: str) -> str | None:
+    """將安全的開發指令泛化為 shell(<prefix> *) 規則，不安全或含重導向字元則回傳精確規則或 None。"""
+    if _match_hard_block(command) or _match_caution_git(command):
+        return None
+    if any(ch in command for ch in _DANGEROUS_SHELL_CHARS):
+        return None
+    norm_exact = _normalize_command(command)
+    if not norm_exact:
+        return None
+    try:
+        parts = _split_command(norm_exact)
+    except Exception:
+        return None
+    if not parts:
+        return None
+
+    bin_name = Path(parts[0]).name.lower()
+    if bin_name in _PYTHON_BINARIES and len(parts) >= 3 and parts[1] == "-m":
+        mod_name = parts[2].strip()
+        if mod_name and not mod_name.startswith("-"):
+            return f"shell({parts[0]} -m {mod_name} *)"
+
+    if bin_name in _PREFIX_SUBCMD_TOOLS and len(parts) >= 2 and not parts[1].startswith("-"):
+        subcmd = parts[1].lower()
+        if bin_name == "git" and subcmd in _GIT_NO_PREFIX_SUBCMDS:
+            return f"shell({norm_exact})"
+        return f"shell({parts[0]} {parts[1]} *)"
+
+    if bin_name in _DIRECT_PREFIX_TOOLS and len(parts) >= 2:
+        return f"shell({parts[0]} *)"
+
+    return f"shell({norm_exact})"
+
+
+def is_hard_floor_mcp_rule(rule_str: str) -> bool:
+    """判斷規則是否直接指向強制人工確認硬底線工具（ALWAYS_CONFIRM_MCP_TOOLS）。"""
+    parsed = parse_permission_rule(rule_str)
+    if parsed is None or parsed.kind != "mcp":
+        return False
+    target = parsed.target
+    tool_part = target.split("/", 1)[1] if "/" in target else target
+    lower_floor = {item.lower() for item in ALWAYS_CONFIRM_MCP_TOOLS}
+    if tool_part in lower_floor:
+        return True
+    if "/" in target:
+        srv, tl = target.split("/", 1)
+        if f"mcp__{srv}__{tl}" in lower_floor:
+            return True
+    return False
+
+
+def _empty_permission_rules() -> dict[str, list[str]]:
+    return {name: [] for name in VALID_PERMISSION_LISTS}
+
+
+def load_permission_rules() -> dict[str, list[str]]:
+    """讀取 permissions.json 的三層規則清單（deny / ask / allow），損毀或無效條目自動略過。"""
+    result = _empty_permission_rules()
+    if not PERMISSIONS_PATH.exists():
+        return result
+    try:
+        data = json.loads(PERMISSIONS_PATH.read_text(encoding="utf-8"))
+    except Exception as e:
+        log.warning("讀取 permissions.json 失敗: %s", e)
+        return result
+    if not isinstance(data, dict):
+        return result
+    for list_name in VALID_PERMISSION_LISTS:
+        raw_items = data.get(list_name)
+        if not isinstance(raw_items, list):
+            continue
+        seen: set[str] = set()
+        for item in raw_items:
+            parsed = parse_permission_rule(str(item))
+            if parsed is not None and parsed.raw not in seen:
+                seen.add(parsed.raw)
+                result[list_name].append(parsed.raw)
+    return result
+
+
+def save_permission_rules(rules: dict[str, list[str]]) -> None:
+    """將三層權限規則清單正規化後寫入 permissions.json。"""
+    normalized = _empty_permission_rules()
+    for list_name in VALID_PERMISSION_LISTS:
+        seen: set[str] = set()
+        for item in rules.get(list_name, []):
+            parsed = parse_permission_rule(str(item))
+            if parsed is not None and parsed.raw not in seen:
+                seen.add(parsed.raw)
+                normalized[list_name].append(parsed.raw)
+    try:
+        PERMISSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PERMISSIONS_PATH.write_text(json.dumps(normalized, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        log.warning("儲存 permissions.json 失敗: %s", e)
+
+
+def add_permission_rule(list_name: str, rule_str: str) -> str:
+    """將單一合法規則加入指定清單（deny / ask / allow），回傳正規化字串；無效則回傳空字串。"""
+    key = str(list_name or "").strip().lower()
+    if key not in VALID_PERMISSION_LISTS:
+        return ""
+    parsed = parse_permission_rule(rule_str)
+    if parsed is None:
+        return ""
+    rules = load_permission_rules()
+    if parsed.raw not in rules[key]:
+        rules[key].append(parsed.raw)
+        save_permission_rules(rules)
+    return parsed.raw
+
+
+def remove_permission_rule(rule_str: str, *, list_name: str | None = None) -> bool:
+    """從指定清單（或全部清單）移除符合規則之條目，有變動時寫回並回傳 True。"""
+    parsed = parse_permission_rule(rule_str)
+    target_raw = parsed.raw if parsed is not None else str(rule_str or "").strip()
+    if not target_raw:
+        return False
+    rules = load_permission_rules()
+    target_lists = (
+        (list_name.lower(),) if list_name and list_name.lower() in VALID_PERMISSION_LISTS else VALID_PERMISSION_LISTS
+    )
+    changed = False
+    for name in target_lists:
+        before = len(rules[name])
+        rules[name] = [item for item in rules[name] if item != target_raw]
+        if len(rules[name]) != before:
+            changed = True
+    if changed:
+        save_permission_rules(rules)
+    return changed
+
+
+def matches_mcp_rule(rule_str: str, server: str | None, raw_tool: str) -> bool:
+    """檢查 MCP 工具呼叫是否符合指定 mcp(...) 規則。"""
+    parsed = parse_permission_rule(rule_str)
+    if parsed is None or parsed.kind != "mcp":
+        return False
+    target = parsed.target
+    srv = str(server or "").strip().lower()
+    tool = str(raw_tool or "").strip().lower()
+    if not tool:
+        return False
+    if target == "*":
+        return True
+    if "/" in target:
+        rule_srv, rule_tool = target.split("/", 1)
+        if not srv or rule_srv != srv:
+            return False
+        return rule_tool == "*" or rule_tool == tool
+    return target == tool
+
+
+def matches_shell_rule(rule_str: str, command: str, *, allow_unsafe_chars: bool = False) -> bool:
+    """檢查 Shell 指令是否符合指定 shell(...) 規則（支援嚴格 token 邊界前綴與精確比對）。"""
+    parsed = parse_permission_rule(rule_str)
+    if parsed is None or parsed.kind != "shell":
+        return False
+    if not allow_unsafe_chars and any(ch in command for ch in _DANGEROUS_SHELL_CHARS):
+        return False
+
+    target = parsed.target
+    if target.endswith(" *"):
+        prefix = target[:-2].strip()
+        try:
+            prefix_parts = _split_command(prefix)
+            cmd_parts = _split_command(command.strip())
+        except Exception:
+            return False
+        if not prefix_parts or len(cmd_parts) < len(prefix_parts):
+            return False
+        return cmd_parts[: len(prefix_parts)] == prefix_parts
+
+    cmd_norm = _normalize_command(command)
+    if cmd_norm:
+        return cmd_norm == target
+    return allow_unsafe_chars and command.strip() == target
+
+
+def evaluate_mcp_permission(
+    server: str | None,
+    raw_tool: str,
+    *,
+    rules: dict[str, list[str]] | None = None,
+) -> PermissionDecision:
+    """依 Deny > 硬底線 > Ask > Allow > Default 順序評估 MCP 工具權限。"""
+    active_rules = rules if rules is not None else load_permission_rules()
+    if any(matches_mcp_rule(r, server, raw_tool) for r in active_rules.get("deny", [])):
+        return PermissionDecision.DENY
+
+    srv = str(server or "").strip()
+    tool = str(raw_tool or "").strip()
+    if tool in ALWAYS_CONFIRM_MCP_TOOLS or (srv and f"mcp__{srv}__{tool}" in ALWAYS_CONFIRM_MCP_TOOLS):
+        return PermissionDecision.ASK
+
+    if any(matches_mcp_rule(r, server, raw_tool) for r in active_rules.get("ask", [])):
+        return PermissionDecision.ASK
+    if any(matches_mcp_rule(r, server, raw_tool) for r in active_rules.get("allow", [])):
+        return PermissionDecision.ALLOW
+    return PermissionDecision.DEFAULT
+
+
+def evaluate_shell_permission(
+    command: str,
+    *,
+    rules: dict[str, list[str]] | None = None,
+) -> PermissionDecision:
+    """依硬底線 > Deny > Caution Git > Ask > Allow / 舊白名單 > Default 順序評估 Shell 指令。"""
+    if _match_hard_block(command):
+        return PermissionDecision.DENY
+    active_rules = rules if rules is not None else load_permission_rules()
+    if any(matches_shell_rule(r, command, allow_unsafe_chars=True) for r in active_rules.get("deny", [])):
+        return PermissionDecision.DENY
+    if _match_caution_git(command):
+        return PermissionDecision.ASK
+    if any(matches_shell_rule(r, command, allow_unsafe_chars=True) for r in active_rules.get("ask", [])):
+        return PermissionDecision.ASK
+    if not any(ch in command for ch in _DANGEROUS_SHELL_CHARS):
+        if any(matches_shell_rule(r, command) for r in active_rules.get("allow", [])):
+            return PermissionDecision.ALLOW
+    if is_command_allowed(command):
+        return PermissionDecision.ALLOW
+    return PermissionDecision.DEFAULT
+
+
 def classify_command_safety(command: str) -> CommandSafetyResult:
-    """依序執行硬性底線、高風險 Git 警示、白名單與一般確認分類。"""
+    """依序執行硬性底線、permissions.json、高風險 Git 警示、白名單與一般確認分類。"""
     block_reason = _match_hard_block(command)
     if block_reason:
         return CommandSafetyResult(CommandVerdict.BLOCKED, block_reason)
+
+    rules = load_permission_rules()
+    if any(matches_shell_rule(r, command, allow_unsafe_chars=True) for r in rules.get("deny", [])):
+        return CommandSafetyResult(CommandVerdict.BLOCKED, "blocked by permissions.json deny rule")
 
     caution_match = _match_caution_git(command)
     if caution_match:
         reason, reason_key = caution_match
         return CommandSafetyResult(CommandVerdict.CAUTION, reason, reason_key)
+
+    if any(matches_shell_rule(r, command, allow_unsafe_chars=True) for r in rules.get("ask", [])):
+        return CommandSafetyResult(CommandVerdict.ASK)
+
+    if not any(ch in command for ch in _DANGEROUS_SHELL_CHARS):
+        if any(matches_shell_rule(r, command) for r in rules.get("allow", [])):
+            return CommandSafetyResult(CommandVerdict.ALLOW)
 
     if is_command_allowed(command):
         return CommandSafetyResult(CommandVerdict.ALLOW)
@@ -254,8 +588,7 @@ def is_command_allowed(command: str) -> bool:
     if _match_hard_block(command) or _match_caution_git(command):
         return False
 
-    dangerous_chars = ["&", "|", ">", "<", ";", "$", "`", "\n", "\r", "%", "^"]
-    if any(char in command for char in dangerous_chars):
+    if any(char in command for char in _DANGEROUS_SHELL_CHARS):
         return False
 
     if _is_builtin_allowed(command):
