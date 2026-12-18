@@ -100,6 +100,28 @@ def test_send_turn_ctrl_c_stops_agent():
     assert "已停止" in output.getvalue()
 
 
+def test_send_turn_missing_at_reference_renders_error_without_unbound_local(tmp_path, monkeypatch):
+    """不存在的 @ 路徑在 add_files 失敗時應顯示錯誤面板，不應觸發 UnboundLocalError。"""
+    monkeypatch.chdir(tmp_path)
+    raw = "請審視生圖指令。\n@vision/frameworks\\ "
+    state = CliState("openai", "model")
+    output = StringIO()
+    renderer = CliRenderer(Console(file=output, force_terminal=False))
+    agent = SimpleNamespace(
+        chat=AsyncMock(),
+        total_tokens=0,
+        on_stream=None,
+        request_stop=Mock(),
+        history=[],
+    )
+    asyncio.run(send_turn(agent, state, renderer, raw, CommandResult("chat", raw)))
+    agent.chat.assert_not_awaited()
+    assert agent.on_stream is None
+    assert state.last_failed_input == raw
+    assert state.pending_files == []
+    assert "可能部分完成" in output.getvalue()
+
+
 def test_failed_input_prefilled_without_auto_retry():
     reader = SimpleNamespace(read=AsyncMock(side_effect=["hello", "/quit"]))
     agent = SimpleNamespace(

@@ -340,6 +340,8 @@ async def send_turn(
     result: "CommandResult",
 ) -> None:
     from pocket_agent.frontend.cli.input import references
+    from pocket_agent.frontend.cli.interrupts import OperationInterrupted, run_operation
+    from pocket_agent.system.i18n import t
 
     try:
         agent.on_stream = renderer.event
@@ -350,9 +352,6 @@ async def send_turn(
         renderer.user(display)
 
         started = monotonic()
-
-        from pocket_agent.frontend.cli.interrupts import OperationInterrupted, run_operation
-        from pocket_agent.system.i18n import t
 
         def stopping() -> None:
             agent.request_stop()
