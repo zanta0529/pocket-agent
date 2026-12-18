@@ -699,3 +699,89 @@ def test_mongodb_conn_param_specs_and_uri_prompt_skip(monkeypatch):
     assert conn_args["mongodb_uri"] == "mongodb+srv://cluster0.example.net/"
     assert conn_args["mongodb_user"] == "reader"
     assert conn_args["mongodb_password"] == "pw"
+
+
+def test_build_oauth_provider_public_pkce_and_redirect_uri_options():
+    """驗證遠端 MCP OAuth 預設採公開 PKCE（auth_method='none'），並支援自訂覆寫與停用條件。"""
+    mgr = MCPManager()
+    notion_provider = mgr._build_oauth_provider(
+        "notion",
+        {"url": "https://mcp.notion.com/mcp", "redirect_uri": "http://127.0.0.1:1456/auth/callback"},
+    )
+    assert notion_provider is not None
+    assert notion_provider.context.client_metadata.token_endpoint_auth_method == "none"
+    assert [str(u) for u in notion_provider.context.client_metadata.redirect_uris] == [
+        "http://127.0.0.1:1456/auth/callback"
+    ]
+    assert notion_provider.context.storage._expected_redirect_uri == "http://127.0.0.1:1456/auth/callback"
+
+    custom_provider = mgr._build_oauth_provider(
+        "custom",
+        {"url": "https://example.com/mcp", "token_endpoint_auth_method": "client_secret_post"},
+    )
+    assert custom_provider is not None
+    assert custom_provider.context.client_metadata.token_endpoint_auth_method == "client_secret_post"
+
+    null_method_provider = mgr._build_oauth_provider(
+        "legacy",
+        {"url": "https://example.com/mcp", "token_endpoint_auth_method": None},
+    )
+    assert null_method_provider is not None
+    assert null_method_provider.context.client_metadata.token_endpoint_auth_method is None
+
+    assert mgr._build_oauth_provider("disabled", {"url": "https://example.com/mcp", "oauth": False}) is None
+    assert (
+        mgr._build_oauth_provider(
+            "static_hdr",
+            {"url": "https://example.com/mcp"},
+            headers={"Authorization": "Bearer static"},
+        )
+        is None
+    )
+    assert (
+        mgr._build_oauth_provider(
+            "forced_oauth",
+            {"url": "https://example.com/mcp", "oauth": True},
+            headers={"Authorization": "Bearer static"},
+        )
+        is not None
+    )
+
+
+def test_keyring_token_storage_invalidates_stale_redirect_uri():
+    """驗證更換 redirect_uri 後，KeyringTokenStorage 會忽略舊 client_info 以觸發重新註冊。"""
+    from pocket_agent.extensions.mcp import KeyringTokenStorage
+
+    stored_client = {
+        "client_id": "cid-1",
+        "redirect_uris": ["http://localhost:1455/auth/callback"],
+        "token_endpoint_auth_method": "none",
+    }
+
+    with patch("pocket_agent.system.auth._load_token", return_value=stored_client):
+        matching = KeyringTokenStorage("notion", expected_redirect_uri="http://localhost:1455/auth/callback")
+        loaded_match = asyncio.run(matching.get_client_info())
+        assert loaded_match is not None
+        assert loaded_match.client_id == "cid-1"
+
+        mismatched = KeyringTokenStorage("notion", expected_redirect_uri="http://127.0.0.1:1456/auth/callback")
+        assert asyncio.run(mismatched.get_client_info()) is None
+
+        default_storage = KeyringTokenStorage("notion")
+        loaded_default = asyncio.run(default_storage.get_client_info())
+        assert loaded_default is not None
+        assert loaded_default.client_id == "cid-1"
+
+
+def test_notion_default_description_and_example_yaml():
+    """驗證 Notion 預設描述與 mcp_config.example.yaml 範本結構可正常載入。"""
+    from pocket_agent.extensions.mcp import _infer_server_description
+
+    assert "Notion" in _infer_server_description("notion", {})
+
+    example_path = Path(__file__).resolve().parent.parent / "mcp_config.example.yaml"
+    raw_text = example_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw_text)
+    assert isinstance(parsed, dict)
+    assert "https://mcp.notion.com/mcp" in raw_text
+    assert "mcp__notion__notion-search" in raw_text

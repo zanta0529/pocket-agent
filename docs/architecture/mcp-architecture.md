@@ -86,14 +86,51 @@ Pocket Agent 的解決方案：
 
 ### 5. 遠端 Streamable HTTP 傳輸層與 MCP OAuth 2.1（OS Keyring 整合）
 
-針對採用新世代 `Streamable HTTP` 傳輸協定或需要認證的外部遠端 MCP 伺服器（例如 `https://mcp.agensi.io/mcp/auth`），`MCPManager` 提供零外部 Node.js 依賴的原生整合：
+針對採用新世代 `Streamable HTTP` 傳輸協定或需要認證的外部遠端 MCP 伺服器（例如 `https://mcp.agensi.io/mcp/auth`、`https://mcp.notion.com/mcp`），`MCPManager` 提供零外部 Node.js 依賴的原生整合：
 
 1. **彈性傳輸協定識別**：`transport` 支援設定為 `Streamable HTTP`、`streamable-http`、`streamable_http` 或 `http`，底層直接透過 `mcp.client.streamable_http.streamable_http_client` 與 `truststore` 系統憑證庫建立連線。
 2. **MCP OAuth 2.1 動態授權與零明碼落盤（`KeyringTokenStorage`）**：
-   - 當遠端伺服器回應 HTTP `401 Unauthorized` 時，`OAuthClientProvider` 會自動執行 Protected Resource Metadata 探索與 Dynamic Client Registration，並開啟瀏覽器引導使用者完成 OAuth 2.1 PKCE 登入。
+   - 當遠端伺服器回應 HTTP `401 Unauthorized` 時，`OAuthClientProvider` 會自動執行 Protected Resource Metadata 探索與 Dynamic Client Registration，並開啟瀏覽器引導使用者完成 OAuth 2.1 PKCE 登入。DCR 預設送出 `token_endpoint_auth_method: "none"`（符合 OAuth 2.1 公開 PKCE 原生用戶端規範，亦可於 `mcp_config.yaml` 覆寫或設為 `null`）。
+   - 建議為各遠端服務配置獨立的 Loopback `redirect_uri`（例如 `http://127.0.0.1:1456/auth/callback`），避免與 OpenAI OAuth（port `1455`）撞埠；若日後異動 `redirect_uri`，`KeyringTokenStorage` 會自動偵測不符並忽略舊 `client_info` 以重新註冊。
    - 授權取得的 `OAuthToken` 與 `OAuthClientInformationFull` 一律透過作業系統原生 `keyring`（`mcp-oauth-<server>` 與 `mcp-client-<server>`）分段加密儲存，絕不以明碼寫入磁碟；重新連線時自動載入並計算有效期限，到期時優先以 `refresh_token` 背景續期。
 3. **自訂 HTTP Headers 與環境變數展開**：若遠端伺服器採用靜態金鑰或 Bearer Token，可在設定檔配置 `headers`（支援 `${ENV_VAR}` 語法從 `env` 或系統環境變數代入）或 `bearer_token`；當已明確指定 `Authorization` 標頭時，預設略過 OAuth 動態流程。
 4. **Windows `stdio` 子行程 `stderr` 安全導向**：針對本機 `stdio` 伺服器，`MCPManager` 會將 `errlog` 導向工作區沙盒日誌 `mcp_stdio.log` 的實體檔案控制代碼，避免 Windows `CREATE_NO_WINDOW` 旗標導致 `.cmd`／Node.js 子行程因主控台 `stderr` 失效而發生 `Connection closed` 異常退出。
+
+#### 範例：Notion 官方遠端 MCP 與筆記位置變更工作流
+
+將以下設定加入 `mcp_config.yaml` 的 `servers:` 區段（與 [mcp_config.example.yaml](../../mcp_config.example.yaml) 一致）：
+
+```yaml
+servers:
+  notion:
+    enabled: lazy
+    description: "Notion 筆記與頁面檢索、建立、更新與搬移（官方遠端 MCP）"
+    transport: Streamable HTTP
+    url: https://mcp.notion.com/mcp
+    redirect_uri: "http://127.0.0.1:1456/auth/callback"
+    # is_sensitive: true # 選填：存取機密筆記空間時啟用，強制對話紀錄零落盤
+    safe_read_tools:
+      - mcp__notion__notion-search
+      - mcp__notion__notion-fetch
+      - mcp__notion__notion-get-comments
+      - mcp__notion__notion-get-teams
+      - mcp__notion__notion-get-users
+      - mcp__notion__notion-get-self
+```
+
+- **首次啟用與登入**：於 CLI 執行 `/mcp enable notion`，或於對話中由 AI 自動呼叫 `activate_mcp_server("notion")`，系統即會開啟瀏覽器引導完成 Notion OAuth 2.1 登入，並將憑證安全保存於 OS Keyring（或 JWE 加密庫）。
+- **筆記搬移／更換位置仍可寫入的原則**：
+  - Notion 每個頁面的 `page_id`（UUID）在搬移後不會改變，且官方遠端 MCP 採使用者 OAuth 授權，權限跟隨帳號而非單一父頁面樹；因此筆記即使被搬移至 Workspace 內其他頁面底下，仍可直接搜尋、讀取、更新與再次搬移。
+  - 若習慣將研究結果「存成某個父頁面底下的子頁面」，可於 `~/.pocket-agent/instructions.md` 加入以下全域指引，讓 AI 每次寫入前動態解析最新父頁面位置，避免依賴過期路徑記憶：
+
+```markdown
+## Notion 筆記工作流
+- 新增研究筆記時，先以 `notion-search` 查詢目標父頁面（預設父頁面名稱：<填入你的預設父頁面名稱>；若本次對話另有指定新位置或網址，改以本次指定目標為準），確認目標 `page_id` 後再以 `notion-create-pages` 建立子頁面。
+- 更新既有筆記前，先以 `notion-search` 與 `notion-fetch` 取得最新位置與內容，再呼叫 `notion-update-page`；若需將筆記移動至新父頁面，使用 `notion-move-pages`。
+- 禁止將 `notion-create-pages`、`notion-update-page`、`notion-move-pages`、`notion-delete-pages` 列入 `safe_read_tools`，確保每次異動前皆經 `[y/N]` 人工確認。
+```
+
+- **安全邊界提醒**：遠端 MCP 固定視為不可信外部來源（讀取內容後會推進 `untrusted_epoch`），避免外部筆記中的指令文字影響本機檔案操作；若筆記空間包含敏感或公司機密資料，請務必於設定區塊加上 `is_sensitive: true`。
 
 ### 6. 隨附 MCP 伺服器模組化分層架構（`mcp_servers/`）
 

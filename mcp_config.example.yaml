@@ -123,6 +123,25 @@ servers:
   #     - mcp__agensi__check_job
   #     - mcp__agensi__read_result
 
+  # 範例：Notion 官方遠端 MCP（https://mcp.notion.com/mcp，Streamable HTTP + OAuth 2.1 PKCE，免費方案即可用）
+  # （建議設為 lazy 節省 Token；若含機密筆記可加設 is_sensitive: true 強制對話紀錄零落盤）
+  # notion:
+  #   enabled: lazy
+  #   description: "Notion 筆記與頁面檢索、建立、更新與搬移（官方遠端 MCP）"
+  #   transport: Streamable HTTP
+  #   url: https://mcp.notion.com/mcp
+  #   redirect_uri: "http://127.0.0.1:1456/auth/callback" # 採用 Loopback IP 與獨立埠口 1456，避免與 OpenAI OAuth 預設埠 1455 衝突或 localhost IPv6 解析差異
+  #   # token_endpoint_auth_method: "none" # 預設即為 "none"，符合 OAuth 2.1 公開 PKCE 原生用戶端規範
+  #   # is_sensitive: true                 # 選填：存取機密筆記空間時啟用，強制對話紀錄零落盤
+  #   # 僅列入唯讀工具免確認；寫入／更新／搬移／刪除工具如 notion-create-pages、notion-update-page、notion-move-pages、notion-delete-pages 請勿列入以保留人工確認
+  #   safe_read_tools:
+  #     - mcp__notion__notion-search
+  #     - mcp__notion__notion-fetch
+  #     - mcp__notion__notion-get-comments
+  #     - mcp__notion__notion-get-teams
+  #     - mcp__notion__notion-get-users
+  #     - mcp__notion__notion-get-self
+
   # 本機 SQLite 資料庫唯讀檢索與維運診斷
   # 對話中可請 AI 切換資料庫，或輸入 /mcp sqlite <路徑> 直接切換
   # sqlite_switch_database 列入 safe_read_tools 時，僅工作區內路徑免確認；工作區外仍會詢問，UNC 網路路徑一律拒絕
