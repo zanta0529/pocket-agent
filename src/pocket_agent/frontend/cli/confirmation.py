@@ -760,7 +760,12 @@ class ConfirmationBridge:
         notices: list[str] = []
         escalated = self._is_fs_escalated() if is_fs_edit else self._is_non_fs_escalated()
         if escalated:
-            notices.append(t("confirmation.untrusted_escalation_notice", sources=_get_agent_untrusted_sources(agent)))
+            notice_key = (
+                "confirmation.untrusted_hard_floor_notice"
+                if request is not None and not request.policy.allow_auto_approve
+                else "confirmation.untrusted_escalation_notice"
+            )
+            notices.append(t(notice_key, sources=_get_agent_untrusted_sources(agent)))
         if is_fs_edit and request is not None:
             if request.risk_tier == "elevated" and request.risk_reason_key:
                 notices.append(t(request.risk_reason_key))

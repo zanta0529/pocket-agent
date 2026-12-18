@@ -676,6 +676,13 @@ def test_mcp_session_grant_prevents_self_taint_while_blocking_cross_boundary():
         assert bridge._is_auto_allowed(req_shell) is False
         assert bridge._is_auto_allowed(req_pr) is False
 
+        # 硬底線工具於受污染會話渲染面板時，應顯示強制單次確認提示而非「已暫停自動放行」
+        set_locale("zh_TW")
+        bridge._render_confirm_panel(req_pr.display_text, is_fs_edit=False, request=req_pr)
+        pr_panel_text = str(renderer.console.print.call_args[0][0].renderable)
+        assert "強制單次確認" in pr_panel_text
+        assert "已暫停自動放行" not in pr_panel_text
+
         # 6. 一旦讀入新的外部污染來源（如 read_url_content），必須重新升級確認
         agent.mark_untrusted_content("read_url_content")
         assert bridge._is_auto_allowed(req_create) is False

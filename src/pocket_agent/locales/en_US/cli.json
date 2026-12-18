@@ -228,7 +228,8 @@
     "browser_fill_hidden_text": "Input text: hidden to prevent secret leakage ({length} char(s))",
     "browser_fill_boundary_notice": "Security boundary: password/OTP/credential fields are blocked by default; for site logins or CAPTCHAs, complete them manually in the browser window (via browser_wait_for_user).",
     "browser_fill_allowlist_blocked": "⚠ Browser form input is protected by security policy; approved once only and not added to session or permanent allowlists.",
-    "untrusted_escalation_notice": "⚠ Untrusted external content ({sources}) is in context; auto-approval is paused to guard against indirect prompt injection."
+    "untrusted_escalation_notice": "⚠ Untrusted external content ({sources}) is in context; auto-approval is paused to guard against indirect prompt injection.",
+    "untrusted_hard_floor_notice": "⚠ Untrusted external content ({sources}) is in context; this action requires mandatory single-use confirmation—please review carefully against indirect prompt injection."
   },
   "arg_comp": {
     "jobs_sub_show": "Inspect a background job report (optional ID)",
