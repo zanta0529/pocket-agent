@@ -59,6 +59,7 @@ from pocket_agent.core.subagents import (
 )
 from pocket_agent.core.tool_catalog import (
     build_agent_tools,
+    collect_executor_only_mcp_tools,
     is_mutating_tool,
     is_readonly_subagent,
     needs_mcp_confirm,
@@ -1041,23 +1042,11 @@ class Agent:
 
         from pocket_agent.core.routing import is_planner_readonly_phase
 
-        executor_only_mcp_tools: dict[str, list[str]] | None = None
-        if is_planner_readonly_phase(getattr(self, "_active_phase", None)) and effective_allowed is not None:
-            get_grouped = getattr(self.mcp, "get_grouped_tools", None)
-            grouped = get_grouped() if callable(get_grouped) else None
-            if isinstance(grouped, dict):
-                allowed_set = set(effective_allowed)
-                collected: dict[str, list[str]] = {}
-                for srv_name, entries in grouped.items():
-                    if not isinstance(entries, list):
-                        continue
-                    names = [
-                        str(item.get("name") or "") for item in entries if isinstance(item, dict) and item.get("name")
-                    ]
-                    if names and not any(n in allowed_set for n in names):
-                        collected[str(srv_name)] = names[:15]
-                if collected:
-                    executor_only_mcp_tools = collected
+        executor_only_mcp_tools = (
+            collect_executor_only_mcp_tools(self.mcp, effective_allowed)
+            if is_planner_readonly_phase(getattr(self, "_active_phase", None))
+            else None
+        )
 
         return build_agent_instructions(
             system_prompt=self.system_prompt,

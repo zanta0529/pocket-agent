@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from pocket_agent.core import subagents as subagents_mod
@@ -23,6 +24,7 @@ from pocket_agent.system.constants import (
     AUTO_ROUTE_REPORT_TOOL,
     AUTO_ROUTE_STEPS_TOOL,
     MCP_ACTIVATE_TOOL,
+    PLANNER_EXECUTOR_MCP_PREVIEW_LIMIT,
 )
 from pocket_agent.tools.doc import DOC_TOOLS
 from pocket_agent.tools.document import DOCUMENT_TOOLS
@@ -175,6 +177,46 @@ def is_mutating_tool(agent: Any, name: str) -> bool:
     if name in CONTROL_AND_META_TOOLS or name == "write_scratch_note":
         return False
     return name not in getattr(agent, "_safe_read_tools", set())
+
+
+def format_mcp_tool_preview(
+    tool_names: Sequence[str],
+    *,
+    limit: int = PLANNER_EXECUTOR_MCP_PREVIEW_LIMIT,
+) -> str:
+    """格式化 MCP 工具名稱預覽字串，超過上限時附註總數。"""
+    preview = ", ".join(tool_names[:limit])
+    if len(tool_names) > limit:
+        preview += f", ... (共 {len(tool_names)} 個)"
+    return preview
+
+
+def collect_executor_only_mcp_tools(
+    mcp: Any,
+    allowed_tools: Sequence[str] | set[str] | None,
+    *,
+    limit: int = PLANNER_EXECUTOR_MCP_PREVIEW_LIMIT,
+) -> dict[str, list[str]] | None:
+    """收集已連線 MCP 中未列於 Planner 白名單的 Executor 專屬工具名稱（依伺服器分組）。"""
+    if allowed_tools is None or mcp is None:
+        return None
+    get_grouped = getattr(mcp, "get_grouped_tools", None)
+    grouped = get_grouped() if callable(get_grouped) else None
+    if not isinstance(grouped, dict):
+        return None
+    allowed_set = set(allowed_tools)
+    collected: dict[str, list[str]] = {}
+    for srv_name, entries in grouped.items():
+        if not isinstance(entries, list):
+            continue
+        names = [str(item.get("name") or "") for item in entries if isinstance(item, dict) and item.get("name")]
+        blocked = [n for n in names if n not in allowed_set]
+        if blocked:
+            shown = blocked[:limit]
+            if len(blocked) > limit:
+                shown.append(f"... (共 {len(blocked)} 個，其餘將於 Executor 階段完整載入)")
+            collected[str(srv_name)] = shown
+    return collected or None
 
 
 def _build_ask_question_schema() -> dict[str, Any]:

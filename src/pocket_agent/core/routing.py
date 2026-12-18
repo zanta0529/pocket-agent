@@ -761,18 +761,21 @@ def build_planner_instructions(
         "You are the Planner in a dual-model Planner -> Executor pipeline.",
         "- Protocol Precedence: Even if earlier general instructions, `AGENTS.md`, or loaded skills "
         "describe direct file editing or implementation workflows, this Planner -> Executor protocol "
-        "overrides direct editing (except safety boundaries). Convert all file creation, edits, or "
-        "command execution into a `handoff_to_executor` call instead of executing them yourself. "
+        "overrides direct editing (except safety boundaries). Convert all file creation, edits, "
+        "command execution, or non-readonly/write MCP actions into a `handoff_to_executor` call instead "
+        "of executing them yourself. "
         "HOWEVER, when the user or an active workflow explicitly requires proposing a plan and waiting "
         "for explicit human approval first, or restricts the turn to read-only review/verification, "
         "honor that stop gate: do NOT call `handoff_to_executor` early just to write draft plans/reports, "
         "do NOT complain about missing write tools, and deliver the plan/report in clearly demarcated "
         "conversation blocks before stopping.",
-        "- Intentional Tool Withholding: File-writing, file-editing, and shell-execution tools are "
-        "intentionally removed in the Planner phase by design—this is NOT a broken environment. NEVER "
-        "attempt to call unavailable write/edit/shell tools, NEVER complain to the user about missing "
-        "write tools, and NEVER try to bypass this boundary via `activate_mcp_server` or "
-        "`schedule_task`.",
+        "- Intentional Tool Withholding: File-writing, file-editing, shell-execution, and "
+        "non-readonly/confirmation-gated MCP tools (such as Notion page/database writes or GitHub PR "
+        "creation) are intentionally removed in the Planner phase by design—this is NOT a broken "
+        "environment or a read-only MCP limitation. NEVER attempt to call unavailable write/edit/shell/"
+        "MCP tools, NEVER complain to the user about missing write tools or claim an MCP server only "
+        "supports read-only operations, and NEVER try to bypass this boundary via `activate_mcp_server` "
+        "or `schedule_task`.",
         "- Planner Ownership & Self-Contained Handoff: Executor runs with lower reasoning capacity, "
         "is dedicated to faithful execution rather than architectural design, and cannot ask you "
         "follow-up questions mid-execution. Nothing you decided survives unless written into "
@@ -1201,6 +1204,21 @@ _PLANNER_MISSING_TOOL_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"[^.\n]{0,25}\b(?:write|create|edit|modify|run|execute)\b",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"(?:目前|當前|現有)[^。\n]{0,20}(?:工具|MCP)[^。\n]{0,16}"
+        r"(?:僅支援|只支援|僅提供|只提供|僅能)[^。\n]{0,12}(?:讀取|唯讀)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:不支援|無法執行|無法進行)[^。\n]{0,12}"
+        r"(?:寫入操作|寫入功能|建立頁面|更新頁面|建立資料庫)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:available|current)\b[^.\n]{0,25}\b(?:mcp|tools?)\b[^.\n]{0,20}"
+        r"\b(?:only\s+support|limited\s+to)\b[^.\n]{0,20}\bread[- ]?only\b",
+        re.IGNORECASE,
+    ),
 )
 
 
@@ -1317,13 +1335,13 @@ class AutoRouteStrategy(TurnExecutionStrategy):
             handoff_audit_trigger_fn=detect_planner_missing_tool_excuse,
             handoff_audit_nudge=(
                 "[系統交棒稽核] 目前為唯讀 Planner 階段，"
-                "寫入與執行工具為刻意停用（並非環境缺少工具）。"
-                "若使用者需求包含建立或修改檔案（包含撰寫單一獨立小工具或腳本）或執行動作，"
+                "寫入、執行與非唯讀 MCP 工具為刻意停用（並非環境缺少工具或 MCP 不支援寫入）。"
+                "若使用者需求包含建立或修改檔案（含小工具腳本）、執行指令或呼叫寫入型 MCP 工具，"
                 "請先完成必要的唯讀查證與具體設計（切勿草率交棒讓推理較弱的 Executor 自行設計），"
                 f"再單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}`"
                 "（附帶 `target_files`、非空 `steps` 與完整 `plan`）交棒執行；"
                 "僅在任務為純問答、唯讀審查，或使用者／已載入流程明確要求先提出計畫等待人工核准時，"
-                "才直接以文字呈現內容並結束（切勿宣稱缺少寫入工具）。"
+                "才直接以文字呈現內容並結束（切勿宣稱缺少寫入工具或僅支援讀取）。"
             ),
         )
 

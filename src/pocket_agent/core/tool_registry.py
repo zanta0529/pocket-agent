@@ -22,6 +22,7 @@ from pocket_agent.core.subagents import (
     is_background_subagent_tool,
     is_subagent_tool,
 )
+from pocket_agent.core.tool_catalog import format_mcp_tool_preview
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.extensions.skills import call_skill_tool, is_skill_tool
 from pocket_agent.system.constants import (
@@ -240,24 +241,22 @@ class ActivateMcpServerHandler(ToolHandler):
 
             allowed_set = set(build_planner_allowed_tools(agent))
             callable_tools = [n for n in tool_names if n in allowed_set]
-            blocked_count = len(tool_names) - len(callable_tools)
+            blocked_tools = [n for n in tool_names if n not in allowed_set]
             if callable_tools:
-                preview = ", ".join(callable_tools[:15])
-                if len(callable_tools) > 15:
-                    preview += f", ... (共 {len(callable_tools)} 個)"
+                preview = format_mcp_tool_preview(callable_tools)
                 output = (
                     f"[SUCCESS] 已啟用 MCP 服務 '{detail}'，目前唯讀 Planner 階段可呼叫 "
                     f"{len(callable_tools)} 個唯讀工具：{preview}。"
                 )
-                if blocked_count > 0:
+                if blocked_tools:
+                    blocked_preview = format_mcp_tool_preview(blocked_tools)
                     output += (
-                        f"（另有 {blocked_count} 個非唯讀／需確認工具於 Planner 階段已過濾，"
+                        f"（另有 {len(blocked_tools)} 個非唯讀／需確認工具於 Planner 階段已過濾，"
+                        f"供交棒給 Executor 使用的實際工具名稱：{blocked_preview}；"
                         f"若需使用請單獨呼叫 `{AUTO_ROUTE_HANDOFF_TOOL}` 交棒給 Executor。）"
                     )
             else:
-                preview = ", ".join(tool_names[:15])
-                if len(tool_names) > 15:
-                    preview += f", ... (共 {len(tool_names)} 個)"
+                preview = format_mcp_tool_preview(tool_names)
                 exec_tools_note = f"供交棒給 Executor 使用的實際工具名稱：{preview}。" if preview else ""
                 output = (
                     f"[SUCCESS] 已為本次會話啟用 MCP 服務 '{detail}'（共 {count} 個工具），"
@@ -268,11 +267,7 @@ class ActivateMcpServerHandler(ToolHandler):
                 )
             return ToolExecutionResult(output=output, refresh_tools=True)
 
-        preview = ", ".join(tool_names[:15])
-        if len(tool_names) > 15:
-            preview += f", ... (共 {len(tool_names)} 個)"
-        elif not preview:
-            preview = f"共 {count} 個工具"
+        preview = format_mcp_tool_preview(tool_names) or f"共 {count} 個工具"
         has_conn_fn = getattr(mcp_mgr, "has_runtime_conn_params", None)
         has_runtime_conn = callable(has_conn_fn) and any(has_conn_fn(n) is True for n in tool_names)
         conn_note = (

@@ -288,8 +288,11 @@ def test_auto_route_planner_activates_lazy_server_with_readonly_filter(tmp_path)
             ]
             assert len(activate_outputs) == 1
             assert "mcp__mysql__mysql_list_tables" in activate_outputs[0]
-            assert "mcp__mysql__mysql_check_table" not in activate_outputs[0]
+            assert "mcp__mysql__mysql_check_table" in activate_outputs[0]
+            assert "供交棒給 Executor 使用的實際工具名稱" in activate_outputs[0]
             assert AUTO_ROUTE_HANDOFF_TOOL in activate_outputs[0]
+            assert "已連線但僅限 Executor 執行的 MCP 工具" in planner_eng.calls[1]["instructions"]
+            assert "mcp__mysql__mysql_check_table" in planner_eng.calls[1]["instructions"]
             await mgr.stop()
 
     asyncio.run(_run())
@@ -878,3 +881,164 @@ def test_single_model_mode_activates_lazy_win_rdp_and_triggers_runtime_conn_prom
             await mgr.stop()
 
     asyncio.run(_run())
+
+
+def test_auto_route_planner_exposes_mixed_mcp_write_tools_for_handoff(tmp_path):
+    """驗證含 safe_read_tools 的混合型 MCP（如 Notion）於 Planner 階段仍會列出 Executor 專屬寫入工具名稱。"""
+    import json
+
+    cfg = tmp_path / "mcp_config.yaml"
+    cfg.write_text(
+        "\n".join(
+            [
+                "servers:",
+                "  notion:",
+                "    enabled: true",
+                "    description: Notion remote MCP",
+                "    transport: stdio",
+                "    command: python",
+                "    args: [notion_mcp.py]",
+                "    safe_read_tools: [notion-search, notion-fetch]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    mgr = MCPManager(config_path=cfg)
+    sess = _fake_session(
+        [
+            _make_tool("notion-search"),
+            _make_tool("notion-fetch"),
+            _make_tool("notion-create-pages"),
+            _make_tool("notion-update-page"),
+            _make_tool("notion-create-database"),
+            _make_tool("notion-move-pages"),
+        ]
+    )
+
+    async def _fake_connect(name: str, _spec: dict):
+        stop_ev = asyncio.Event()
+        task = asyncio.create_task(stop_ev.wait())
+        mgr._runners[name] = SimpleNamespace(name=name, task=task, stop_event=stop_ev, session=sess)
+        return sess
+
+    handoff_payload = json.dumps(
+        {
+            "plan": "Use mcp__notion__notion-create-pages to create the Notion page.",
+            "target_files": [],
+            "steps": ["Create the requested Notion page via mcp__notion__notion-create-pages"],
+        }
+    )
+    planner_eng = _FakeScriptedEngine(
+        "gemini-4-neon",
+        [
+            [
+                EventToolCallStart("p1", AUTO_ROUTE_HANDOFF_TOOL),
+                EventToolCallDone("p1", AUTO_ROUTE_HANDOFF_TOOL, handoff_payload),
+            ]
+        ],
+    )
+    executor_eng = _FakeScriptedEngine(
+        "gemini-4-hydrogen",
+        [[EventText("已完成 Notion 寫入交棒流程。")]],
+    )
+
+    async def _run():
+        with patch.object(mgr, "_connect", side_effect=_fake_connect):
+            await mgr.start()
+            agent = Agent(client=MagicMock(), mcp=mgr, model="gemini-4-neon", provider=PROVIDER_GEMINI)
+            agent.auto_route = AutoRouteConfig(
+                provider=PROVIDER_GEMINI,
+                planner=RoleModelConfig("gemini-4-neon", "high"),
+                executor=RoleModelConfig("gemini-4-hydrogen", "medium"),
+            )
+            engines = {"gemini-4-neon": planner_eng, "gemini-4-hydrogen": executor_eng}
+            agent.get_engine_for_model = lambda model=None: engines[model or agent.model]  # type: ignore[method-assign]
+
+            _, reply, _ = await agent.chat("在 Notion 建立新頁面")
+            assert "已完成 Notion 寫入交棒流程" in reply
+            assert len(planner_eng.calls) == 1
+            assert len(executor_eng.calls) == 1
+
+            p_call = planner_eng.calls[0]
+            assert "mcp__notion__notion-search" in p_call["tool_names"]
+            assert "mcp__notion__notion-fetch" in p_call["tool_names"]
+            for write_tool in (
+                "mcp__notion__notion-create-pages",
+                "mcp__notion__notion-update-page",
+                "mcp__notion__notion-create-database",
+                "mcp__notion__notion-move-pages",
+            ):
+                assert write_tool not in p_call["tool_names"]
+
+            inst = p_call["instructions"]
+            assert "[已連線但僅限 Executor 執行的 MCP 工具" in inst
+            notion_exec_line = next(
+                (line for line in inst.splitlines() if line.startswith("- notion:")),
+                "",
+            )
+            assert notion_exec_line
+            assert "mcp__notion__notion-search" not in notion_exec_line
+            assert "mcp__notion__notion-fetch" not in notion_exec_line
+            for write_tool in (
+                "mcp__notion__notion-create-pages",
+                "mcp__notion__notion-update-page",
+                "mcp__notion__notion-create-database",
+                "mcp__notion__notion-move-pages",
+            ):
+                assert write_tool in notion_exec_line
+
+            e_call = executor_eng.calls[0]
+            for all_tool in (
+                "mcp__notion__notion-search",
+                "mcp__notion__notion-fetch",
+                "mcp__notion__notion-create-pages",
+                "mcp__notion__notion-update-page",
+                "mcp__notion__notion-create-database",
+                "mcp__notion__notion-move-pages",
+            ):
+                assert all_tool in e_call["tool_names"]
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_collect_executor_only_mcp_tools_and_preview_truncation():
+    """驗證 MCP 工具預覽字串與 Planner 專屬寫入清單在超過上限時的截斷與總數附註。"""
+    from pocket_agent.core.tool_catalog import collect_executor_only_mcp_tools, format_mcp_tool_preview
+
+    assert format_mcp_tool_preview(["a", "b"], limit=2) == "a, b"
+    assert format_mcp_tool_preview(["a", "b", "c"], limit=2) == "a, b, ... (共 3 個)"
+
+    fake_mcp = SimpleNamespace(
+        get_grouped_tools=lambda: {
+            "notion": [
+                {"name": "mcp__notion__notion-search"},
+                {"name": "mcp__notion__w1"},
+                {"name": "mcp__notion__w2"},
+                {"name": "mcp__notion__w3"},
+                {"name": "mcp__notion__w4"},
+            ]
+        }
+    )
+    collected = collect_executor_only_mcp_tools(fake_mcp, ["mcp__notion__notion-search"], limit=2)
+    assert collected == {
+        "notion": [
+            "mcp__notion__w1",
+            "mcp__notion__w2",
+            "... (共 4 個，其餘將於 Executor 階段完整載入)",
+        ]
+    }
+    assert (
+        collect_executor_only_mcp_tools(
+            fake_mcp,
+            [
+                "mcp__notion__notion-search",
+                "mcp__notion__w1",
+                "mcp__notion__w2",
+                "mcp__notion__w3",
+                "mcp__notion__w4",
+            ],
+            limit=2,
+        )
+        is None
+    )
