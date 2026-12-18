@@ -321,6 +321,7 @@ DEFAULT_AUTO_ROUTE_FINAL_REVIEW_MIN_FILES = 2  # auto 模式下觸發結尾審�
 VALID_AUTO_ROUTE_SUBAGENT_ROLES = ("executor", "planner")
 DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE = "executor"
 MCP_ACTIVATE_TOOL = "activate_mcp_server"  # 按需熱掛載 Lazy MCP 伺服器之內建工具名稱
+PLANNER_EXECUTOR_MCP_PREVIEW_LIMIT = 60  # Planner 階段告知 Executor 專屬 MCP 工具清單之單伺服器最大預覽數
 GOAL_PROMPT_PREFIX = "[System] 使用者啟動了 /goal 指令。"  # /goal 展開提示詞固定前綴（供標題與歷史回放識別）
 GOAL_TARGET_HEADER = "終極目標：\n"  # /goal 展開提示詞之目標本文分隔標記
 DEFAULT_MAX_STREAM_RETRIES = 3  # 串流連線異常時允許之最大重試次數

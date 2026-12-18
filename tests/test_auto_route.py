@@ -3401,3 +3401,18 @@ def test_auto_route_action_audit_ignores_scratch_template_targets(tmp_path, monk
     assert agent.last_turn_route_summary == "P→E"
     assert target.read_text(encoding="utf-8") == "hello auto-route"
     assert scratch_note.read_text(encoding="utf-8") == "step summary\n"
+
+
+def test_detect_planner_missing_tool_excuse_catches_readonly_mcp_claim():
+    """驗證 Planner 若誤稱 MCP 工具僅支援讀取或不支援寫入操作，會觸發交棒稽核偵測。"""
+    zh_excuse = "目前可用的 Notion MCP 工具僅支援讀取操作：notion-search。不支援寫入操作：建立頁面、建立資料庫。"
+    en_excuse = "The available Notion MCP tools only support read-only operations."
+    normal_qa = "Notion 的 page_id 在搬移後不會改變，因此搜尋後即可更新。"
+
+    assert detect_planner_missing_tool_excuse(zh_excuse) is True
+    assert detect_planner_missing_tool_excuse(en_excuse) is True
+    assert detect_planner_missing_tool_excuse(normal_qa) is False
+
+    planner_inst = build_planner_instructions()
+    assert "non-readonly" in planner_inst
+    assert "read-only MCP limitation" in planner_inst
