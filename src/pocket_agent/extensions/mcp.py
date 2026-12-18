@@ -226,6 +226,7 @@ _DEFAULT_SERVER_DESCRIPTIONS: dict[str, str] = {
     "win-rdp": "遠端 Windows RDP 桌面視覺控制與巡檢",
     "win_rdp": "遠端 Windows RDP 桌面視覺控制與巡檢",
     "netdiag": "網站與網路分層診斷（DNS / TCP / TLS / HTTP）",
+    "notion": "Notion 筆記與頁面檢索、建立、更新與搬移（官方遠端 MCP）",
 }
 
 
@@ -1261,11 +1262,17 @@ class MCPManager:
         from pocket_agent.system.auth import REDIRECT_URI
 
         redirect_uri = str(spec.get("redirect_uri") or REDIRECT_URI).strip()
-        storage = KeyringTokenStorage(name)
+        if "token_endpoint_auth_method" in spec:
+            raw_auth_method = spec.get("token_endpoint_auth_method")
+            token_endpoint_auth_method = str(raw_auth_method).strip() or None if raw_auth_method is not None else None
+        else:
+            token_endpoint_auth_method = "none"
+        storage = KeyringTokenStorage(name, expected_redirect_uri=redirect_uri)
         flow_handler = _McpOAuthFlowHandler(name, redirect_uri)
         metadata = OAuthClientMetadata(
             client_name=str(spec.get("client_name") or "PocketAgent"),
             redirect_uris=[redirect_uri],
+            token_endpoint_auth_method=token_endpoint_auth_method,
             grant_types=["authorization_code", "refresh_token"],
             response_types=["code"],
             scope=spec.get("scope"),
@@ -1506,8 +1513,9 @@ def _is_conn_auth_error(text: str) -> bool:
 class KeyringTokenStorage:
     """基於作業系統原生 Keyring 的 MCP OAuth 2.1 憑證儲存器（零明碼落盤）。"""
 
-    def __init__(self, server_name: str):
+    def __init__(self, server_name: str, expected_redirect_uri: str | None = None):
         self.server_name = server_name
+        self._expected_redirect_uri = (expected_redirect_uri or "").strip() or None
         self._token_key = f"mcp-oauth-{server_name}"
         self._client_key = f"mcp-client-{server_name}"
 
@@ -1541,7 +1549,11 @@ class KeyringTokenStorage:
         data = _load_token(self._client_key)
         if not isinstance(data, dict) or not data.get("client_id"):
             return None
-        return OAuthClientInformationFull.model_validate(data)
+        client_info = OAuthClientInformationFull.model_validate(data)
+        if self._expected_redirect_uri and client_info.redirect_uris:
+            if self._expected_redirect_uri not in {str(uri) for uri in client_info.redirect_uris}:
+                return None
+        return client_info
 
     async def set_client_info(self, client_info: Any) -> None:
         from pocket_agent.system.auth import _save_token
