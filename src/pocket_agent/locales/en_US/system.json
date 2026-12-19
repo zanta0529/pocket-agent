@@ -112,6 +112,7 @@
     "github_copilot_login_required": "GitHub Copilot is not connected. Run `pocket-agent setup` to sign in.",
     "github_copilot_token_failed": "Unable to obtain a GitHub Copilot API token. Check account eligibility and sign in again.",
     "github_copilot_invalid_endpoint": "GitHub Copilot returned an unsafe or invalid API endpoint; credential forwarding was refused.",
+    "github_copilot_api_version_missing": "GitHub Copilot API version is not configured. Check `providers.github_copilot.api_version`.",
     "callback_error_title": "✗ Authorization failed",
     "callback_error_detail": "The authorization server denied or aborted sign-in. Please close this window and return to Pocket Agent.",
     "callback_state_mismatch_title": "✗ State mismatch",

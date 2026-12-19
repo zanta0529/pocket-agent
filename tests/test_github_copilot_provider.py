@@ -51,6 +51,13 @@ def test_provider_registration_and_engine_factory():
     assert engine.provider_name == PROVIDER_GITHUB_COPILOT
 
 
+def test_copilot_api_version_header_reads_runtime_config():
+    with patch("pocket_agent.system.config.config.get", return_value="2027-01-15"):
+        headers = github_copilot_auth.copilot_request_headers()
+
+    assert headers["X-GitHub-Api-Version"] == "2027-01-15"
+
+
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
@@ -251,6 +258,7 @@ def test_copilot_token_exchange_is_cached_and_uses_securely_stored_github_token(
     assert credentials == ("copilot-session-secret", GITHUB_COPILOT_BASE_URL)
     assert mock_get.call_count == 1
     assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer github-oauth-secret"
+    assert "X-GitHub-Api-Version" not in mock_get.call_args.kwargs["headers"]
     assert "github-oauth-secret" not in repr(github_copilot_auth._TOKEN_CACHE)
 
 
@@ -331,6 +339,7 @@ def test_fetch_models_uses_copilot_bearer_token(monkeypatch):
     assert models == ["gpt-4.1", "grok-4.6"]
     assert mock_get.call_args.args[0] == f"{GITHUB_COPILOT_BASE_URL}/models"
     assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer copilot-session-secret"
+    assert mock_get.call_args.kwargs["headers"]["X-GitHub-Api-Version"] == "2026-08-01"
     assert (
         should_use_responses_api(
             "grok-4.6",

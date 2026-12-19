@@ -15,7 +15,6 @@ import httpx
 
 from pocket_agent.system.constants import (
     GITHUB_COPILOT_ACCESS_TOKEN_URL,
-    GITHUB_COPILOT_API_VERSION,
     GITHUB_COPILOT_BASE_URL,
     GITHUB_COPILOT_CLIENT_ID,
     GITHUB_COPILOT_DEFAULT_TOKEN_CACHE_SEC,
@@ -46,11 +45,16 @@ def clear_copilot_cache() -> None:
 
 
 def copilot_request_headers() -> dict[str, str]:
-    """回傳 Copilot API 與 Token 交換共用的非機密識別標頭。"""
+    """回傳 Copilot API 請求標頭；API 版本由 config.json 設定。"""
+    from pocket_agent.system.config import config
+
+    api_version = config.get("providers.github_copilot.api_version")
+    if not isinstance(api_version, str) or not api_version.strip():
+        raise ValueError(t("auth.github_copilot_api_version_missing"))
     return {
         "Accept": "application/json",
         "User-Agent": "PocketAgent",
-        "X-GitHub-Api-Version": GITHUB_COPILOT_API_VERSION,
+        "X-GitHub-Api-Version": api_version.strip(),
     }
 
 
@@ -262,8 +266,9 @@ def get_copilot_api_credentials() -> tuple[str, str]:
             return _TOKEN_CACHE["access_token"], _TOKEN_CACHE["base_url"]
 
         headers = {
-            **copilot_request_headers(),
+            "Accept": "application/json",
             "Authorization": f"Bearer {github_token}",
+            "User-Agent": "PocketAgent",
         }
         response: httpx.Response | None = None
         try:

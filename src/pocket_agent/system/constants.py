@@ -425,7 +425,7 @@ GITHUB_COPILOT_DEVICE_CODE_URL = "https://github.com/login/device/code"
 GITHUB_COPILOT_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_COPILOT_TOKEN_URL = "https://api.github.com/copilot_internal/v2/token"
 GITHUB_COPILOT_BASE_URL = "https://api.githubcopilot.com"
-GITHUB_COPILOT_API_VERSION = "2026-06-01"
+# 僅用於 api.githubcopilot.com；不得套用至 api.github.com REST／OAuth 端點。
 GITHUB_COPILOT_REQUEST_TIMEOUT_SEC = 15.0
 GITHUB_COPILOT_TOKEN_REFRESH_MARGIN_SEC = 60.0
 GITHUB_COPILOT_DEFAULT_TOKEN_CACHE_SEC = 300.0

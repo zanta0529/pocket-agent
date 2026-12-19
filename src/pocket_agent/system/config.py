@@ -153,6 +153,9 @@ DEFAULT_CONFIG = {
             "client_id": "",
             "host_id": "",
         },
+        "github_copilot": {
+            "api_version": "2026-08-01",
+        },
         "openrouter": {
             "api_key": "",
             "base_url": "https://openrouter.ai/api/v1",
@@ -199,6 +202,7 @@ class EnvConfigProvider(ConfigProvider):
         "providers.ollama.base_url": "OLLAMA_BASE_URL",
         "providers.openrouter.api_key": "OPENROUTER_API_KEY",
         "providers.openrouter.base_url": "OPENROUTER_BASE_URL",
+        "providers.github_copilot.api_version": "GITHUB_COPILOT_API_VERSION",
         "providers.azure.endpoint": "AZURE_OPENAI_ENDPOINT",
         "providers.azure.api_key": "AZURE_OPENAI_API_KEY",
         "providers.azure.api_version": "AZURE_OPENAI_API_VERSION",

@@ -72,7 +72,9 @@ class GitHubCopilotProvider(BaseProvider):
         try:
             fetch_copilot_model_catalog()
         except Exception as exc:
-            log.info("GitHub Copilot model endpoint metadata unavailable (%s)", type(exc).__name__)
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            reason = f"HTTP {status}" if status else type(exc).__name__
+            log.warning("GitHub Copilot model endpoint metadata unavailable (%s)", reason)
         read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
         timeout = httpx.Timeout(
             timeout=max(MAX_STREAM_READ_TIMEOUT_SEC, read_timeout),
@@ -106,5 +108,7 @@ class GitHubCopilotProvider(BaseProvider):
                 models.append(item["id"])
             return models
         except Exception as exc:
-            log.warning("GitHub Copilot fetch models failed (%s)", type(exc).__name__)
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            reason = f"HTTP {status}" if status else type(exc).__name__
+            log.warning("GitHub Copilot fetch models failed (%s)", reason)
             return []

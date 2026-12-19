@@ -112,6 +112,7 @@
     "github_copilot_login_required": "尚未登入 GitHub Copilot，請執行 `pocket-agent setup` 完成登入。",
     "github_copilot_token_failed": "無法取得 GitHub Copilot API Token，請確認帳戶資格後重新登入。",
     "github_copilot_invalid_endpoint": "GitHub Copilot 回傳不安全或無效的 API 端點，已拒絕傳送憑證。",
+    "github_copilot_api_version_missing": "未設定 GitHub Copilot API 版本，請檢查 `providers.github_copilot.api_version`。",
     "callback_error_title": "✗ 授權未完成",
     "callback_error_detail": "授權伺服器已拒絕或中止本次登入，請關閉此視窗並回到 Pocket Agent 查看詳情。",
     "callback_state_mismatch_title": "✗ 驗證碼不符",

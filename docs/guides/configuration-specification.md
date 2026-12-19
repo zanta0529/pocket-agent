@@ -177,7 +177,9 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
 
 #### 1.2 GitHub Copilot (`github-copilot`)
 
-透過 GitHub OAuth Device Flow 登入；長效 GitHub OAuth Token 儲存於 OS Keyring，Keyring 不可用時使用主密碼保護的 JWE 加密庫。Copilot 短效 API Token 僅在記憶體快取，並於請求前更新；執行 `pocket logout` 可清除目前 Provider 的登入憑證。此整合不需在 `config.json` 或環境變數設定 API Key。
+透過 GitHub OAuth Device Flow 登入；長效 GitHub OAuth Token 儲存於 OS Keyring，Keyring 不可用時使用主密碼保護的 JWE 加密庫。Copilot 短效 API Token 僅在記憶體快取，並於請求前更新；執行 `pocket logout` 可清除目前 Provider 的登入憑證。此整合不需設定 API Key。
+
+- `providers.github_copilot.api_version`: Copilot API 的 `X-GitHub-Api-Version` 標頭；預設為 `"2026-08-01"`，可於 `config.json` 調整（環境變數：`GITHUB_COPILOT_API_VERSION`）。此版本只套用於 `api.githubcopilot.com`，不套用於 `api.github.com` OAuth Token 交換端點。
 
 模型清單依 `/models` 回傳的 `supported_endpoints` 選擇 Chat Completions 或 Responses API；只提供 Anthropic Messages 的模型不列入清單。端點中繼資料缺漏或同時列出兩種 HTTP API 時，才以模型名稱規則作後備判斷。
 
