@@ -39,6 +39,7 @@ APP_SYNC_ITEMS = (
     "mcp_servers",
     "commands",
     "subagents",
+    "sandbox",
     "mcp_config.example.yaml",
     ".env.example",
     "requirements.txt",

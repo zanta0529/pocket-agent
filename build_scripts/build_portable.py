@@ -134,6 +134,7 @@ APP_ITEMS = [
     "mcp_servers",
     "commands",
     "subagents",
+    "sandbox",
     "mcp_config.example.yaml",
     ".env.example",
     "requirements.txt",  # 讓「自動更新」之後能對照/補裝新套件

@@ -210,7 +210,7 @@ flowchart TB
 ### 4.2 基礎設施
 
 - **執行型態**：[CLI 入口](../../src/pocket_agent/main.py)啟動互動式應用，背景維護隨 CLI 生命週期運作；詳見[排程作業](scheduled-jobs-generated.md)。
-- **容器與編排**：`USE_SANDBOX` 出現在[設定映射](../../src/pocket_agent/system/config.py)，但這不足以證明有受支援的 Docker 部署或工具隔離；[README](../../README.md)所列部署方式是本機 Portable 與原始碼安裝。
+- **命令執行隔離**：`run_command` 支援逐命令建立受限 Docker 容器（唯讀根檔案系統、受限工作區掛載、預設無網路及資源上限）；`none` 是明確未隔離的本機執行，`wsl` 僅為非安全隔離的相容方式。原生 `fs` 與 MCP 執行入口不由此 Docker 執行器隔離。
 - **監控**：內建 `/usage`、Housekeeping 日誌、Agent 活動追蹤
 - **日誌**：RotatingFileHandler (10MB/檔, 3 備份), `~/.pocket-agent/workspaces/<slug>/logs/agent.log`
 - **CI/CD**：GitHub Actions (Windows-latest, Python 3.14), Ruff, pytest, import check

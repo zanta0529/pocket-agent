@@ -110,6 +110,7 @@ def test_pyproject_and_manifest_support_git_pip_install():
         "mcp_servers",
         "mcp_config.example.yaml",
         ".env.example",
+        "sandbox",
     ):
         assert expected in manifest_text
 
@@ -137,6 +138,7 @@ def test_setup_py_bundles_runtime_assets_and_skips_editable(tmp_path: Path):
 
     assert (bundled_dir / "mcp_config.example.yaml").is_file()
     assert (bundled_dir / ".env.example").is_file()
+    assert (bundled_dir / "sandbox" / "Dockerfile").is_file()
 
     # editable 模式不應複製 _bundled 資源，避免污染 src/
     cmd = mod._BuildPyWithBundledAssets.__new__(mod._BuildPyWithBundledAssets)

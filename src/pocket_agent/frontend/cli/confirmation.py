@@ -42,6 +42,7 @@ from pocket_agent.system.permissions import (
     suggest_shell_prefix_rule,
 )
 from pocket_agent.tools.fs_security import classify_fs_write_risk
+from pocket_agent.tools.shell import ShellConfirmationHandler
 
 
 def _classify_netdiag_target_scope(target: str) -> str:
@@ -490,7 +491,7 @@ def _get_agent_untrusted_source_set(agent: Any) -> frozenset[str]:
     return frozenset()
 
 
-class ConfirmationBridge:
+class ConfirmationBridge(ShellConfirmationHandler):
     def __init__(self, agent: Any, state: Any, renderer: Any) -> None:
         self.agent = agent
         self.state = state
@@ -527,6 +528,11 @@ class ConfirmationBridge:
         check_cancelled()
         return decision
 
+    def confirm_shell(self, command: str, display_text: str) -> bool | str:
+        """保留原始命令供權限判定，另提供執行環境資訊供確認畫面顯示。"""
+        request = self._build_request((command,))
+        return self(replace(request, display_text=display_text))
+
     @staticmethod
     def _is_fs_edit(command: str) -> bool:
         return command.startswith(_FS_EDIT_PREFIXES)
@@ -536,9 +542,10 @@ class ConfirmationBridge:
         if len(args_tuple) == 1 and isinstance(args_tuple[0], ConfirmationRequest):
             return args_tuple[0]
         if len(args_tuple) == 1 and isinstance(args_tuple[0], str):
-            cmd = args_tuple[0]
-            if ConfirmationBridge._is_fs_edit(cmd):
-                raw_target = _extract_fs_edit_target(cmd)
+            raw_command = args_tuple[0]
+            display_text = raw_command
+            if ConfirmationBridge._is_fs_edit(raw_command):
+                raw_target = _extract_fs_edit_target(raw_command)
                 norm_target = _normalize_fs_approval_path(raw_target)
                 risk_tier = "normal"
                 risk_reason_key = ""
@@ -548,24 +555,24 @@ class ConfirmationBridge:
                     except Exception:
                         risk_tier, risk_reason_key = "normal", ""
                 return ConfirmationRequest(
-                    display_text=_localize_fs_edit_text(cmd),
+                    display_text=_localize_fs_edit_text(raw_command),
                     policy=_FS_EDIT_POLICY,
                     target_path=norm_target or None,
                     risk_tier=risk_tier,
                     risk_reason_key=risk_reason_key,
                 )
-            safety = classify_command_safety(cmd)
+            safety = classify_command_safety(raw_command)
             if safety.verdict == CommandVerdict.CAUTION:
                 cmd_policy = ConfirmationPolicy(allow_auto_approve=False, allow_allowlist=False)
                 perm_rule = None
             else:
                 cmd_policy = _DEFAULT_POLICY
-                perm_rule = suggest_shell_prefix_rule(cmd)
+                perm_rule = suggest_shell_prefix_rule(raw_command)
             return ConfirmationRequest(
-                display_text=cmd,
+                display_text=display_text,
                 policy=cmd_policy,
                 permission_rule=perm_rule,
-                raw_command=cmd,
+                raw_command=raw_command,
             )
         if len(args_tuple) == 2 and isinstance(args_tuple[0], str) and isinstance(args_tuple[1], dict):
             tool_name, payload = args_tuple[0], args_tuple[1]
