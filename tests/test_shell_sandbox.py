@@ -8,10 +8,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pocket_agent.extensions.mcp import MCPManager
+from pocket_agent.frontend.cli.confirmation import ConfirmationBridge
 from pocket_agent.system.constants import DEFAULT_CLI_TIMEOUT_SEC, MAX_CLI_TIMEOUT_SEC
 from pocket_agent.tools.shell import (
     ShellTerminationStatus,
+    _active_sandbox_containers,
     _resolve_timeout_sec,
+    _sandbox_cleanup_results,
+    _terminate_process_tree,
     _WindowsJobContainment,
     call_shell_tool,
     interrupt_active_shell_processes,
@@ -31,18 +35,10 @@ from pocket_agent.tools.shell import (
             b"list of files\n",
             "list of files",
         ),
-        (
-            {"USE_SANDBOX": "docker", "SANDBOX_CONTAINER": "my_sandbox"},
-            "npm test",
-            ["docker", "exec", "my_sandbox", "sh", "-c", "npm test"],
-            False,
-            b"tests passed\n",
-            "tests passed",
-        ),
     ],
 )
 def test_shell_tool_sandbox_modes(env_vars, command, expected_popen_cmd, expected_shell, stdout_bytes, expected_substr):
-    """驗證無沙盒、WSL 與 Docker 三種模式的命令組裝與 shell 旗標。"""
+    """驗證未隔離本機與 WSL 相容模式的命令組裝。"""
     with (
         patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
         patch.dict(os.environ, env_vars),
@@ -58,6 +54,121 @@ def test_shell_tool_sandbox_modes(env_vars, command, expected_popen_cmd, expecte
         assert call_args[0] == expected_popen_cmd
         assert call_kwargs["shell"] is expected_shell
         assert expected_substr in result
+
+
+def test_docker_sandbox_applies_restrictive_container_flags_and_confirmation(tmp_path):
+    """驗證 Docker 使用短生命週期容器、唯讀工作區、無網路與資源限制。"""
+    with (
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+        patch.dict(os.environ, {"USE_SANDBOX": "docker"}),
+    ):
+        mock_proc = MagicMock()
+        mock_proc.stdout = io.BytesIO(b"sandboxed\n")
+        mock_proc.returncode = 0
+        mock_popen.return_value = mock_proc
+        confirmations: list[str] = []
+
+        class ConfirmationRecorder:
+            def __call__(self, prompt: str) -> bool:
+                confirmations.append(prompt)
+                return True
+
+            def confirm_shell(self, command: str, display_text: str) -> bool:
+                assert command == "python -V"
+                confirmations.append(display_text)
+                return True
+
+        result = call_shell_tool(
+            "run_command",
+            {"command": "python -V", "cwd": str(tmp_path)},
+            confirm=ConfirmationRecorder(),
+        )
+
+    args = mock_popen.call_args.args[0]
+    kwargs = mock_popen.call_args.kwargs
+    assert args[:2] == ["docker", "run"]
+    assert "--pull=never" in args
+    assert "--rm" in args
+    assert "--read-only" in args
+    assert "--cap-drop=ALL" in args
+    assert "--security-opt=no-new-privileges" in args
+    assert args[args.index("--network") + 1] == "none"
+    assert args[args.index("--mount") + 1] == (f"type=bind,source={tmp_path.resolve()},target=/workspace,readonly")
+    assert args[-3:] == ["sh", "-c", "python -V"]
+    assert kwargs["shell"] is False
+    assert kwargs["cwd"] is None
+    assert "Docker" in confirmations[0]
+    assert str(tmp_path.resolve()) in confirmations[0]
+    assert "唯讀" in confirmations[0]
+    assert "sandboxed" in result
+
+
+def test_confirmation_bridge_separates_raw_shell_command_from_display_context():
+    bridge = object.__new__(ConfirmationBridge)
+    requests = []
+
+    with patch.object(
+        ConfirmationBridge,
+        "__call__",
+        lambda _self, request: requests.append(request) or True,
+    ):
+        result = bridge.confirm_shell("git status --short", "Docker sandbox context\ngit status --short")
+
+    assert result is True
+    assert requests[0].raw_command == "git status --short"
+    assert requests[0].display_text == "Docker sandbox context\ngit status --short"
+    assert requests[0].permission_rule == "shell(git status *)"
+
+
+def test_docker_sandbox_can_explicitly_enable_workspace_writes_and_network():
+    with (
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+        patch.dict(
+            os.environ,
+            {"USE_SANDBOX": "docker", "SANDBOX_ACCESS": "workspace-write", "SANDBOX_NETWORK": "bridge"},
+        ),
+    ):
+        mock_proc = MagicMock()
+        mock_proc.stdout = io.BytesIO(b"ok")
+        mock_proc.returncode = 0
+        mock_popen.return_value = mock_proc
+        call_shell_tool("run_command", {"command": "python -V"}, confirm=lambda _: True)
+
+    args = mock_popen.call_args.args[0]
+    assert args[args.index("--network") + 1] == "bridge"
+    assert args[args.index("--mount") + 1].endswith("target=/workspace")
+
+
+def test_invalid_sandbox_configuration_fails_closed_before_confirmation():
+    cases = [
+        {"USE_SANDBOX": "typo"},
+        {"USE_SANDBOX": "docker", "SANDBOX_ACCESS": "unrestricted"},
+        {"USE_SANDBOX": "docker", "SANDBOX_NETWORK": "host"},
+    ]
+    for env_vars in cases:
+        with (
+            patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+            patch.dict(os.environ, env_vars),
+        ):
+            confirmations: list[str] = []
+            result = call_shell_tool("run_command", {"command": "python -V"}, confirm=lambda p: confirmations.append(p))
+            mock_popen.assert_not_called()
+            assert confirmations == []
+            assert result.startswith("[ERROR]")
+
+
+def test_docker_start_failure_never_falls_back_to_local_execution():
+    with (
+        patch(
+            "pocket_agent.tools.shell.subprocess.Popen",
+            side_effect=FileNotFoundError("docker missing"),
+        ) as mock_popen,
+        patch.dict(os.environ, {"USE_SANDBOX": "docker"}),
+    ):
+        result = call_shell_tool("run_command", {"command": "python -V"}, confirm=lambda _: True)
+
+    assert mock_popen.call_args.args[0][0:2] == ["docker", "run"]
+    assert result.startswith("[ERROR]")
 
 
 @pytest.mark.parametrize(
@@ -117,6 +228,51 @@ def test_shell_env_scrubbing_and_mcp_preserves_explicit_env(tmp_path):
         assert "OPENAI_API_KEY" not in params.env
         assert params.env["MY_MCP_TOKEN"] == "123"
         assert params.env["SAFE_PARENT"] == "ok"
+
+
+def test_docker_container_is_force_removed_when_process_tree_is_terminated():
+    proc = MagicMock()
+    strategy = MagicMock()
+    strategy.terminate.return_value = ShellTerminationStatus(
+        exited=True,
+        tree_cleanup_confirmed=True,
+        output_complete=False,
+        backend="test",
+    )
+    _active_sandbox_containers[proc] = "pocket-agent-test"
+    try:
+        with patch("pocket_agent.tools.shell.subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            status = _terminate_process_tree(proc, strategy)
+    finally:
+        _active_sandbox_containers.pop(proc, None)
+        _sandbox_cleanup_results.pop(proc, None)
+
+    mock_run.assert_called_once()
+    assert mock_run.call_args.args[0] == ["docker", "rm", "--force", "pocket-agent-test"]
+    assert status.tree_cleanup_confirmed is True
+
+
+def test_unconfirmed_docker_cleanup_is_not_reported_as_confirmed_termination():
+    proc = MagicMock()
+    strategy = MagicMock()
+    strategy.terminate.return_value = ShellTerminationStatus(
+        exited=True,
+        tree_cleanup_confirmed=True,
+        output_complete=False,
+        backend="test",
+    )
+    _active_sandbox_containers[proc] = "pocket-agent-test"
+    try:
+        with patch("pocket_agent.tools.shell.subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 1
+            status = _terminate_process_tree(proc, strategy)
+    finally:
+        _active_sandbox_containers.pop(proc, None)
+        _sandbox_cleanup_results.pop(proc, None)
+
+    assert status.tree_cleanup_confirmed is False
+    assert "docker_cleanup_unconfirmed" in status.backend
 
 
 def test_shell_timeout_honest_termination_status():

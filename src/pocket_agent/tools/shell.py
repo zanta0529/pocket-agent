@@ -1,4 +1,4 @@
-"""CLI 執行工具：讓模型能在本機執行指令（附使用者確認機制）。
+"""CLI 執行工具：依執行政策在本機或受限 Docker 容器執行指令（附使用者確認機制）。
 
 安全設計：
 - 預設每次執行前透過 confirm callback 詢問使用者
@@ -10,19 +10,25 @@ import functools
 import locale
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import Any, Callable
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Literal, Protocol, cast
 
 from pocket_agent.system.constants import (
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_PROCESS_BUFFER_BYTES,
     DEFAULT_PROCESS_READ_CHUNK_BYTES,
+    DEFAULT_SANDBOX_CPU_COUNT,
+    DEFAULT_SANDBOX_MEMORY_BYTES,
+    DEFAULT_SANDBOX_PIDS_LIMIT,
+    DEFAULT_SANDBOX_TMPFS_BYTES,
     DEFAULT_TOOL_OUTPUT_CHARS,
     MAX_CLI_TIMEOUT_SEC,
     SENSITIVE_ENV_EXACT_KEYS,
@@ -104,11 +110,13 @@ SHELL_TOOLS = [
         "type": "function",
         "name": "run_command",
         "description": (
-            "在使用者的電腦上執行 CLI 指令並回傳輸出。"
+            "依 system.use_sandbox 設定，在本機、WSL 或受限 Docker 容器執行 CLI 指令並回傳輸出。"
+            "Docker 模式只掛載目前工作目錄，預設唯讀且停用網路；工作目錄路徑與實際執行政策會在確認時顯示。"
             "適合執行腳本、git 操作、編譯建置或安裝套件等。"
             "【強烈警告】嚴禁使用此工具進行檔案讀寫或目錄搜尋（如 cat、ls、grep、sed、find 等），"
             "若需操作檔案請務必改用原生的 fs 檔案工具。"
-            "注意：Windows 環境用 cmd.exe 執行（此電腦的群組原則封鎖 PowerShell，請勿使用 PowerShell 語法）。"
+            "注意：Windows 本機模式用 cmd.exe 執行（此電腦的群組原則封鎖 PowerShell，"
+            "請勿使用 PowerShell 語法）；Docker 模式使用容器內 sh。"
             "危險或不可逆的操作（刪除、覆蓋、對外發送）請先向使用者說明再執行。"
         ),
         "parameters": {
@@ -161,6 +169,25 @@ def scrub_subprocess_env(
         if key_upper in SENSITIVE_ENV_EXACT_KEYS or key_upper.startswith(SENSITIVE_ENV_PREFIXES):
             env.pop(key, None)
     return env
+
+
+@dataclass(frozen=True)
+class ShellConfirmationContext:
+    """Shell 確認資料：原始命令供權限評估，顯示文字供使用者審閱。"""
+
+    raw_command: str
+    display_text: str
+
+
+class ShellConfirmationHandler(Protocol):
+    """同時支援一般命令確認與顯示執行上下文的確認回呼介面。"""
+
+    def __call__(self, prompt: str) -> Any: ...
+
+    def confirm_shell(self, command: str, display_text: str) -> Any: ...
+
+
+_ShellConfirmCallback = Callable[[str], Any] | ShellConfirmationHandler
 
 
 @dataclass(frozen=True)
@@ -381,8 +408,59 @@ def _create_containment_strategy() -> _ProcessContainmentStrategy:
 
 _active_shell_procs: set[subprocess.Popen] = set()
 _active_proc_strategies: dict[subprocess.Popen, _ProcessContainmentStrategy] = {}
+_active_sandbox_containers: dict[subprocess.Popen, str] = {}
+_sandbox_cleanup_lock = threading.Lock()
+_sandbox_cleanup_results: dict[subprocess.Popen, bool] = {}
 _shell_proc_lock = threading.Lock()
 _shell_cancel_generation: int = 0
+
+
+def _cleanup_sandbox_container(proc: subprocess.Popen) -> bool | None:
+    """終止 Docker CLI 後，明確移除仍在執行的單次容器；非 Docker 工作回傳 None。"""
+    with _sandbox_cleanup_lock:
+        if proc in _sandbox_cleanup_results:
+            return _sandbox_cleanup_results[proc]
+        with _shell_proc_lock:
+            container_name = _active_sandbox_containers.get(proc)
+        if not container_name:
+            return None
+
+        kwargs: dict[str, Any] = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "timeout": 5,
+            "env": scrub_subprocess_env(),
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        try:
+            result = subprocess.run(["docker", "rm", "--force", container_name], **kwargs)
+            cleanup_confirmed = result.returncode == 0
+        except Exception as e:
+            log.warning("Docker 沙盒容器清理未確認（%s）：%s", container_name, e)
+            cleanup_confirmed = False
+        _sandbox_cleanup_results[proc] = cleanup_confirmed
+        return cleanup_confirmed
+
+
+def _terminate_process_tree(
+    proc: subprocess.Popen,
+    strategy: _ProcessContainmentStrategy,
+    timeout: float = 0.5,
+    *,
+    output_complete: bool = False,
+) -> ShellTerminationStatus:
+    """終止本機行程樹與可能脫離 Docker CLI 的容器，回報完整清理結果。"""
+    status = strategy.terminate(proc, timeout=timeout, output_complete=output_complete)
+    container_cleanup = _cleanup_sandbox_container(proc)
+    if container_cleanup is False:
+        return replace(
+            status,
+            tree_cleanup_confirmed=False,
+            backend=f"{status.backend}+docker_cleanup_unconfirmed",
+            detail="Docker sandbox container cleanup could not be confirmed",
+        )
+    return status
 
 
 def _kill_proc_tree(
@@ -396,7 +474,7 @@ def _kill_proc_tree(
         strategy = _active_proc_strategies.get(proc)
     if strategy is None:
         strategy = _FallbackTreeContainment()
-    return strategy.terminate(proc, timeout=timeout, output_complete=output_complete)
+    return _terminate_process_tree(proc, strategy, timeout=timeout, output_complete=output_complete)
 
 
 def interrupt_active_shell_processes_with_status() -> tuple[int, list[ShellTerminationStatus]]:
@@ -409,7 +487,7 @@ def interrupt_active_shell_processes_with_status() -> tuple[int, list[ShellTermi
 
     for proc, strategy in items:
         try:
-            statuses.append(strategy.terminate(proc, output_complete=False))
+            statuses.append(_terminate_process_tree(proc, strategy, output_complete=False))
         except Exception as e:
             statuses.append(
                 ShellTerminationStatus(
@@ -427,6 +505,7 @@ def interrupt_active_shell_processes_with_status() -> tuple[int, list[ShellTermi
             if p.poll() is not None:
                 _active_shell_procs.discard(p)
                 strat = _active_proc_strategies.pop(p, None)
+                _active_sandbox_containers.pop(p, None)
                 if strat is not None:
                     strat.cleanup()
 
@@ -442,14 +521,25 @@ def interrupt_active_shell_processes() -> int:
 
 
 def _evaluate_shell_confirmation(
-    confirm: Callable[[str], Any] | None,
-    confirm_prompt: str,
+    confirm: _ShellConfirmCallback | None,
+    confirm_prompt: str | ShellConfirmationContext,
     start_generation: int,
 ) -> str | None:
     """執行指令確認回呼，僅當回傳 True 且期間未取消時放行（回傳 None），否則回傳拒絕或取消訊息。"""
     if confirm is not None:
         try:
-            allowed = confirm(confirm_prompt)
+            if isinstance(confirm_prompt, ShellConfirmationContext):
+                confirm_shell = getattr(type(confirm), "confirm_shell", None)
+                if callable(confirm_shell):
+                    contextual_confirm = cast(ShellConfirmationHandler, confirm)
+                    allowed = contextual_confirm.confirm_shell(
+                        confirm_prompt.raw_command,
+                        confirm_prompt.display_text,
+                    )
+                else:
+                    allowed = confirm(confirm_prompt.raw_command)
+            else:
+                allowed = confirm(confirm_prompt)
         except Exception:
             log.exception("CLI confirm callback 失敗")
             allowed = False
@@ -480,22 +570,148 @@ def _resolve_timeout_sec(raw_timeout: Any) -> int:
     return max(1, min(val, MAX_CLI_TIMEOUT_SEC))
 
 
-def _build_sandbox_command(command: str) -> tuple[str | list[str], bool]:
-    """依系統設定組裝沙盒執行命令與 shell 旗標（Strategy / Factory 輔助）。"""
+@dataclass(frozen=True)
+class ShellExecutionPlan:
+    """Shell 執行後端產生的具名命令、工作目錄與確認政策資料。"""
+
+    command: str | list[str]
+    use_shell: bool
+    container_name: str | None
+    backend: Literal["local", "wsl", "docker"]
+    access: Literal["unrestricted", "workspace-visible", "read-only", "workspace-write"]
+    network: Literal["host", "wsl-network", "none", "bridge"]
+    popen_cwd: str | None
+
+
+_SandboxCommandBuilder = Callable[[str, str | None, Any], ShellExecutionPlan]
+
+
+def _build_local_execution_plan(command: str, cwd: str | None, _: Any) -> ShellExecutionPlan:
+    """建立未隔離的本機 Shell 執行計畫。"""
+    return ShellExecutionPlan(
+        command=command,
+        use_shell=True,
+        container_name=None,
+        backend="local",
+        access="unrestricted",
+        network="host",
+        popen_cwd=cwd,
+    )
+
+
+def _build_wsl_execution_plan(command: str, cwd: str | None, _: Any) -> ShellExecutionPlan:
+    """建立 WSL 相容執行計畫；此模式不視為安全沙盒。"""
+    return ShellExecutionPlan(
+        command=["wsl", "--", "sh", "-c", command],
+        use_shell=False,
+        container_name=None,
+        backend="wsl",
+        access="workspace-visible",
+        network="wsl-network",
+        popen_cwd=cwd,
+    )
+
+
+def _build_docker_execution_plan(command: str, cwd: str | None, config: Any) -> ShellExecutionPlan:
+    """建立含唯讀根目錄、受限掛載與資源上限的單次 Docker 容器執行計畫。"""
+    raw_access = config.get("system.sandbox_access", "read-only")
+    access = str(raw_access).strip().lower() if isinstance(raw_access, str) else ""
+    if access not in {"read-only", "workspace-write"}:
+        raise ValueError(t("shell_tool.invalid_sandbox_access", access=raw_access))
+    access_policy = cast(Literal["read-only", "workspace-write"], access)
+
+    raw_network = config.get("system.sandbox_network", "none")
+    network = str(raw_network).strip().lower() if isinstance(raw_network, str) else ""
+    if network not in {"none", "bridge"}:
+        raise ValueError(t("shell_tool.invalid_sandbox_network", network=raw_network))
+    network_policy = cast(Literal["none", "bridge"], network)
+
+    raw_image = config.get("system.sandbox_image", "pocket-agent-sandbox:python314")
+    image = str(raw_image).strip() if isinstance(raw_image, str) else ""
+    if not image or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", image):
+        raise ValueError(t("shell_tool.invalid_sandbox_image"))
+
+    host_workspace = os.path.realpath(cwd or os.getcwd())
+    if "," in host_workspace:
+        raise ValueError(t("shell_tool.invalid_sandbox_workspace", cwd=host_workspace))
+
+    container_name = f"pocket-agent-{uuid.uuid4().hex[:12]}"
+    mount = f"type=bind,source={host_workspace},target=/workspace"
+    if access_policy == "read-only":
+        mount += ",readonly"
+
+    uid = getattr(os, "getuid", lambda: 1000)()
+    gid = getattr(os, "getgid", lambda: 1000)()
+    if uid == 0:
+        uid = 65532
+    if gid == 0:
+        gid = 65532
+
+    docker_args = [
+        "docker",
+        "run",
+        "--pull=never",
+        "--rm",
+        "--init",
+        "--name",
+        container_name,
+        "--network",
+        network_policy,
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit",
+        str(DEFAULT_SANDBOX_PIDS_LIMIT),
+        "--memory",
+        f"{DEFAULT_SANDBOX_MEMORY_BYTES // (1024 * 1024)}m",
+        "--cpus",
+        str(DEFAULT_SANDBOX_CPU_COUNT),
+        "--tmpfs",
+        f"/tmp:rw,noexec,nosuid,size={DEFAULT_SANDBOX_TMPFS_BYTES}",
+        "--mount",
+        mount,
+        "--workdir",
+        "/workspace",
+        "--user",
+        f"{uid}:{gid}",
+        image,
+        "sh",
+        "-c",
+        command,
+    ]
+    return ShellExecutionPlan(
+        command=docker_args,
+        use_shell=False,
+        container_name=container_name,
+        backend="docker",
+        access=access_policy,
+        network=network_policy,
+        popen_cwd=None,
+    )
+
+
+_SANDBOX_COMMAND_BUILDERS: dict[str, _SandboxCommandBuilder] = {
+    "none": _build_local_execution_plan,
+    "wsl": _build_wsl_execution_plan,
+    "docker": _build_docker_execution_plan,
+}
+
+
+def _create_execution_plan(command: str, cwd: str | None) -> ShellExecutionPlan:
+    """依設定透過後端 Strategy 表建立命令執行計畫；無效模式一律拒絕。"""
     from pocket_agent.system.config import config
 
-    sandbox_mode = str(config.get("system.use_sandbox", "none") or "none").strip().lower()
-    if sandbox_mode == "wsl":
-        log.debug("Using WSL Sandbox")
-        return ["wsl", "--", "sh", "-c", command], False
-    if sandbox_mode == "docker":
-        container_name = str(config.get("system.sandbox_container", "pocket_sandbox") or "pocket_sandbox").strip()
-        log.debug("Using Docker Sandbox")
-        return ["docker", "exec", container_name, "sh", "-c", command], False
-    return command, True
+    raw_mode = config.get("system.use_sandbox", "none")
+    if not isinstance(raw_mode, str) or not raw_mode.strip():
+        raise ValueError(t("shell_tool.invalid_sandbox_mode", mode=raw_mode))
+    sandbox_mode = raw_mode.strip().lower()
+    builder = _SANDBOX_COMMAND_BUILDERS.get(sandbox_mode)
+    if builder is None:
+        raise ValueError(t("shell_tool.invalid_sandbox_mode", mode=sandbox_mode))
+    return builder(command, cwd, config)
 
 
-def call_shell_tool(name: str, args: dict, confirm=None) -> str:
+def call_shell_tool(name: str, args: dict, confirm: _ShellConfirmCallback | None = None) -> str:
     """執行指令並回傳結果字串。confirm(command) 回傳 False 時拒絕執行。
 
     這是阻塞呼叫，core 端請用 asyncio.to_thread 包起來跑。
@@ -512,11 +728,42 @@ def call_shell_tool(name: str, args: dict, confirm=None) -> str:
     cwd = args.get("cwd") or None
     if cwd and not os.path.isdir(cwd):
         return f"[ERROR] {t('shell_tool.invalid_cwd', cwd=cwd)}"
+    host_cwd = os.path.realpath(cwd or os.getcwd())
 
-    confirm_prompt = command
+    try:
+        execution_plan = _create_execution_plan(command, cwd)
+    except ValueError as e:
+        return f"[ERROR] {e}"
+
+    backend_key = {
+        "local": "shell_tool.execution_backend_local",
+        "wsl": "shell_tool.execution_backend_wsl",
+        "docker": "shell_tool.execution_backend_docker",
+    }[execution_plan.backend]
+    access_key = {
+        "unrestricted": "shell_tool.execution_access_unrestricted",
+        "workspace-visible": "shell_tool.execution_access_workspace-visible",
+        "read-only": "shell_tool.execution_access_read-only",
+        "workspace-write": "shell_tool.execution_access_workspace-write",
+    }[execution_plan.access]
+    network_key = {
+        "host": "shell_tool.execution_network_host",
+        "wsl-network": "shell_tool.execution_network_wsl-network",
+        "none": "shell_tool.execution_network_none",
+        "bridge": "shell_tool.execution_network_bridge",
+    }[execution_plan.network]
+    context = t(
+        "shell_tool.confirm_execution_context",
+        backend=t(backend_key),
+        cwd=host_cwd,
+        access=t(access_key),
+        network=t(network_key),
+    )
+    display_command = command
     if safety.verdict == CommandVerdict.CAUTION:
         localized_reason = t(safety.reason_key) if safety.reason_key else safety.reason
-        confirm_prompt = t("confirmation.git_caution_banner", reason=localized_reason, command=command)
+        display_command = t("confirmation.git_caution_banner", reason=localized_reason, command=command)
+    confirm_prompt = ShellConfirmationContext(command, f"{context}\n{display_command}")
 
     start_generation = _shell_cancel_generation
     refusal = _evaluate_shell_confirmation(confirm, confirm_prompt, start_generation)
@@ -528,13 +775,12 @@ def call_shell_tool(name: str, args: dict, confirm=None) -> str:
     # GUI 程式底下跑 console 指令不要閃出黑視窗
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
-    log.debug("CLI run: %s", command)
-    cmd_args, is_shell = _build_sandbox_command(command)
+    log.debug("CLI run (%s): %s", execution_plan.backend, command)
 
     try:
         kwargs: dict[str, Any] = {
-            "shell": is_shell,
-            "cwd": cwd,
+            "shell": execution_plan.use_shell,
+            "cwd": execution_plan.popen_cwd,
             "env": scrub_subprocess_env(),
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
@@ -547,15 +793,18 @@ def call_shell_tool(name: str, args: dict, confirm=None) -> str:
         with _shell_proc_lock:
             if _shell_cancel_generation != start_generation:
                 return t("shell_tool.cancelled_before_exec")
-            proc = subprocess.Popen(cmd_args, **kwargs)
+            proc = subprocess.Popen(execution_plan.command, **kwargs)
             strategy = _create_containment_strategy()
             strategy.attach(proc)
             _active_shell_procs.add(proc)
             _active_proc_strategies[proc] = strategy
+            if execution_plan.container_name:
+                _active_sandbox_containers[proc] = execution_plan.container_name
 
         # 累積原始位元組，結束後一次解碼，避免多位元組字元被分段切斷而誤判編碼
         output_buf = bytearray()
         truncated = [False]
+        truncation_termination: list[ShellTerminationStatus | None] = [None]
 
         def reader_thread() -> None:
             while True:
@@ -568,7 +817,7 @@ def call_shell_tool(name: str, args: dict, confirm=None) -> str:
                 output_buf.extend(buf)
                 if len(output_buf) > MAX_OUTPUT_BYTES:
                     truncated[0] = True
-                    _kill_proc_tree(proc)
+                    truncation_termination[0] = _kill_proc_tree(proc)
                     break
 
         t_reader = threading.Thread(target=reader_thread, daemon=True)
@@ -584,6 +833,9 @@ def call_shell_tool(name: str, args: dict, confirm=None) -> str:
                 truncated[0] = True
             if truncated[0]:
                 text += t("shell_tool.output_truncated_notice", max_chars=MAX_OUTPUT)
+                term_status = truncation_termination[0]
+                if term_status is not None and (not term_status.exited or not term_status.tree_cleanup_confirmed):
+                    text += t("shell_tool.termination_unconfirmed_notice", backend=term_status.backend)
             return text.strip()
 
         try:
@@ -611,6 +863,9 @@ def call_shell_tool(name: str, args: dict, confirm=None) -> str:
             with _shell_proc_lock:
                 _active_shell_procs.discard(proc)
                 strat = _active_proc_strategies.pop(proc, None)
+                _active_sandbox_containers.pop(proc, None)
+            with _sandbox_cleanup_lock:
+                _sandbox_cleanup_results.pop(proc, None)
             if strat is not None:
                 strat.cleanup()
             try:

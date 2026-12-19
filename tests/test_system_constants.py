@@ -18,6 +18,13 @@ def test_default_config_maps_to_constants():
     assert sys_cfg["repo_map_budget"] == constants.DEFAULT_REPO_MAP_BUDGET_TOKENS
     assert sys_cfg["max_tool_rounds"] == constants.DEFAULT_MAX_TOOL_ROUNDS
     assert sys_cfg["tool_profile"] == constants.DEFAULT_TOOL_PROFILE
+    assert sys_cfg["use_sandbox"] == "none"
+    assert sys_cfg["sandbox_image"] == "pocket-agent-sandbox:python314"
+    assert sys_cfg["sandbox_access"] == "read-only"
+    assert sys_cfg["sandbox_network"] == "none"
+    assert config.EnvConfigProvider.ENV_MAP["system.sandbox_image"] == "SANDBOX_IMAGE"
+    assert config.EnvConfigProvider.ENV_MAP["system.sandbox_access"] == "SANDBOX_ACCESS"
+    assert config.EnvConfigProvider.ENV_MAP["system.sandbox_network"] == "SANDBOX_NETWORK"
     assert sys_cfg["edit_policy"] == constants.DEFAULT_EDIT_POLICY
     assert sys_cfg["trusted_mcp_servers"] == list(constants.DEFAULT_ALLOWED_LOCAL_MCP_SERVERS)
     assert sys_cfg["untrusted_content_escalate"] == constants.DEFAULT_UNTRUSTED_CONTENT_ESCALATE

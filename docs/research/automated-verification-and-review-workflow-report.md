@@ -32,7 +32,7 @@ flowchart TD
 
 - **檢查範圍**：格式與 Lint（`ruff`）、相依與分層守衛（`scripts/check_imports.py`、`test_architecture_layering.py`）、多語系對稱（`test_i18n.py`）、靜態資安與機密掃描（如 `bandit`／`semgrep`／`gitleaks`）以及自動化回歸測試（`pytest`）。
 - **依環境授權邊界分流**：
-  - **允許自動驗證之專案／沙盒環境**：透過 `permissions.py` 設定精準測試白名單，或搭配 `system.use_sandbox`（Docker／WSL）讓 Executor 收尾執行回歸測試；失敗時由 [failure_capsule.py](../../src/pocket_agent/core/failure_capsule.py) 提煉精簡錯誤摘要供自動修復，並設重試上限（建議 2～3 次，超限觸發 `report_to_planner`）。
+  - **允許自動驗證之專案／沙盒環境**：透過 `permissions.py` 設定精準測試白名單，或在已核准的 Docker 環境以 `system.use_sandbox=docker` 執行 `run_command`；此模式只隔離該 Shell 命令，不隔離原生 `fs` 或 MCP，且 WSL 僅為相容性執行方式、不是安全沙盒。失敗時可由 [failure_capsule.py](../../src/pocket_agent/core/failure_capsule.py) 提煉精簡錯誤摘要供人工或受控流程修復，並設重試上限（建議 2～3 次，超限觸發 `report_to_planner`）。
   - **禁止自動執行 Shell 之受控環境（例如本專案 [PROJECT_INSTRUCTIONS.md](../PROJECT_INSTRUCTIONS.md) 第 6 節規範）**：不應由 AI 繞過規範代跑測試；改由使用者手動執行預先整理之驗證指令，或推送分支觸發 GitHub CI，再交由 [verifier.md](../../subagents/verifier.md) 綁定最新 `Head SHA` 彙整真實證據（若使用者欲於改檔當下先捕捉語法錯誤，可自行選擇在 [hooks-lifecycle.md](../architecture/hooks-lifecycle.md) 記載之 `hooks.json` 配置 `after_tool` ＋ `inject_output`）。
 
 ### 第二層：獨立第三方語意審查（Independent Fresh-Context Reviewer）
@@ -77,7 +77,7 @@ flowchart TD
    - 建立嚴格唯讀、獨立新鮮上下文的 `subagents/reviewer.md`，內建四維審查清單（正確性／需求／規範／資安）與 `Blocker / Warning / Nit` 結構化輸出格式，先以 3～5 次真實變更實測並調降誤報率。
    - 針對高風險或跨模組變更，可搭配 `/parallel` 同時派發功能規範審查與專職資安審查子代理並行檢視同一份異動。
 2. **第二步（明確定義回歸測試執行權邊界）**：
-   - 依使用情境擇一落地：允許專案級測試白名單或 `system.use_sandbox` 容器內自動執行回歸測試；或在受控環境維持「人類手動執行／CI 執行 ＋ [verifier.md](../../subagents/verifier.md) 核對真實輸出」。
+   - 依使用情境擇一落地：透過專案級白名單執行經核准的測試命令；或在已核准的 Docker 環境以 `system.use_sandbox=docker` 讓 `run_command` 執行測試；若無法提供 Docker，則維持「人類手動執行／CI 執行 ＋ [verifier.md](../../subagents/verifier.md) 核對真實輸出」。注意，Docker 模式只隔離 Shell 命令，不隔離 `fs`／MCP；WSL 也不可視為安全沙盒。
 3. **第三步（收斂進 Auto-Route 自動閉環 — 方案 2）**：
    - 待審查契約經實戰驗證成熟後，再升級 [routing.py](../../src/pocket_agent/core/routing.py) 之 `final_review` 階段：隔離 Executor 探索雜訊、注入四維檢查表與測試證據，並嚴格限制僅對 `Blocker` 觸發有界回派（上限 `max_reviews`）。
 

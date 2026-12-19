@@ -19,6 +19,7 @@ ROOT = Path(SPECPATH).parent
 # 要和 pocket_agent/system/paths.py 的 bundle_dir() 假設一致。
 datas = [
     (str(ROOT / "subagents"),                       "subagents"),
+    (str(ROOT / "sandbox"),                          "sandbox"),
     (str(ROOT / "mcp_config.example.yaml"),      "."),
     (str(ROOT / ".env.example"),                 "."),
     (str(ROOT / "mcp_servers" / "*.py"), "mcp_servers"),

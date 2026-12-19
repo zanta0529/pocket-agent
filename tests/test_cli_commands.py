@@ -652,6 +652,8 @@ def test_builtin_pr_command_macro_and_packaging_sync():
 
     assert "commands" in updater.APP_SYNC_ITEMS
     assert "commands" in build_portable.APP_ITEMS
+    assert "sandbox" in updater.APP_SYNC_ITEMS
+    assert "sandbox" in build_portable.APP_ITEMS
 
 
 def test_builtin_ci_and_issue_command_macros():

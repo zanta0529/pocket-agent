@@ -4,7 +4,7 @@ from pathlib import Path
 from setuptools import setup
 from setuptools.command.build_py import build_py
 
-BUNDLED_ROOT_FILES: tuple[str, ...] = ("mcp_config.example.yaml", ".env.example")
+BUNDLED_FILES: tuple[str, ...] = ("mcp_config.example.yaml", ".env.example", "sandbox/Dockerfile")
 
 
 def copy_bundled_assets(repo_root: Path, target_dir: Path) -> list[str]:
@@ -38,10 +38,11 @@ def copy_bundled_assets(repo_root: Path, target_dir: Path) -> list[str]:
             shutil.copy2(src_file, dest_file)
             copied.append(str(dest_file))
 
-    for name in BUNDLED_ROOT_FILES:
+    for name in BUNDLED_FILES:
         src_file = repo_root / name
         if src_file.is_file():
             dest_file = target_dir / name
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_file, dest_file)
             copied.append(str(dest_file))
 

@@ -39,7 +39,9 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
     "reasoning_effort": "auto",
     "log_level": "WARNING",
     "use_sandbox": "none",
-    "sandbox_container": "pocket_sandbox",
+    "sandbox_image": "pocket-agent-sandbox:python314",
+    "sandbox_access": "read-only",
+    "sandbox_network": "none",
     "auto_learn": false,
     "tool_profile": "auto",
     "edit_policy": "auto",
@@ -66,13 +68,29 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 }
 ```
 
+啟用 `docker` 模式前，請先安裝並啟動 Docker，再建置預設映像。原始碼版本於專案根目錄執行以下命令；Portable 版本的建置內容位於 `app/sandbox/`：
+
+```text
+# 原始碼版本（專案根目錄）
+docker build -t pocket-agent-sandbox:python314 sandbox
+
+# Portable 版本（解壓後的根目錄）
+docker build -t pocket-agent-sandbox:python314 app/sandbox
+```
+
+預設映像包含 Python 3.14 與 Git；若需要其他工具或依賴，請以此 Dockerfile 建置自訂映像並設定 `system.sandbox_image`。透過 Python 套件安裝時，Dockerfile 隨附於 `pocket_agent/_bundled/sandbox/`。
+
+之後將 `system.use_sandbox` 設為 `docker`。預設工作區唯讀、網路停用；需執行會產生工作區檔案的命令時，才將 `system.sandbox_access` 設為 `workspace-write`。需要容器網路時，另將 `system.sandbox_network` 明確設為 `bridge`。舊版 `system.sandbox_container`／`SANDBOX_CONTAINER` 不再指定既有容器，請改用映像設定。映像或 Docker 執行環境缺失時，命令會失敗，不會退回本機執行。
+
 | 鍵值 (Key)                 | 型別      | 預設值             | 環境變數                        | 說明                                                                                                      |
 | :------------------------- | :-------- | :----------------- | :------------------------------ | :-------------------------------------------------------------------------------------------------------- |
 | `system.max_tool_rounds`   | `integer` | `20`               | `MAX_TOOL_ROUNDS`               | 單輪對話中允許 Agent 連續調用工具的最大輪次上限。                                                         |
 | `system.reasoning_effort`  | `string`  | `"auto"`           | `POCKET_AGENT_REASONING_EFFORT` | 預設推理強度（`auto`, `high`, `medium`, `low`, `none`），可於 `pocket setup` 設定，對話中可用 `/reasoning` (或 `/effort`) 即時切換並持久化。 |
 | `system.log_level`         | `string`  | `"WARNING"`        | `POCKET_AGENT_LOG_LEVEL`        | 終端機與檔案的日誌記錄等級（可設 `DEBUG`, `INFO`, `WARNING`, `ERROR`）。檔案儲存於全域 `~/.pocket-agent/logs/agent_YYYY-MM-DD.log`。 |
-| `system.use_sandbox`       | `string`  | `"none"`           | `USE_SANDBOX`                   | 命令列執行沙盒模式（`none` 表示直接本機執行；`docker` 表示透過容器隔離）。                                |
-| `system.sandbox_container` | `string`  | `"pocket_sandbox"` | `SANDBOX_CONTAINER`             | 沙盒 Docker 容器名稱。                                                                                    |
+| `system.use_sandbox`       | `string`  | `"none"`                       | `USE_SANDBOX`      | 命令執行後端：`none` 為未隔離的本機執行；`docker` 為每次指令建立受限短生命週期容器；`wsl` 僅為相容性執行方式，**不是安全沙盒**。無效值會拒絕執行。 |
+| `system.sandbox_image`     | `string`  | `"pocket-agent-sandbox:python314"` | `SANDBOX_IMAGE` | Docker 沙盒映像名稱；需先由使用者建置或提供映像，不存在時拒絕執行，不會回退至本機。 |
+| `system.sandbox_access`    | `string`  | `"read-only"`                  | `SANDBOX_ACCESS`   | Docker 工作區掛載權限：`read-only` 或 `workspace-write`；容器根檔案系統一律唯讀。 |
+| `system.sandbox_network`   | `string`  | `"none"`                       | `SANDBOX_NETWORK`  | Docker 網路：`none` 預設停用網路；`bridge` 明確啟用容器網路。 |
 | `system.auto_learn`        | `boolean` | `false`            | `POCKET_AGENT_AUTO_LEARN`       | 是否在對話結束後自動分析萃取共用技能。                                                                    |
 | `system.tool_profile`      | `string`  | `"auto"`           | `POCKET_AGENT_TOOL_PROFILE`     | 工具表面與上下文精簡配置檔（`auto`、`full`、`minimal`、`nano`），亦可用 `/tune` 即時切換。               |
 | `system.edit_policy`       | `string`  | `"auto"`           | `POCKET_AGENT_EDIT_POLICY`      | 檔案編輯確認策略（`auto`、`ask`、`strict`），預設自動放行工作區內一般檔案，亦可用 `/edit-policy` 或 `Shift+Tab` 即時切換。 |

@@ -5,3 +5,4 @@ recursive-include src/pocket_agent/locales *.json
 recursive-include subagents *.md
 recursive-include mcp_servers *.py
 recursive-include mcp_servers *.json
+recursive-include sandbox Dockerfile
