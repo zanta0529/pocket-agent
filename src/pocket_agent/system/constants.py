@@ -395,6 +395,7 @@ PROVIDER_AZURE = "azure"
 PROVIDER_CEREBRAS = "cerebras"
 PROVIDER_GEMINI = "gemini"
 PROVIDER_GEMINI_OAUTH = "gemini_oauth"
+PROVIDER_GITHUB_COPILOT = "github-copilot"
 PROVIDER_GROQ = "groq"
 PROVIDER_MISTRAL = "mistral"
 PROVIDER_OLLAMA = "ollama"
@@ -417,6 +418,21 @@ DEFAULT_OPENAI_AUTH_URL = "https://auth.openai.com/oauth/authorize"
 DEFAULT_OPENAI_TOKEN_URL = "https://auth.openai.com/oauth/token"
 DEFAULT_GEMINI_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 DEFAULT_GEMINI_TOKEN_URL = "https://oauth2.googleapis.com/token"
+
+# GitHub Copilot Device Flow（採用 OpenCode 使用的 Copilot OAuth client 與服務端點）
+GITHUB_COPILOT_CLIENT_ID = "Iv1.b507a08c87ecfe98"
+GITHUB_COPILOT_DEVICE_CODE_URL = "https://github.com/login/device/code"
+GITHUB_COPILOT_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_COPILOT_TOKEN_URL = "https://api.github.com/copilot_internal/v2/token"
+GITHUB_COPILOT_BASE_URL = "https://api.githubcopilot.com"
+GITHUB_COPILOT_API_VERSION = "2026-06-01"
+GITHUB_COPILOT_REQUEST_TIMEOUT_SEC = 15.0
+GITHUB_COPILOT_TOKEN_REFRESH_MARGIN_SEC = 60.0
+GITHUB_COPILOT_DEFAULT_TOKEN_CACHE_SEC = 300.0
+GITHUB_COPILOT_DEVICE_CODE_DEFAULT_INTERVAL_SEC = 5.0
+GITHUB_COPILOT_DEVICE_CODE_DEFAULT_EXPIRES_SEC = 900.0
+GITHUB_COPILOT_DEVICE_CODE_SLOW_DOWN_SEC = 5.0
+GITHUB_COPILOT_MODEL_CACHE_TTL_SEC = 3600
 
 # OpenAI 官方 Sign in with ChatGPT（刻意不開放覆寫端點，避免 token 被導向他處）
 SIWC_ISSUER = "https://auth.openai.com"

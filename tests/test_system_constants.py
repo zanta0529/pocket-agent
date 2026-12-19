@@ -45,6 +45,11 @@ def test_default_config_maps_to_constants():
         config.DEFAULT_CONFIG["auto_route"]["executor_max_rounds"] == constants.DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS
     )
     assert config.DEFAULT_CONFIG["providers"]["openai_siwc"]["agent_name_hint"] == constants.SIWC_DEFAULT_AGENT_NAME
+    assert constants.PROVIDER_GITHUB_COPILOT == "github-copilot"
+    assert constants.GITHUB_COPILOT_BASE_URL == "https://api.githubcopilot.com"
+    assert constants.GITHUB_COPILOT_DEVICE_CODE_URL == "https://github.com/login/device/code"
+    assert constants.GITHUB_COPILOT_TOKEN_URL.endswith("/copilot_internal/v2/token")
+    assert constants.GITHUB_COPILOT_MODEL_CACHE_TTL_SEC == 3600
 
 
 def test_module_aliases_backward_compatibility():

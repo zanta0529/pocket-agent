@@ -23,7 +23,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 
 | 鍵值 (Key)        | 型別     | 預設值          | 環境變數                | 說明                                                                                                                     |
 | :---------------- | :------- | :-------------- | :---------------------- | :----------------------------------------------------------------------------------------------------------------------- |
-| `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openai-api`, `openai_siwc`, `openrouter`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `gemini_oauth`, `openai-compatible`） |
+| `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openai-api`, `openai_siwc`, `github-copilot`, `openrouter`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `gemini_oauth`, `openai-compatible`） |
 | `active_model`    | `string` | `"gpt-6-astra"` | `OPENAI_MODEL`          | 目前啟用的模型名稱                                                                                                       |
 | `locale`          | `string` | `"zh_TW"`       | `POCKET_AGENT_LANG`     | 介面顯示語系（主程式對應 `src/pocket_agent/locales/<locale>/**/*.json`，各隨附 MCP 伺服器對應 `mcp_servers/<domain>/locales/<locale>.json`，如 `zh_TW`、`en_US`）；可透過 `setup` 或 `/config` 選單切換。 |
 | `auto_route`      | `object` | `{"enabled": false, "max_replans": 3, "planner_max_rounds": 25, "executor_max_rounds": 50, "max_reviews": 2, "review_interval": 8, "final_review": "auto", "subagent_role": "executor", "profiles": {}}` | — | Auto-Route 雙模型自動路由設定（各供應商獨立儲存 `planner`／`executor` 的 `model` 與 `reasoning_effort`；透過 `/model` 切換時會同步持久化 `active_provider` 與 `active_model`。`max_replans`、`planner_max_rounds`、`executor_max_rounds`、`max_reviews`、`review_interval`、`final_review` 與 `subagent_role` 可於設定檔、`/config` 或環境變數 `POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS`／`POCKET_AGENT_PLANNER_MAX_ROUNDS`／`POCKET_AGENT_EXECUTOR_MAX_ROUNDS`／`POCKET_AGENT_AUTO_ROUTE_MAX_REVIEWS`／`POCKET_AGENT_AUTO_ROUTE_REVIEW_INTERVAL`／`POCKET_AGENT_AUTO_ROUTE_FINAL_REVIEW`／`POCKET_AGENT_AUTO_ROUTE_SUBAGENT_ROLE` 調整；`subagent_role` 預設 `"executor"`，控制未在子代理 `.md` 覆寫模型時所沿用之角色）。 |
@@ -174,6 +174,14 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
 - `agent_name_hint`: 首次動態註冊時顯示於授權畫面的應用程式名稱（預設 `"Pocket Agent"`）。
 - `client_id`: 授權完成後由 OpenAI 配發並自動保存的客戶端 ID（`oaiapp_...`）。
 - `host_id`: 首次使用時自動產生並保存的本機裝置識別碼（`urn:uuid:...`，非機密）。
+
+#### 1.2 GitHub Copilot (`github-copilot`)
+
+透過 GitHub OAuth Device Flow 登入；長效 GitHub OAuth Token 儲存於 OS Keyring，Keyring 不可用時使用主密碼保護的 JWE 加密庫。Copilot 短效 API Token 僅在記憶體快取，並於請求前更新；執行 `pocket logout` 可清除目前 Provider 的登入憑證。此整合不需在 `config.json` 或環境變數設定 API Key。
+
+模型清單依 `/models` 回傳的 `supported_endpoints` 選擇 Chat Completions 或 Responses API；只提供 Anthropic Messages 的模型不列入清單。端點中繼資料缺漏或同時列出兩種 HTTP API 時，才以模型名稱規則作後備判斷。
+
+> ⚠️ 推論使用 `api.githubcopilot.com` 與 GitHub Copilot 服務的非公開介面，並非 GitHub 文件化的通用 LLM API。端點、模型可用性與使用條款可能變更；使用前請確認符合您的 Copilot 方案及 GitHub 政策。
 
 #### 2. OpenRouter (`providers.openrouter`)
 
