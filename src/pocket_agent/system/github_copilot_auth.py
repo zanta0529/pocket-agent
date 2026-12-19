@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import httpx
 
 from pocket_agent.system.constants import (
+    DEFAULT_GITHUB_COPILOT_API_VERSION,
     GITHUB_COPILOT_ACCESS_TOKEN_URL,
     GITHUB_COPILOT_BASE_URL,
     GITHUB_COPILOT_CLIENT_ID,
@@ -50,7 +51,7 @@ def copilot_request_headers() -> dict[str, str]:
 
     api_version = config.get("providers.github_copilot.api_version")
     if not isinstance(api_version, str) or not api_version.strip():
-        raise ValueError(t("auth.github_copilot_api_version_missing"))
+        api_version = DEFAULT_GITHUB_COPILOT_API_VERSION
     return {
         "Accept": "application/json",
         "User-Agent": "PocketAgent",

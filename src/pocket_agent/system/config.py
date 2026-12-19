@@ -154,7 +154,7 @@ DEFAULT_CONFIG = {
             "host_id": "",
         },
         "github_copilot": {
-            "api_version": "2026-08-01",
+            "api_version": "",
         },
         "openrouter": {
             "api_key": "",
