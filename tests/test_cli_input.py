@@ -53,6 +53,8 @@ def isolated_slash_completer() -> Iterator[SlashCommandCompleter]:
 @pytest.mark.parametrize(
     ("prefix", "expected_pairs"),
     [
+        ("/clean", [("clean", "clean (gc)")]),
+        ("/gc", [("clean", "clean (gc)")]),
         ("/code-", [("code-search", "code-search (cs)")]),
         ("/cs", [("code-search", "code-search (cs)")]),
         ("/mcp", [("mcp", "mcp (tools)")]),

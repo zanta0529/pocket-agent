@@ -164,6 +164,7 @@ class SlashCommandCompleter(Completer):
 
         aliases = {
             "activity": "changes",
+            "clean": "gc",
             "code-search": "cs",
             "edit-policy": "edit",
             "exit": "quit",

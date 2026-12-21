@@ -296,10 +296,16 @@ def prepare_low_il_sandbox_tmp() -> Path:
 
 
 def cleanup_low_il_sandbox_tmp(sandbox_tmp: Path | None) -> None:
-    """安全清除單次 Low-IL 執行暫存目錄。"""
+    """安全清除單次 Low-IL 執行暫存目錄，若父目錄 sandbox_tmp/ 已空則一併移除。"""
     if sandbox_tmp is None:
         return
     shutil.rmtree(sandbox_tmp, ignore_errors=True)
+    parent = sandbox_tmp.parent
+    if parent.name == "sandbox_tmp":
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
 
 
 def _create_low_integrity_token() -> int:
