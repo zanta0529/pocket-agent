@@ -25,6 +25,7 @@ from pocket_agent.system.constants import (
     DEFAULT_HOUSEKEEPING_MAX_FILES,
     DEFAULT_HOUSEKEEPING_MAX_SIZE_MB,
     DEFAULT_HOUSEKEEPING_TTL_DAYS,
+    DEFAULT_SANDBOX_TMP_STALE_SECONDS,
     SEARCH_FTS_MAX_DB_SIZE_MB,
 )
 from pocket_agent.system.paths import log_dir, scratch_dir, user_dir
@@ -97,7 +98,9 @@ _SCRATCH_TARGET_SPECS: tuple[ScratchTargetSpec, ...] = (
     ),
 )
 _SCRATCH_SPECS_BY_KEY: dict[str, ScratchTargetSpec] = {spec.key: spec for spec in _SCRATCH_TARGET_SPECS}
-_RESERVED_SCRATCH_SUBDIRS: frozenset[str] = frozenset(spec.subdir for spec in _SCRATCH_TARGET_SPECS if spec.subdir)
+_RESERVED_SCRATCH_SUBDIRS: frozenset[str] = frozenset(
+    {*(spec.subdir for spec in _SCRATCH_TARGET_SPECS if spec.subdir), "sandbox_tmp"}
+)
 
 
 def _parse_bool_config(val: Any, default: bool = True) -> bool:
@@ -608,7 +611,69 @@ class Housekeeper:
             cleaned, freed = sub_hk._clean_scratch_target(spec, ttl_days, max_files, max_size_mb)
             total_cleaned += cleaned
             total_freed += freed
+        c_tmp, b_tmp = sub_hk.clean_sandbox_tmp()
+        total_cleaned += c_tmp
+        total_freed += b_tmp
         return (total_cleaned, total_freed)
+
+    def clean_sandbox_tmp(self, max_age_sec: int | None = None) -> tuple[int, int]:
+        """清理異常中止殘留的 win-low-il sandbox_tmp/ 子項目；保護尚未逾時的執行中目錄。"""
+        sandbox_root = self.scratch_dir / "sandbox_tmp"
+        if sandbox_root.is_symlink() or not sandbox_root.is_dir():
+            return (0, 0)
+
+        eff_max_age = DEFAULT_SANDBOX_TMP_STALE_SECONDS if max_age_sec is None else max(0, int(max_age_sec))
+        now = time.time()
+        deleted_files = 0
+        freed_bytes = 0
+
+        for entry in list(sandbox_root.iterdir()):
+            if entry.is_symlink():
+                continue
+            try:
+                entry_stat = entry.stat()
+            except OSError:
+                continue
+
+            if entry.is_dir():
+                file_count = 0
+                byte_size = 0
+                newest_mtime = entry_stat.st_mtime
+                for child in entry.rglob("*"):
+                    if child.is_symlink():
+                        continue
+                    try:
+                        st = child.stat()
+                    except OSError:
+                        continue
+                    if st.st_mtime > newest_mtime:
+                        newest_mtime = st.st_mtime
+                    if child.is_file():
+                        file_count += 1
+                        byte_size += st.st_size
+                if now - newest_mtime < eff_max_age:
+                    continue
+                shutil.rmtree(entry, ignore_errors=True)
+                if not entry.exists():
+                    deleted_files += file_count
+                    freed_bytes += byte_size
+            elif entry.is_file():
+                if now - entry_stat.st_mtime < eff_max_age:
+                    continue
+                try:
+                    entry.unlink()
+                    deleted_files += 1
+                    freed_bytes += entry_stat.st_size
+                except OSError as e:
+                    log.warning("清理殘留 sandbox_tmp 檔案失敗: %s: %s", entry, e)
+
+        try:
+            if not any(sandbox_root.iterdir()):
+                sandbox_root.rmdir()
+        except OSError:
+            pass
+
+        return (deleted_files, freed_bytes)
 
     def clean_all_session_scratches(
         self,
@@ -760,8 +825,27 @@ class Housekeeper:
                     continue
 
         def _scan_scratch_tree(base_scratch: Path) -> None:
+            nonlocal file_count, total_bytes
             for spec in _SCRATCH_TARGET_SPECS:
                 _scan_dir(spec.resolve_dir(base_scratch), spec.pattern)
+            sandbox_root = base_scratch / "sandbox_tmp"
+            if sandbox_root.is_symlink() or not sandbox_root.is_dir():
+                return
+            try:
+                resolved_sb = sandbox_root.resolve(strict=False)
+            except OSError:
+                resolved_sb = sandbox_root
+            if resolved_sb in seen_dirs:
+                return
+            seen_dirs.add(resolved_sb)
+            for p in sandbox_root.rglob("*"):
+                if p.is_symlink() or not p.is_file():
+                    continue
+                try:
+                    total_bytes += p.stat().st_size
+                    file_count += 1
+                except OSError:
+                    continue
 
         _scan_scratch_tree(self.scratch_dir)
         _scan_dir(self.log_dir, None)
@@ -815,6 +899,7 @@ class Housekeeper:
         return (
             _CleanupStep("legacy_root_logs", self._clean_legacy_root_logs_with_bytes),
             *scratch_steps,
+            _CleanupStep("scratch_sandbox_tmp", self.clean_sandbox_tmp),
             _CleanupStep("logs", self.clean_logs),
             _CleanupStep("backups", self.clean_backups),
             _CleanupStep("all_session_scratches", self.clean_all_session_scratches),

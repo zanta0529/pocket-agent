@@ -476,3 +476,70 @@ def test_housekeeper_pipeline_and_scratch_spec_consistency(tmp_path, monkeypatch
     default_hk = Housekeeper(cwd=tmp_path, timestamp_file=tmp_path / "ts_default")
     default_steps = {step.name: step for step in default_hk._build_cleanup_pipeline()}
     assert default_steps["search_index"].enabled is True
+    assert default_steps["scratch_sandbox_tmp"].enabled is True
+
+
+def test_housekeeper_cleans_stale_sandbox_tmp_and_preserves_active_runs(tmp_path, monkeypatch):
+    """驗證 sandbox_tmp 逾時回收、保護執行中目錄、移除空父目錄與跨會話清理。"""
+    import os
+
+    from pocket_agent.system.win_low_il import cleanup_low_il_sandbox_tmp
+
+    fake_user = tmp_path / "user"
+    current_scratch = fake_user / "scratch" / "cur_sess"
+    old_sess = fake_user / "scratch" / "old_sess"
+    monkeypatch.setattr("pocket_agent.system.housekeeping.user_dir", lambda: fake_user)
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: fake_user)
+
+    stale_ts = time.time() - 7200
+    stale_run = current_scratch / "sandbox_tmp" / "stale_run"
+    stale_file = stale_run / "cache.bin"
+    stale_run.mkdir(parents=True)
+    stale_file.write_bytes(b"x" * 100)
+    os.utime(stale_file, (stale_ts, stale_ts))
+    os.utime(stale_run, (stale_ts, stale_ts))
+
+    active_run = current_scratch / "sandbox_tmp" / "active_run"
+    active_file = active_run / "live.bin"
+    active_run.mkdir(parents=True)
+    active_file.write_bytes(b"y" * 50)
+
+    old_run = old_sess / "sandbox_tmp" / "old_run"
+    old_file = old_run / "a.tmp"
+    old_run.mkdir(parents=True)
+    old_file.write_bytes(b"z" * 40)
+    os.utime(old_file, (stale_ts, stale_ts))
+    os.utime(old_run, (stale_ts, stale_ts))
+
+    hk = Housekeeper(
+        target_log_dir=tmp_path / "logs",
+        target_scratch_dir=current_scratch,
+        cwd=tmp_path,
+        timestamp_file=tmp_path / "ts",
+    )
+    res = hk.run_cleanup(force=True)
+    assert res["status"] == "success"
+    assert res["cleaned_files"] == 2
+    assert res["freed_bytes"] == 140
+    assert res["remaining_files"] == 1
+    assert not stale_run.exists()
+    assert not old_sess.exists()
+    assert active_file.is_file()
+
+    # 執行中目錄改為過期後再清理，空 sandbox_tmp/ 父目錄應一併移除
+    os.utime(active_file, (stale_ts, stale_ts))
+    os.utime(active_run, (stale_ts, stale_ts))
+    cleaned, freed = hk.clean_sandbox_tmp()
+    assert (cleaned, freed) == (1, 50)
+    assert not (current_scratch / "sandbox_tmp").exists()
+
+    # cleanup_low_il_sandbox_tmp：有兄弟目錄時保留父目錄，全部刪完時移除空父目錄
+    run1 = tmp_path / "s" / "sandbox_tmp" / "r1"
+    run2 = tmp_path / "s" / "sandbox_tmp" / "r2"
+    run1.mkdir(parents=True)
+    run2.mkdir(parents=True)
+    cleanup_low_il_sandbox_tmp(run1)
+    assert not run1.exists()
+    assert (tmp_path / "s" / "sandbox_tmp").is_dir()
+    cleanup_low_il_sandbox_tmp(run2)
+    assert not (tmp_path / "s" / "sandbox_tmp").exists()
