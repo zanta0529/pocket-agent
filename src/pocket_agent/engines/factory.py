@@ -13,6 +13,7 @@ from pocket_agent.engines.mistral_engine import MistralEngine
 from pocket_agent.engines.ollama_engine import OllamaChatEngine
 from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
 from pocket_agent.engines.openai_siwc_engine import OpenAISiwcEngine
+from pocket_agent.engines.opencode_engine import OpenCodeEngine
 from pocket_agent.engines.openrouter_engine import OpenRouterEngine
 from pocket_agent.engines.sambanova_engine import SambaNovaEngine
 from pocket_agent.system.constants import (
@@ -29,6 +30,7 @@ from pocket_agent.system.constants import (
     PROVIDER_OPENAI_API,
     PROVIDER_OPENAI_COMPATIBLE,
     PROVIDER_OPENAI_SIWC,
+    PROVIDER_OPENCODE,
     PROVIDER_OPENROUTER,
     PROVIDER_SAMBANOVA,
 )
@@ -42,6 +44,7 @@ ENGINE_MAP = {
     PROVIDER_OPENAI: OpenAIResponsesEngine,
     PROVIDER_OPENAI_API: OpenAIResponsesEngine,
     PROVIDER_OPENAI_SIWC: OpenAISiwcEngine,
+    PROVIDER_OPENCODE: OpenCodeEngine,
     PROVIDER_GEMINI: GeminiEngine,
     PROVIDER_GEMINI_OAUTH: GeminiEngine,
     PROVIDER_GITHUB_COPILOT: GitHubCopilotEngine,
@@ -77,6 +80,8 @@ class EngineFactory:
             return PROVIDER_OPENAI
         if _matches_host(host, "openrouter.ai"):
             return PROVIDER_OPENROUTER
+        if _matches_host(host, "opencode.ai"):
+            return PROVIDER_OPENCODE
         if _matches_host(host, "generativelanguage.googleapis.com"):
             return PROVIDER_GEMINI
         if _matches_host(host, "githubcopilot.com"):

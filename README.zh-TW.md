@@ -12,7 +12,7 @@
 
 **PocketAgent** 是一款具備企業級擴充性與安全性的本機端 Python AI 代理工具，提供極簡、高效且專注於開發者體驗的命令列 (CLI) 介面。
 
-本專案的核心優勢在於採用了 **OAuth PKCE 認證直接串接 ChatGPT 後端 (Codex API)**，這意味著只要您擁有 ChatGPT Plus/Pro 帳號，即可免費運用進階模型與深度的邏輯推理 (Reasoning) 能力，完全不需要申請或消耗 OpenAI API Key 的額外計費餘額。同時，專案也完美相容於 **OpenRouter API**、**Gemini (Google AI Studio)**（支援 API Key 與 Google OAuth 雙軌登入），亦支援 GitHub Copilot OAuth Device Flow，並廣泛支援各大具備免費開發者額度的雲端推理平台（包含 **Cerebras Cloud**、**Groq Cloud**、**SambaNova Cloud** 與 **Mistral AI**）。此外，內建強大的本地端大語言模型 (Ollama) 與 **Ollama Cloud** API Key 串接支援，滿足對資料隱私具高度要求的離線開發及雲端混合場景。
+本專案的核心優勢在於採用了 **OAuth PKCE 認證直接串接 ChatGPT 後端 (Codex API)**，這意味著只要您擁有 ChatGPT Plus/Pro 帳號，即可免費運用進階模型與深度的邏輯推理 (Reasoning) 能力，完全不需要申請或消耗 OpenAI API Key 的額外計費餘額。同時，專案也完美相容於 **OpenRouter API**、**OpenCode (API Key)**（Console／Go）、**Gemini (Google AI Studio)**（支援 API Key 與 Google OAuth 雙軌登入），亦支援 GitHub Copilot OAuth Device Flow，並廣泛支援各大具備免費開發者額度的雲端推理平台（包含 **Cerebras Cloud**、**Groq Cloud**、**SambaNova Cloud** 與 **Mistral AI**）。此外，內建強大的本地端大語言模型 (Ollama) 與 **Ollama Cloud** API Key 串接支援，滿足對資料隱私具高度要求的離線開發及雲端混合場景。
 
 > ⚠️ **重要免責提醒（Important Disclaimer）**：本工具（含核心代理與所有內建／外掛 MCP 伺服器）具備執行本機指令、讀寫檔案及操作遠端主機與瀏覽器之能力，且 AI 模型輸出具非確定性。使用者須自行審查操作並承擔一切風險，任何非預期行為或衍生損害皆與原作者無關。使用前請務必詳閱文末完整的「免責聲明（Disclaimer）」章節。
 
@@ -331,7 +331,7 @@ flowchart TB
 
     subgraph Engines["🔌 LLM 引擎層（轉接器模式）"]
         EngineAdapters["<b>EngineFactory 與轉接器</b><br/>OpenAI · OpenRouter · Cerebras · Ollama · Standard"]
-        LLMProviders["<b>模型供應商</b><br/>ChatGPT OAuth · GitHub Copilot · Azure · Cerebras · Gemini · Groq<br/>Mistral · SambaNova · Ollama · 自訂 v1"]
+        LLMProviders["<b>模型供應商</b><br/>ChatGPT OAuth · GitHub Copilot · OpenCode · Azure · Cerebras · Gemini · Groq<br/>Mistral · SambaNova · Ollama · 自訂 v1"]
         EngineAdapters --> LLMProviders
     end
 

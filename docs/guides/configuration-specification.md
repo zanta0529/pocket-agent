@@ -23,7 +23,7 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
 
 | 鍵值 (Key)        | 型別     | 預設值          | 環境變數                | 說明                                                                                                                     |
 | :---------------- | :------- | :-------------- | :---------------------- | :----------------------------------------------------------------------------------------------------------------------- |
-| `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openai-api`, `openai_siwc`, `github-copilot`, `openrouter`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `gemini_oauth`, `openai-compatible`） |
+| `active_provider` | `string` | `"openai"`      | `POCKET_AGENT_PROVIDER` | 目前啟用的主要模型供應商（如 `openai`, `openai-api`, `openai_siwc`, `github-copilot`, `openrouter`, `opencode`, `azure`, `cerebras`, `ollama`, `ollamacloud`, `sambanova`, `groq`, `mistral`, `gemini`, `gemini_oauth`, `openai-compatible`） |
 | `active_model`    | `string` | `"gpt-6-astra"` | `OPENAI_MODEL`          | 目前啟用的模型名稱                                                                                                       |
 | `locale`          | `string` | `"zh_TW"`       | `POCKET_AGENT_LANG`     | 介面顯示語系（主程式對應 `src/pocket_agent/locales/<locale>/**/*.json`，各隨附 MCP 伺服器對應 `mcp_servers/<domain>/locales/<locale>.json`，如 `zh_TW`、`en_US`）；可透過 `setup` 或 `/config` 選單切換。 |
 | `auto_route`      | `object` | `{"enabled": false, "max_replans": 3, "planner_max_rounds": 25, "executor_max_rounds": 50, "max_reviews": 2, "review_interval": 8, "final_review": "auto", "subagent_role": "executor", "profiles": {}}` | — | Auto-Route 雙模型自動路由設定（各供應商獨立儲存 `planner`／`executor` 的 `model` 與 `reasoning_effort`；透過 `/model` 切換時會同步持久化 `active_provider` 與 `active_model`。`max_replans`、`planner_max_rounds`、`executor_max_rounds`、`max_reviews`、`review_interval`、`final_review` 與 `subagent_role` 可於設定檔、`/config` 或環境變數 `POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS`／`POCKET_AGENT_PLANNER_MAX_ROUNDS`／`POCKET_AGENT_EXECUTOR_MAX_ROUNDS`／`POCKET_AGENT_AUTO_ROUTE_MAX_REVIEWS`／`POCKET_AGENT_AUTO_ROUTE_REVIEW_INTERVAL`／`POCKET_AGENT_AUTO_ROUTE_FINAL_REVIEW`／`POCKET_AGENT_AUTO_ROUTE_SUBAGENT_ROLE` 調整；`subagent_role` 預設 `"executor"`，控制未在子代理 `.md` 覆寫模型時所沿用之角色）。 |
@@ -249,6 +249,17 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
 
 - `api_key`: Cerebras Cloud API 金鑰（環境變數: `CEREBRAS_API_KEY`，儲存於 Keyring 或 JWE 加密庫）。
 - `base_url`: 預設為 `"https://api.cerebras.ai/v1"`（環境變數: `CEREBRAS_BASE_URL`，可於 `setup` 精靈或設定檔自訂）。
+
+#### 9. OpenCode (`providers.opencode`)
+
+支援 **OpenCode Console**（付費額度）與 **OpenCode Go**（月費訂閱）之 API Key 存取：
+
+- `api_key`: OpenCode Console API 金鑰（環境變數: `OPENCODE_API_KEY`，儲存於 Keyring 或 JWE 加密庫）。
+- `base_url`: 預設為 `"https://opencode.ai/inference/openai/v1"`（環境變數: `OPENCODE_BASE_URL`）。
+  - **OpenCode Console（預設）**：`https://opencode.ai/inference/openai/v1`（模型目錄自動對應 `/inference/v1/models`）。
+  - **OpenCode Go 訂閱**：`https://opencode.ai/inference/go/openai/v1`（模型目錄自動對應 `/inference/go/v1/models`）。
+
+> ⚠️ OpenCode 免費方案模型受官方伺服器端限制，僅限於官方 OpenCode 應用程式內呼叫；透過外部 API Key 呼叫免費模型會收到 HTTP 403（`FreeTierError`），請改用付費模型或 OpenCode Go 訂閱端點。
 
 ---
 

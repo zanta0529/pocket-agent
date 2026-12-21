@@ -180,6 +180,7 @@ DEFAULT_CONFIG = {
         "ollama_cloud": {"api_key": "", "base_url": "https://ollama.com/v1"},
         "azure": {"endpoint": "", "api_key": "", "api_version": ""},
         "cerebras": {"api_key": "", "base_url": "https://api.cerebras.ai/v1"},
+        "opencode": {"api_key": "", "base_url": "https://opencode.ai/inference/openai/v1"},
         "openai_compatible": {"base_url": "", "api_key": ""},
     },
 }
@@ -226,6 +227,8 @@ class EnvConfigProvider(ConfigProvider):
         "providers.azure.api_version": "AZURE_OPENAI_API_VERSION",
         "providers.cerebras.api_key": "CEREBRAS_API_KEY",
         "providers.cerebras.base_url": "CEREBRAS_BASE_URL",
+        "providers.opencode.api_key": "OPENCODE_API_KEY",
+        "providers.opencode.base_url": "OPENCODE_BASE_URL",
         "providers.gemini.api_key": "GEMINI_API_KEY",
         "providers.groq.api_key": "GROQ_API_KEY",
         "providers.mistral.api_key": "MISTRAL_API_KEY",
