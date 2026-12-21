@@ -182,7 +182,9 @@
     "copilot_quota_unlimited": "{label}：無限制",
     "copilot_quota_line": "{label}：剩餘 {remaining} / 上限 {limit}（已用 {used}，剩餘 {pct}%）",
     "copilot_quota_pct_only": "{label}：剩餘 {pct}%",
-    "copilot_reset_date": "配額重置日期：{date}"
+    "copilot_reset_date": "配額重置日期：{date}",
+    "copilot_model_not_supported": "模型 `{model}` 不受目前 GitHub Copilot 帳戶或端點支援，請使用 `/model` 切換其他模型，或先確認 `/usage` 額度狀態。",
+    "copilot_access_denied": "GitHub Copilot 拒絕存取（HTTP 403），請確認訂閱方案資格、模型權限或重新執行 `pocket-agent setup` 登入。"
   },
   "context_usage": {
     "kind_estimate": "估算",

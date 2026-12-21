@@ -4,12 +4,17 @@ import asyncio
 import logging
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Optional
 
-from pocket_agent.engines.base import QuotaInfo
+from pocket_agent.engines.base import EventStreamProgress, QuotaInfo
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
 from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
-from pocket_agent.system.constants import GITHUB_COPILOT_AUTO_MODEL, PROVIDER_GITHUB_COPILOT
+from pocket_agent.system.constants import (
+    GITHUB_COPILOT_AUTO_MAX_FALLBACKS,
+    GITHUB_COPILOT_AUTO_MODEL,
+    PROVIDER_GITHUB_COPILOT,
+)
 from pocket_agent.system.github_copilot_auth import (
     fetch_copilot_user_quota,
     format_copilot_http_error,
@@ -18,9 +23,12 @@ from pocket_agent.system.github_copilot_auth import (
 from pocket_agent.system.github_copilot_catalog import (
     cache_copilot_model_endpoints,
     fetch_copilot_model_catalog,
+    get_cached_copilot_auto_candidates,
     get_cached_copilot_default_model,
     get_cached_copilot_model_context_window,
     get_cached_copilot_model_endpoints,
+    is_copilot_auto_model_unsupported,
+    mark_copilot_auto_model_unsupported,
     select_copilot_chat_models,
 )
 from pocket_agent.system.i18n import t
@@ -97,6 +105,106 @@ def _format_quota_snapshot_line(label: str, snapshot: dict[str, Any]) -> str | N
     if _is_number(percent_remaining):
         return t("quota.copilot_quota_pct_only", label=label, pct=f"{float(percent_remaining):.1f}")
     return None
+
+
+def _is_snapshot_exhausted(snapshot: dict[str, Any]) -> bool:
+    if snapshot.get("unlimited") is True:
+        return False
+    entitlement = snapshot.get("entitlement")
+    remaining = snapshot.get("remaining")
+    if not _is_number(remaining):
+        remaining = snapshot.get("quota_remaining")
+    return _is_number(entitlement) and float(entitlement) > 0 and _is_number(remaining) and float(remaining) <= 0
+
+
+@dataclass(frozen=True)
+class _CopilotQuotaSummary:
+    """GitHub Copilot 配額解析結果（區分額度明細與重置日期以利 Markdown 排版）。"""
+
+    quota_info: QuotaInfo
+    chat_exhausted: bool
+    metric_lines: tuple[str, ...] = ()
+    reset_line: str | None = None
+
+
+def _parse_copilot_quota_payload(payload: dict[str, Any]) -> _CopilotQuotaSummary:
+    """解析 GitHub Copilot 配額回應並保留結構化的指標與重置日期欄位。"""
+    plan_type = _format_copilot_plan(payload.get("copilot_plan"))
+    metric_lines: list[str] = []
+    chat_exhausted = False
+    metric_defs = (
+        ("premium_interactions", "quota.copilot_metric_premium"),
+        ("chat", "quota.copilot_metric_chat"),
+        ("completions", "quota.copilot_metric_completions"),
+    )
+
+    snapshots = payload.get("quota_snapshots")
+    if isinstance(snapshots, dict):
+        for key, label_key in metric_defs:
+            snap = snapshots.get(key)
+            if not isinstance(snap, dict):
+                continue
+            if key == "chat" and _is_snapshot_exhausted(snap):
+                chat_exhausted = True
+            line = _format_quota_snapshot_line(t(label_key), snap)
+            if line:
+                metric_lines.append(line)
+    else:
+        monthly_quotas = payload.get("monthly_quotas")
+        limited_quotas = payload.get("limited_user_quotas")
+        if isinstance(monthly_quotas, dict) and isinstance(limited_quotas, dict):
+            for key, label_key in (
+                ("chat", "quota.copilot_metric_chat"),
+                ("completions", "quota.copilot_metric_completions"),
+            ):
+                limit_raw = monthly_quotas.get(key)
+                rem_raw = limited_quotas.get(key)
+                if _is_number(limit_raw) and _is_number(rem_raw):
+                    snap = {"entitlement": limit_raw, "remaining": rem_raw}
+                    if key == "chat" and _is_snapshot_exhausted(snap):
+                        chat_exhausted = True
+                    line = _format_quota_snapshot_line(t(label_key), snap)
+                    if line:
+                        metric_lines.append(line)
+
+    reset_date = (
+        payload.get("quota_reset_date") or payload.get("quota_reset_date_utc") or payload.get("limited_user_reset_date")
+    )
+    reset_line = (
+        t("quota.copilot_reset_date", date=reset_date.strip())
+        if isinstance(reset_date, str) and reset_date.strip()
+        else None
+    )
+    extra_lines = [*metric_lines, *([reset_line] if reset_line else [])]
+
+    if not plan_type and not extra_lines:
+        return _CopilotQuotaSummary(
+            quota_info=QuotaInfo(is_supported=False, message=t("quota.copilot_unavailable")),
+            chat_exhausted=False,
+        )
+    return _CopilotQuotaSummary(
+        quota_info=QuotaInfo(is_supported=True, plan_type=plan_type, extra_lines=extra_lines or None),
+        chat_exhausted=chat_exhausted,
+        metric_lines=tuple(metric_lines),
+        reset_line=reset_line,
+    )
+
+
+_MODEL_NOT_SUPPORTED_MARKERS: tuple[str, ...] = (
+    "model_not_supported",
+    "requested model is not supported",
+    "model is not supported",
+    "not supported for this endpoint",
+)
+_QUOTA_ERROR_MARKERS: tuple[str, ...] = (
+    "exceeded your monthly quota",
+    "quota exceeded",
+    "insufficient_quota",
+    "rate_limit_exceeded",
+    "usage limit",
+    "monthly quota",
+    "no quota",
+)
 
 
 def should_use_responses_api(model: str, *, base_url: str = "", api_key: str = "") -> bool:
@@ -178,12 +286,89 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
         effective_key = cred_key or api_key
         if effective_base or effective_key:
             cache_copilot_model_endpoints(items, base_url=effective_base, api_key=effective_key)
+        candidates = (
+            [
+                model_id
+                for model_id in selected
+                if not is_copilot_auto_model_unsupported(
+                    model_id,
+                    base_url=effective_base,
+                    api_key=effective_key,
+                )
+            ]
+            if (effective_base or effective_key)
+            else selected
+        )
+        if not candidates:
+            raise RuntimeError(t("auth.github_copilot_auto_model_unavailable"))
         self._apply_model_route(
-            selected[0],
+            candidates[0],
             base_url=effective_base,
             api_key=effective_key,
         )
         return self.model
+
+    def _error_text(self, exc: Exception) -> str:
+        payload, err_msg = self.extract_error_payload(exc)
+        parts = [str(exc), err_msg]
+        if isinstance(payload, dict):
+            for key in ("code", "type", "message"):
+                value = payload.get(key)
+                if isinstance(value, str) and value:
+                    parts.append(value)
+        return " ".join(parts).lower()
+
+    def _is_model_not_supported_error(self, exc: Exception) -> bool:
+        if getattr(exc, "status_code", None) != 400:
+            return False
+        text = self._error_text(exc)
+        return any(marker in text for marker in _MODEL_NOT_SUPPORTED_MARKERS)
+
+    def _is_quota_error(self, exc: Exception) -> bool:
+        if getattr(exc, "status_code", None) in (402, 429):
+            return True
+        text = self._error_text(exc)
+        return any(marker in text for marker in _QUOTA_ERROR_MARKERS)
+
+    def is_non_retryable_error(self, exc: Exception) -> bool:
+        """額度耗盡、權限拒絕 (403) 或模型不支援 (400) 時立即中止，避免無意義重試。"""
+        if super().is_non_retryable_error(exc):
+            return True
+        if getattr(exc, "status_code", None) == 403:
+            return True
+        return self._is_quota_error(exc) or self._is_model_not_supported_error(exc)
+
+    def parse_api_error(self, exc: Exception) -> str | None:
+        if self._is_model_not_supported_error(exc):
+            return t("quota.copilot_model_not_supported", model=self.model)
+        if getattr(exc, "status_code", None) == 403:
+            return t("quota.copilot_access_denied")
+        return super().parse_api_error(exc)
+
+    async def format_api_error_async(self, exc: Exception) -> str:
+        """為 Copilot 額度、權限與模型錯誤補充帳戶配額快照與友善提示。"""
+        hint = self.parse_api_error(exc)
+        sections: list[str] = [hint] if hint else []
+        status_code = getattr(exc, "status_code", None)
+        should_enrich = self._is_quota_error(exc) or self._is_model_not_supported_error(exc) or status_code == 403
+        if should_enrich:
+            try:
+                payload = await asyncio.to_thread(fetch_copilot_user_quota, use_cache=True)
+            except Exception as quota_exc:
+                log.debug("GitHub Copilot error quota enrichment failed (%s)", format_copilot_http_error(quota_exc))
+            else:
+                summary = _parse_copilot_quota_payload(payload)
+                if summary.quota_info.is_supported:
+                    if summary.chat_exhausted or self._is_quota_error(exc):
+                        plan_type = summary.quota_info.plan_type
+                        plan_suffix = t("quota.plan_suffix", plan=plan_type) if plan_type else ""
+                        sections.append(t("quota.usage_limit_reached", plan_suffix=plan_suffix).strip())
+                    if summary.metric_lines:
+                        sections.append("\n".join(f"- {line}" for line in summary.metric_lines))
+                    if summary.reset_line:
+                        sections.append(f"⏳ {summary.reset_line}")
+        combined_hint = "\n\n".join(sections) if sections else None
+        return self._build_api_error_message(exc, combined_hint)
 
     def _uses_responses_api(self) -> bool:
         return self._use_responses_api
@@ -227,62 +412,17 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
             return window
         return None
 
-    async def get_quota(self) -> QuotaInfo:
+    async def get_quota(self, *, use_cache: bool = True) -> QuotaInfo:
         """查詢 GitHub Copilot 帳戶方案與每月配額快照。"""
         try:
-            payload = await asyncio.to_thread(fetch_copilot_user_quota, use_cache=True)
+            payload = await asyncio.to_thread(fetch_copilot_user_quota, use_cache=use_cache)
         except Exception as exc:
             log.debug("GitHub Copilot quota lookup failed (%s)", format_copilot_http_error(exc))
             return QuotaInfo(is_supported=False, message=t("quota.copilot_unavailable"))
 
-        plan_type = _format_copilot_plan(payload.get("copilot_plan"))
-        extra_lines: list[str] = []
-        metric_defs = (
-            ("premium_interactions", "quota.copilot_metric_premium"),
-            ("chat", "quota.copilot_metric_chat"),
-            ("completions", "quota.copilot_metric_completions"),
-        )
+        return _parse_copilot_quota_payload(payload).quota_info
 
-        snapshots = payload.get("quota_snapshots")
-        if isinstance(snapshots, dict):
-            for key, label_key in metric_defs:
-                snap = snapshots.get(key)
-                if not isinstance(snap, dict):
-                    continue
-                line = _format_quota_snapshot_line(t(label_key), snap)
-                if line:
-                    extra_lines.append(line)
-        else:
-            monthly_quotas = payload.get("monthly_quotas")
-            limited_quotas = payload.get("limited_user_quotas")
-            if isinstance(monthly_quotas, dict) and isinstance(limited_quotas, dict):
-                for key, label_key in (
-                    ("chat", "quota.copilot_metric_chat"),
-                    ("completions", "quota.copilot_metric_completions"),
-                ):
-                    limit_raw = monthly_quotas.get(key)
-                    rem_raw = limited_quotas.get(key)
-                    if _is_number(limit_raw) and _is_number(rem_raw):
-                        line = _format_quota_snapshot_line(
-                            t(label_key),
-                            {"entitlement": limit_raw, "remaining": rem_raw},
-                        )
-                        if line:
-                            extra_lines.append(line)
-
-        reset_date = (
-            payload.get("quota_reset_date")
-            or payload.get("quota_reset_date_utc")
-            or payload.get("limited_user_reset_date")
-        )
-        if isinstance(reset_date, str) and reset_date.strip():
-            extra_lines.append(t("quota.copilot_reset_date", date=reset_date.strip()))
-
-        if not plan_type and not extra_lines:
-            return QuotaInfo(is_supported=False, message=t("quota.copilot_unavailable"))
-        return QuotaInfo(is_supported=True, plan_type=plan_type, extra_lines=extra_lines or None)
-
-    async def stream_chat(
+    async def _stream_once(
         self,
         input_items: list,
         instructions: str,
@@ -291,8 +431,6 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
         cancel_check: Optional[Callable[[], bool]] = None,
         build_tools_callback: Optional[Callable[[], list]] = None,
     ) -> AsyncGenerator[Any, None]:
-        if self._is_auto_model and self._resolved_model is None:
-            await self._ensure_resolved_model()
         if not self._uses_responses_api() or self._responses_engine is None:
             async for event in super().stream_chat(
                 input_items,
@@ -314,3 +452,62 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
             build_tools_callback=build_tools_callback,
         ):
             yield event
+
+    async def stream_chat(
+        self,
+        input_items: list,
+        instructions: str,
+        tools: list,
+        reasoning_param: Any,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        build_tools_callback: Optional[Callable[[], list]] = None,
+    ) -> AsyncGenerator[Any, None]:
+        if self._is_auto_model and self._resolved_model is None:
+            await self._ensure_resolved_model()
+
+        tried_models: set[str] = {self.model.strip().lower()}
+        fallbacks_used = 0
+        while True:
+            emitted_output = False
+            try:
+                async for event in self._stream_once(
+                    input_items,
+                    instructions,
+                    tools,
+                    reasoning_param,
+                    cancel_check=cancel_check,
+                    build_tools_callback=build_tools_callback,
+                ):
+                    if not isinstance(event, EventStreamProgress):
+                        emitted_output = True
+                    yield event
+                return
+            except Exception as exc:
+                if (
+                    not self._is_auto_model
+                    or emitted_output
+                    or not self._is_model_not_supported_error(exc)
+                    or fallbacks_used >= GITHUB_COPILOT_AUTO_MAX_FALLBACKS
+                ):
+                    raise
+
+                base_url = str(getattr(self.client, "base_url", "") or "")
+                api_key = str(getattr(self.client, "api_key", "") or "")
+                if base_url or api_key:
+                    mark_copilot_auto_model_unsupported(self.model, base_url=base_url, api_key=api_key)
+                candidates = (
+                    get_cached_copilot_auto_candidates(base_url=base_url, api_key=api_key)
+                    if (base_url or api_key)
+                    else []
+                )
+                next_model = next((m for m in candidates if m.strip().lower() not in tried_models), None)
+                if not next_model:
+                    raise
+                log.debug(
+                    "GitHub Copilot auto model %s unsupported; falling back to %s",
+                    self.model,
+                    next_model,
+                )
+                tried_models.add(next_model.strip().lower())
+                fallbacks_used += 1
+                self._apply_model_route(next_model, base_url=base_url, api_key=api_key)

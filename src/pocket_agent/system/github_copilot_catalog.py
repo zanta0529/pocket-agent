@@ -15,6 +15,7 @@ _MODEL_ENDPOINTS: dict[tuple[str, str, str], tuple[frozenset[str], float]] = {}
 _MODEL_CONTEXT_WINDOWS: dict[tuple[str, str, str], tuple[int, float]] = {}
 _MODEL_CATALOG: dict[tuple[str, str], tuple[list[dict[str, Any]], float]] = {}
 _DEFAULT_MODELS: dict[tuple[str, str], tuple[str, float]] = {}
+_UNSUPPORTED_AUTO_MODELS: dict[tuple[str, str, str], float] = {}
 _MODEL_ENDPOINTS_LOCK = threading.Lock()
 _CATALOG_FETCH_LOCK = threading.Lock()
 
@@ -213,6 +214,7 @@ def clear_copilot_model_endpoints() -> None:
             _MODEL_CONTEXT_WINDOWS.clear()
             _MODEL_CATALOG.clear()
             _DEFAULT_MODELS.clear()
+            _UNSUPPORTED_AUTO_MODELS.clear()
 
 
 def clear_all_copilot_caches() -> None:
@@ -251,15 +253,85 @@ def get_cached_copilot_model_context_window(model: str, *, base_url: str, api_ke
         return window
 
 
+def _is_unsupported_locked(key: tuple[str, str, str], now: float) -> bool:
+    expires_at = _UNSUPPORTED_AUTO_MODELS.get(key)
+    if expires_at is None:
+        return False
+    if now >= expires_at:
+        _UNSUPPORTED_AUTO_MODELS.pop(key, None)
+        return False
+    return True
+
+
+def is_copilot_auto_model_unsupported(model: str, *, base_url: str, api_key: str) -> bool:
+    """檢查指定模型是否已在目前帳戶快取中標記為 auto 不可用。"""
+    key = _catalog_key(model, base_url, api_key)
+    with _MODEL_ENDPOINTS_LOCK:
+        return _is_unsupported_locked(key, time.monotonic())
+
+
+def mark_copilot_auto_model_unsupported(model: str, *, base_url: str, api_key: str) -> None:
+    """將遭 Copilot 回報不支援的模型暫時排除於 auto 候選清單之外。"""
+    if not isinstance(model, str) or not model.strip():
+        return
+    identity = _catalog_identity(base_url, api_key)
+    key = (identity[0], identity[1], model.strip().lower())
+    now = time.monotonic()
+    expires_at = now + GITHUB_COPILOT_MODEL_CACHE_TTL_SEC
+    with _MODEL_ENDPOINTS_LOCK:
+        _UNSUPPORTED_AUTO_MODELS[key] = expires_at
+        cached_catalog = _MODEL_CATALOG.get(identity)
+        if cached_catalog and now < cached_catalog[1]:
+            candidates = [
+                model_id
+                for model_id in select_copilot_chat_models(cached_catalog[0])
+                if not _is_unsupported_locked((identity[0], identity[1], model_id.strip().lower()), now)
+            ]
+            if candidates:
+                _DEFAULT_MODELS[identity] = (candidates[0], cached_catalog[1])
+            else:
+                _DEFAULT_MODELS.pop(identity, None)
+        else:
+            cached_default = _DEFAULT_MODELS.get(identity)
+            if cached_default and cached_default[0].strip().lower() == key[2]:
+                _DEFAULT_MODELS.pop(identity, None)
+
+
+def get_cached_copilot_auto_candidates(*, base_url: str, api_key: str) -> list[str]:
+    """依優先順序回傳目前帳戶快取中尚未被標記為不支援的 auto 候選模型。"""
+    identity = _catalog_identity(base_url, api_key)
+    now = time.monotonic()
+    with _MODEL_ENDPOINTS_LOCK:
+        cached_catalog = _MODEL_CATALOG.get(identity)
+        if cached_catalog is None:
+            return []
+        models, expires_at = cached_catalog
+        if now >= expires_at:
+            _MODEL_CATALOG.pop(identity, None)
+            return []
+        return [
+            model_id
+            for model_id in select_copilot_chat_models(models)
+            if not _is_unsupported_locked((identity[0], identity[1], model_id.strip().lower()), now)
+        ]
+
+
 def get_cached_copilot_default_model(*, base_url: str, api_key: str) -> str | None:
     """依 Copilot API 主機與憑證指紋讀取未過期的帳戶預設模型 ID。"""
+    candidates = get_cached_copilot_auto_candidates(base_url=base_url, api_key=api_key)
+    if candidates:
+        return candidates[0]
     identity = _catalog_identity(base_url, api_key)
+    now = time.monotonic()
     with _MODEL_ENDPOINTS_LOCK:
         cached = _DEFAULT_MODELS.get(identity)
         if cached is None:
             return None
         model_id, expires_at = cached
-        if time.monotonic() >= expires_at:
+        if now >= expires_at:
+            _DEFAULT_MODELS.pop(identity, None)
+            return None
+        if _is_unsupported_locked((identity[0], identity[1], model_id.strip().lower()), now):
             _DEFAULT_MODELS.pop(identity, None)
             return None
         return model_id
