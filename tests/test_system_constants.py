@@ -48,6 +48,7 @@ def test_default_config_maps_to_constants():
     assert constants.PROVIDER_GITHUB_COPILOT == "github-copilot"
     assert constants.GITHUB_COPILOT_BASE_URL == "https://api.githubcopilot.com"
     assert constants.GITHUB_COPILOT_AUTO_MODEL == "auto"
+    assert constants.GITHUB_COPILOT_AUTO_MAX_FALLBACKS == 2
     assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["api_version"] == ""
     assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["user_agent"] == ""
     assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["editor_version"] == ""

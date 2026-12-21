@@ -182,7 +182,9 @@
     "copilot_quota_unlimited": "{label}: unlimited",
     "copilot_quota_line": "{label}: {remaining} / {limit} remaining (used {used}, {pct}% left)",
     "copilot_quota_pct_only": "{label}: {pct}% remaining",
-    "copilot_reset_date": "Quota reset date: {date}"
+    "copilot_reset_date": "Quota reset date: {date}",
+    "copilot_model_not_supported": "Model `{model}` is not supported by your current GitHub Copilot account or endpoint. Use `/model` to switch models, or check `/usage` for quota status.",
+    "copilot_access_denied": "GitHub Copilot denied access (HTTP 403). Check your plan eligibility, model permissions, or run `pocket-agent setup` to sign in again."
   },
   "context_usage": {
     "kind_estimate": "estimated",

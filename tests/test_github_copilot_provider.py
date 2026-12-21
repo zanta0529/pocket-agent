@@ -838,3 +838,114 @@ def test_setup_wizard_reports_saved_credentials_without_claiming_remote_validati
     assert "尚未向遠端驗證" in rendered
     assert "token 有效" not in rendered
     assert "github-oauth-secret" not in rendered
+
+
+class _FakeAPIError(Exception):
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def test_copilot_engine_non_retryable_error_classification():
+    engine = GitHubCopilotEngine(client=object(), model="sample-model")
+
+    assert engine.is_non_retryable_error(_FakeAPIError("The requested model is not supported.", 400)) is True
+    assert engine.is_non_retryable_error(_FakeAPIError("model_not_supported", 400)) is True
+    assert engine.is_non_retryable_error(_FakeAPIError("Forbidden", 403)) is True
+    assert engine.is_non_retryable_error(_FakeAPIError("You have exceeded your monthly quota", 400)) is True
+    assert engine.is_non_retryable_error(_FakeAPIError("Rate limit exceeded", 429)) is True
+    assert engine.is_non_retryable_error(_FakeAPIError("Bad gateway", 502)) is False
+    assert engine.is_non_retryable_error(_FakeAPIError("Invalid JSON parameter", 400)) is False
+
+
+def test_copilot_engine_format_api_error_async_enriches_quota_and_model_errors(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.auth._load_token",
+        lambda provider: {"access_token": "github-oauth-secret"} if provider == PROVIDER_GITHUB_COPILOT else None,
+    )
+    quota_payload = {
+        "copilot_plan": "individual",
+        "quota_reset_date": "2027-01-01",
+        "quota_snapshots": {
+            "chat": {"entitlement": 200, "remaining": 0, "percent_remaining": 0.0, "unlimited": False},
+            "completions": {"entitlement": 2000, "remaining": 1775, "percent_remaining": 88.7, "unlimited": False},
+        },
+    }
+    engine = GitHubCopilotEngine(client=object(), model="sample-model")
+
+    with patch("pocket_agent.engines.github_copilot_engine.fetch_copilot_user_quota", return_value=quota_payload):
+        model_err_msg = asyncio.run(
+            engine.format_api_error_async(_FakeAPIError("Error code: 400 - The requested model is not supported.", 400))
+        )
+        forbidden_msg = asyncio.run(engine.format_api_error_async(_FakeAPIError("Access denied", 403)))
+
+    assert "sample-model" in model_err_msg
+    assert "API 用量已達上限" in model_err_msg
+    assert "Individual" in model_err_msg
+    assert "200" in model_err_msg
+    assert "2027-01-01" in model_err_msg
+    assert "HTTP 403" in forbidden_msg
+    assert "API 用量已達上限" in forbidden_msg
+
+
+def test_copilot_engine_auto_model_falls_back_on_model_not_supported_and_caches(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.github_copilot_auth.get_copilot_api_credentials",
+        lambda: ("copilot-session-secret", GITHUB_COPILOT_BASE_URL),
+    )
+    catalog_response = _response(
+        {
+            "data": [
+                {
+                    "id": "primary-auto-model",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "model_picker_category": "lightweight",
+                    "is_chat_default": True,
+                    "policy": {"state": "enabled"},
+                    "supported_endpoints": ["/responses"],
+                },
+                {
+                    "id": "fallback-auto-model",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "model_picker_category": "versatile",
+                    "is_chat_fallback": True,
+                    "policy": {"state": "enabled"},
+                    "supported_endpoints": ["/chat/completions"],
+                },
+            ]
+        }
+    )
+    with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=catalog_response):
+        github_copilot_catalog.fetch_copilot_model_catalog()
+
+    attempts: list[str] = []
+
+    async def fake_responses_stream(self, *_args, **_kwargs):
+        attempts.append(f"responses:{self.model}")
+        raise _FakeAPIError("Error code: 400 - The requested model is not supported.", 400)
+        yield  # pragma: no cover
+
+    async def fake_chat_stream(self, *_args, **_kwargs):
+        attempts.append(f"chat:{self.model}")
+        yield "fallback-event"
+
+    monkeypatch.setattr(OpenAIResponsesEngine, "stream_chat", fake_responses_stream)
+    monkeypatch.setattr(StandardChatCompletionsEngine, "stream_chat", fake_chat_stream)
+
+    client = type("Client", (), {"base_url": GITHUB_COPILOT_BASE_URL, "api_key": "copilot-session-secret"})()
+    engine = GitHubCopilotEngine(client=client, model="auto")
+
+    events = asyncio.run(_collect_stream_events(engine))
+
+    assert attempts == ["responses:primary-auto-model", "chat:fallback-auto-model"]
+    assert events == ["fallback-event"]
+    assert engine.model == "fallback-auto-model"
+    assert (
+        github_copilot_catalog.get_cached_copilot_default_model(
+            base_url=GITHUB_COPILOT_BASE_URL,
+            api_key="copilot-session-secret",
+        )
+        == "fallback-auto-model"
+    )
