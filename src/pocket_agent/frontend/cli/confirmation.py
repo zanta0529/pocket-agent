@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import shutil
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,6 +21,7 @@ from rich.text import Text
 from pocket_agent.core.cancellation import check_cancelled, current_scope
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.frontend.cli.render import reset_live_render_shape, toolbar
+from pocket_agent.system.config import get_active_isolated_sandbox_mode
 from pocket_agent.system.constants import (
     ALWAYS_CONFIRM_MCP_TOOLS,
     CONFIRM_PREVIEW_MAX_FIELDS,
@@ -658,6 +660,33 @@ class ConfirmationBridge(ShellConfirmationHandler):
     def _is_non_fs_escalated(self) -> bool:
         return _is_agent_non_fs_escalated(getattr(self, "agent", None))
 
+    def _is_shell_epoch_acknowledged(self) -> bool:
+        current_epoch = self._current_untrusted_epoch()
+        if current_epoch <= 0:
+            return True
+        agent = getattr(self, "agent", None)
+        agent_ack = getattr(agent, "_acknowledged_untrusted_epoch", 0) if agent is not None else 0
+        if isinstance(agent_ack, int) and not isinstance(agent_ack, bool) and agent_ack >= current_epoch:
+            return True
+        state_ack = getattr(self.state, "acknowledged_shell_sandbox_epoch", 0)
+        return isinstance(state_ack, int) and not isinstance(state_ack, bool) and state_ack >= current_epoch
+
+    def _can_use_sandbox_epoch_shell(self, request: ConfirmationRequest | None) -> bool:
+        if request is None or request.policy.is_fs_edit or self._is_mcp_request(request):
+            return False
+        if request.raw_command is None:
+            return False
+        if request.policy.allow_auto_approve is not True or request.policy.allow_allowlist is not True:
+            return False
+        if not request.permission_rule or not request.permission_rule.startswith("shell("):
+            return False
+        if evaluate_shell_permission(request.raw_command.strip()) in (
+            PermissionDecision.DENY,
+            PermissionDecision.ASK,
+        ):
+            return False
+        return get_active_isolated_sandbox_mode(platform=sys.platform) is not None
+
     @staticmethod
     def _is_mcp_request(request: ConfirmationRequest) -> bool:
         return request.tool_name is not None and (request.permission_rule or "").startswith("mcp(")
@@ -714,7 +743,15 @@ class ConfirmationBridge(ShellConfirmationHandler):
         if decision in (PermissionDecision.DENY, PermissionDecision.ASK):
             return False
         if self._is_non_fs_escalated():
-            return False
+            if not self._can_use_sandbox_epoch_shell(request):
+                return False
+            current_epoch = self._current_untrusted_epoch()
+            epoch_rules = getattr(self.state, "session_approved_shell_epoch_rules", None)
+            if isinstance(epoch_rules, dict):
+                for rule, granted_epoch in epoch_rules.items():
+                    if granted_epoch == current_epoch and matches_shell_rule(rule, cmd_text):
+                        return True
+            return decision == PermissionDecision.ALLOW and self._is_shell_epoch_acknowledged()
         if decision == PermissionDecision.ALLOW:
             return True
         if is_command_allowed(request.display_text):
@@ -749,19 +786,27 @@ class ConfirmationBridge(ShellConfirmationHandler):
         else:
             self.renderer.message(t("confirmation.accept_edits_enabled"), "green")
 
+    def _permission_scope_key(self, request: ConfirmationRequest | None) -> str | None:
+        """回傳確認面板應顯示的授權規則語系鍵；不應顯示時回傳 None。"""
+        if request is None or request.policy.is_fs_edit or not request.policy.allow_allowlist:
+            return None
+        if not request.permission_rule:
+            return None
+        if self._is_mcp_request(request):
+            if evaluate_mcp_permission(request.mcp_server, request.tool_name or "") == PermissionDecision.ASK:
+                return None
+            return "confirmation.permission_scope_line"
+        if self._is_non_fs_escalated():
+            if self._can_use_sandbox_epoch_shell(request):
+                return "confirmation.permission_scope_epoch_line"
+            return None
+        if request.raw_command is not None and evaluate_shell_permission(request.raw_command) == PermissionDecision.ASK:
+            return None
+        return "confirmation.permission_scope_line"
+
     def _show_permission_scope_in_panel(self, request: ConfirmationRequest | None) -> bool:
         """判斷確認面板是否應顯示 a / A 對應的結構化授權規則。"""
-        if request is None or request.policy.is_fs_edit or not request.policy.allow_allowlist:
-            return False
-        if not request.permission_rule:
-            return False
-        if self._is_mcp_request(request):
-            return evaluate_mcp_permission(request.mcp_server, request.tool_name or "") != PermissionDecision.ASK
-        if self._is_non_fs_escalated():
-            return False
-        if request.raw_command is not None and evaluate_shell_permission(request.raw_command) == PermissionDecision.ASK:
-            return False
-        return True
+        return self._permission_scope_key(request) is not None
 
     def _render_confirm_panel(
         self,
@@ -782,7 +827,14 @@ class ConfirmationBridge(ShellConfirmationHandler):
             body_style = ""
         else:
             title = t("confirmation.panel_title")
-            planned = t("confirmation.planned_command", command=command)
+            use_inline_header = (
+                request is not None
+                and request.raw_command is not None
+                and "\n" not in request.raw_command
+                and not command.startswith("[")
+            )
+            planned_key = "confirmation.planned_command_inline" if use_inline_header else "confirmation.planned_command"
+            planned = t(planned_key, command=command)
             border_style = "bold red"
             body_style = "yellow"
 
@@ -801,8 +853,9 @@ class ConfirmationBridge(ShellConfirmationHandler):
                 notices.append(t(request.risk_reason_key))
             if request.out_of_plan:
                 notices.append(t("confirmation.fs_risk_out_of_plan"))
-        if self._show_permission_scope_in_panel(request) and request is not None and request.permission_rule:
-            planned = f"{planned}\n{t('confirmation.permission_scope_line', rule=request.permission_rule)}"
+        scope_key = self._permission_scope_key(request)
+        if scope_key is not None and request is not None and request.permission_rule:
+            planned = f"{planned}\n{t(scope_key, rule=request.permission_rule)}"
         if notices:
             planned = "\n".join(notices) + f"\n\n{planned}"
             border_style = "bold red"
@@ -843,13 +896,12 @@ class ConfirmationBridge(ShellConfirmationHandler):
                 return t("confirmation.prompt_options_single"), False
             return t("confirmation.prompt_options_scoped"), False
 
-        if (
-            not request.policy.allow_allowlist
-            or self._is_non_fs_escalated()
-            or (
-                request.raw_command is not None
-                and evaluate_shell_permission(request.raw_command) == PermissionDecision.ASK
-            )
+        if self._is_non_fs_escalated():
+            if self._can_use_sandbox_epoch_shell(request):
+                return t("confirmation.prompt_options_shell_epoch"), False
+            return t("confirmation.prompt_options_single"), False
+        if not request.policy.allow_allowlist or (
+            request.raw_command is not None and evaluate_shell_permission(request.raw_command) == PermissionDecision.ASK
         ):
             return t("confirmation.prompt_options_single"), False
         if request.permission_rule:
@@ -905,6 +957,19 @@ class ConfirmationBridge(ShellConfirmationHandler):
                     )
                     return True
             if not request.policy.is_fs_edit and self._is_non_fs_escalated():
+                if self._can_use_sandbox_epoch_shell(request) and request.permission_rule:
+                    current_epoch = self._current_untrusted_epoch()
+                    epoch_rules = getattr(self.state, "session_approved_shell_epoch_rules", None)
+                    if not isinstance(epoch_rules, dict):
+                        epoch_rules = {}
+                        self.state.session_approved_shell_epoch_rules = epoch_rules
+                    epoch_rules[request.permission_rule] = current_epoch
+                    self.state.acknowledged_shell_sandbox_epoch = current_epoch
+                    self.renderer.message(
+                        t("confirmation.session_shell_epoch_approved", rule=request.permission_rule),
+                        "green",
+                    )
+                    return True
                 self.renderer.message(t("confirmation.untrusted_shell_single_only"), "yellow")
                 return True
             self.state.session_approved_commands.add(request.display_text.strip())
@@ -994,7 +1059,6 @@ class ConfirmationBridge(ShellConfirmationHandler):
 
     def _sync_confirm(self, *args_tuple: Any) -> bool | str:
         import builtins
-        import sys
 
         request = self._enrich_request(self._build_request(args_tuple))
         command = request.display_text

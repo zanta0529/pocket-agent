@@ -48,6 +48,12 @@ from pocket_agent.system.process_containment import (
 from pocket_agent.system.process_containment import (
     create_containment_strategy as _create_containment_strategy,
 )
+from pocket_agent.system.win_low_il import (
+    build_low_il_env,
+    cleanup_low_il_sandbox_tmp,
+    prepare_low_il_sandbox_tmp,
+    spawn_low_il_process,
+)
 from pocket_agent.tools.fs_security import (
     _ALLOWED_GLOBAL_SUBDIRS,
     escape_external_content_tags,
@@ -128,12 +134,13 @@ SHELL_TOOLS = [
         "type": "function",
         "name": "run_command",
         "description": (
-            "依 system.use_sandbox 設定，在本機、WSL 或受限 Docker 容器執行 CLI 指令並回傳輸出。"
+            "依 system.use_sandbox 設定，在本機、WSL、Windows Low-IL 核心唯讀沙盒或受限 Docker 容器執行 CLI 指令。"
+            "win-low-il 免管理員權限阻擋寫入工作區與系統目錄，並自動將 TEMP 與 pytest 快取重導向隔離暫存區。"
             "Docker 模式只掛載目前工作目錄，預設唯讀且停用網路；工作目錄路徑與實際執行政策會在確認時顯示。"
             "適合執行腳本、git 操作、編譯建置或安裝套件等。"
             "【強烈警告】嚴禁使用此工具進行檔案讀寫或目錄搜尋（如 cat、ls、grep、sed、find 等），"
             "若需操作檔案請務必改用原生的 fs 檔案工具。"
-            "注意：Windows 本機模式用 cmd.exe 執行（此電腦的群組原則封鎖 PowerShell，"
+            "注意：Windows 本機與 win-low-il 模式用 cmd.exe 執行（此電腦的群組原則封鎖 PowerShell，"
             "請勿使用 PowerShell 語法）；Docker 模式使用容器內 sh。"
             "危險或不可逆的操作（刪除、覆蓋、對外發送）請先向使用者說明再執行。"
         ),
@@ -372,8 +379,8 @@ class ShellExecutionPlan:
     command: str | list[str]
     use_shell: bool
     container_name: str | None
-    backend: Literal["local", "wsl", "docker"]
-    access: Literal["unrestricted", "workspace-visible", "read-only", "workspace-write"]
+    backend: Literal["local", "wsl", "docker", "win-low-il"]
+    access: Literal["unrestricted", "workspace-visible", "read-only", "workspace-write", "low-il-readonly"]
     network: Literal["host", "wsl-network", "none", "bridge"]
     popen_cwd: str | None
 
@@ -389,6 +396,21 @@ def _build_local_execution_plan(command: str, cwd: str | None, _: Any) -> ShellE
         container_name=None,
         backend="local",
         access="unrestricted",
+        network="host",
+        popen_cwd=cwd,
+    )
+
+
+def _build_win_low_il_execution_plan(command: str, cwd: str | None, _: Any) -> ShellExecutionPlan:
+    """建立 Windows Restricted Token + Low Integrity Level 核心唯讀執行計畫。"""
+    if sys.platform != "win32":
+        raise ValueError(t("shell_tool.win_low_il_windows_only"))
+    return ShellExecutionPlan(
+        command=command,
+        use_shell=False,
+        container_name=None,
+        backend="win-low-il",
+        access="low-il-readonly",
         network="host",
         popen_cwd=cwd,
     )
@@ -489,6 +511,7 @@ _SANDBOX_COMMAND_BUILDERS: dict[str, _SandboxCommandBuilder] = {
     "none": _build_local_execution_plan,
     "wsl": _build_wsl_execution_plan,
     "docker": _build_docker_execution_plan,
+    "win-low-il": _build_win_low_il_execution_plan,
 }
 
 
@@ -585,12 +608,14 @@ def call_shell_tool(
         "local": "shell_tool.execution_backend_local",
         "wsl": "shell_tool.execution_backend_wsl",
         "docker": "shell_tool.execution_backend_docker",
+        "win-low-il": "shell_tool.execution_backend_win_low_il",
     }[execution_plan.backend]
     access_key = {
         "unrestricted": "shell_tool.execution_access_unrestricted",
         "workspace-visible": "shell_tool.execution_access_workspace-visible",
         "read-only": "shell_tool.execution_access_read-only",
         "workspace-write": "shell_tool.execution_access_workspace-write",
+        "low-il-readonly": "shell_tool.execution_access_low-il-readonly",
     }[execution_plan.access]
     network_key = {
         "host": "shell_tool.execution_network_host",
@@ -618,7 +643,7 @@ def call_shell_tool(
         display_command = t(banner_key, reason=localized_reason, command=command)
     confirm_prompt = ShellConfirmationContext(
         command,
-        f"{context}\n{display_command}",
+        f"{display_command}\n{context}",
         cwd_outside_workspace=cwd_outside_ws,
     )
 
@@ -634,29 +659,63 @@ def call_shell_tool(
 
     log.debug("CLI run (%s): %s", execution_plan.backend, command)
 
+    sandbox_tmp: Path | None = None
+    proc: Any = None
     try:
-        kwargs: dict[str, Any] = {
-            "shell": execution_plan.use_shell,
-            "cwd": execution_plan.popen_cwd,
-            "env": scrub_subprocess_env(),
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-        }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = creationflags
+        if execution_plan.backend == "win-low-il":
+            sandbox_tmp = prepare_low_il_sandbox_tmp()
+            low_il_env = build_low_il_env(scrub_subprocess_env(), sandbox_tmp)
+            with _shell_proc_lock:
+                if _shell_cancel_generation != start_generation:
+                    cleanup_low_il_sandbox_tmp(sandbox_tmp)
+                    sandbox_tmp = None
+                    return t("shell_tool.cancelled_before_exec")
+                proc = spawn_low_il_process(
+                    str(execution_plan.command),
+                    cwd=host_cwd,
+                    env=low_il_env,
+                    suspended=True,
+                )
+                strategy = _create_containment_strategy()
+                try:
+                    strategy.attach(proc)
+                    proc.resume()
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    strategy.cleanup()
+                    close_fn = getattr(proc, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                    proc = None
+                    raise
+                _active_shell_procs.add(proc)
+                _active_proc_strategies[proc] = strategy
         else:
-            kwargs["start_new_session"] = True
+            kwargs: dict[str, Any] = {
+                "shell": execution_plan.use_shell,
+                "cwd": execution_plan.popen_cwd,
+                "env": scrub_subprocess_env(),
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = creationflags
+            else:
+                kwargs["start_new_session"] = True
 
-        with _shell_proc_lock:
-            if _shell_cancel_generation != start_generation:
-                return t("shell_tool.cancelled_before_exec")
-            proc = subprocess.Popen(execution_plan.command, **kwargs)
-            strategy = _create_containment_strategy()
-            strategy.attach(proc)
-            _active_shell_procs.add(proc)
-            _active_proc_strategies[proc] = strategy
-            if execution_plan.container_name:
-                _active_sandbox_containers[proc] = execution_plan.container_name
+            with _shell_proc_lock:
+                if _shell_cancel_generation != start_generation:
+                    return t("shell_tool.cancelled_before_exec")
+                proc = subprocess.Popen(execution_plan.command, **kwargs)
+                strategy = _create_containment_strategy()
+                strategy.attach(proc)
+                _active_shell_procs.add(proc)
+                _active_proc_strategies[proc] = strategy
+                if execution_plan.container_name:
+                    _active_sandbox_containers[proc] = execution_plan.container_name
 
         # 累積原始位元組，結束後一次解碼，避免多位元組字元被分段切斷而誤判編碼
         output_buf = bytearray()
@@ -729,10 +788,15 @@ def call_shell_tool(
                 proc.stdout.close()
             except Exception:
                 pass
+            close_fn = getattr(proc, "close", None)
+            if callable(close_fn):
+                close_fn()
             if t_reader.is_alive():
                 t_reader.join(timeout=0.2)
     except Exception as e:
         return f"[ERROR] {e}"
+    finally:
+        cleanup_low_il_sandbox_tmp(sandbox_tmp)
 
     output = collect_output() or t("shell_tool.no_output")
 

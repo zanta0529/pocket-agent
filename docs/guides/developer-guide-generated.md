@@ -49,7 +49,7 @@ pocket-agent setup
 - **單元測試**：`venv\Scripts\python.exe -m pytest tests/`
 - **格式檢查**：`venv\Scripts\python.exe -m ruff format --check .`
 - **靜態分析**：`venv\Scripts\python.exe -m ruff check .`
-- **匯入完整性**：依[專案規範](../PROJECT_INSTRUCTIONS.md#62-手動驗證命令cmdexe)分別檢查執行期與測試依賴。
+- **匯入完整性**：依[專案規範](../PROJECT_INSTRUCTIONS.md#62-標準驗證命令與手動備用方案cmdexe)分別檢查執行期與測試依賴。
 - **文件檢查**：修改 `docs/` 請依 [Markdown lint 設定](../../.markdownlint-cli2.jsonc)檢查；[CI](../../.github/workflows/standard-ci.yml)在 Ubuntu 執行 Markdown lint，Python 驗證則在 Windows／Python 3.14 執行。CI 排程不等同本機已通過。
 
 ---
@@ -145,6 +145,9 @@ pocket-agent/
 │   │       └── system.py       # 系統指令
 │   ├── tools/                  # 內建工具
 │   │   ├── fs.py               # 原生檔案操作
+│   │   ├── fs_security.py      # 路徑邊界、UNC/ADS 與寫檔風險分級
+│   │   ├── fs_backup.py        # 檔案修改備份與還原
+│   │   ├── search_index.py     # 統一工作區 SQLite FTS5 索引引擎
 │   │   ├── shell.py            # Shell 執行
 │   │   ├── web.py              # 網路請求/爬蟲
 │   │   ├── image.py            # 圖片生成
@@ -159,6 +162,9 @@ pocket-agent/
 │   │   ├── constants.py        # 常數集中管理
 │   │   ├── providers/          # 供應商策略
 │   │   ├── permissions.py      # 指令白名單
+│   │   ├── env_guard.py        # 子行程與 .env 環境變數清理
+│   │   ├── process_containment.py # 跨平台行程圍堵與 Windows Job Object
+│   │   ├── win_low_il.py       # Windows Low-IL 核心唯讀沙盒
 │   │   ├── registry.py         # Markdown 註冊表
 │   │   ├── commands.py         # 巨集指令
 │   │   ├── sys_commands.py     # 系統指令

@@ -817,3 +817,135 @@ def test_internal_mcp_script_allowlist_and_plugin_sanitization(tmp_path: Path, m
     out = capsys.readouterr().out
     assert "python srv.py" in out
     assert "trusted" in out
+
+
+def test_instructions_discourage_double_ask_question_before_run_command(monkeypatch):
+    """確認閘門提示與隔離沙盒驗證指示應明確提醒模型勿在 run_command 前先以 ask_question 重複徵詢。"""
+    import os
+
+    from pocket_agent.core import instructions as inst_mod
+
+    monkeypatch.setattr(inst_mod.sys, "platform", "win32")
+    with patch.dict(os.environ, {"USE_SANDBOX": "win-low-il"}):
+        text = inst_mod.build_agent_instructions(system_prompt="")
+    assert "[確認閘門機制]" in text
+    assert "`run_command`" in text
+    assert "ask_question" in text
+    assert "[安全規範／沙盒驗證]" in text
+    assert "無須先透過 ask_question 預先徵詢" in text
+
+
+def test_tainted_sandbox_shell_epoch_approval_and_boundaries(monkeypatch):
+    """隔離沙盒於受污染會話支援本世代同類指令放行與 allow 規則放行，新外部內容即失效且不放寬邊界。"""
+    import os
+    from dataclasses import replace
+
+    from pocket_agent.frontend.cli import confirmation as conf_mod
+    from pocket_agent.frontend.cli.confirmation import ConfirmationPolicy
+    from pocket_agent.system.permissions import add_permission_rule
+
+    async def _run():
+        set_locale("zh_TW")
+        monkeypatch.setattr(conf_mod.sys, "platform", "win32")
+        add_permission_rule("allow", "shell(pytest *)")
+
+        agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+        agent.mark_untrusted_content("mcp:github")
+        state = SimpleNamespace(
+            edit_policy="auto",
+            accept_edits=True,
+            session_approved_commands=set(),
+            session_approved_files={},
+            session_approved_mcp_tools={},
+            session_approved_shell_rules=set(),
+            session_approved_shell_epoch_rules={},
+            acknowledged_shell_sandbox_epoch=0,
+        )
+        renderer = MagicMock()
+        bridge = ConfirmationBridge(agent, state, renderer)
+
+        with patch.dict(os.environ, {"USE_SANDBOX": "win-low-il"}):
+            req_ruff = bridge._build_request(("ruff check .",))
+            req_ruff_tests = bridge._build_request(("ruff check tests/",))
+            req_pytest = bridge._build_request(("pytest tests/test_i18n.py",))
+            req_lint = bridge._build_request(("markdownlint-cli2",))
+            req_meta = bridge._build_request(("ruff check . && echo bad",))
+            req_caution = bridge._build_request(("git reset --hard",))
+            req_outside = replace(
+                req_ruff,
+                policy=ConfirmationPolicy(allow_auto_approve=False, allow_allowlist=False),
+                permission_rule=None,
+            )
+            req_file = bridge._build_request(("局部修改檔案：README.md",))
+
+            # 1. 未確認本世代前，即使命中 permissions.json allow 仍須人工確認
+            assert bridge._is_auto_allowed(req_pytest) is False
+            assert bridge._is_auto_allowed(req_ruff) is False
+
+            # 2. 面板顯示本世代規則，提示含 a: 本世代同類指令且不含 A:
+            prompt_str, _ = bridge._build_prompt_options(req_ruff, is_sync=False)
+            assert "a: 本世代同類指令" in prompt_str
+            assert "A:" not in prompt_str
+            bridge._render_confirm_panel(req_ruff.display_text, is_fs_edit=False, request=req_ruff)
+            panel_text = str(renderer.console.print.call_args[0][0].renderable)
+            assert "授權規則（a，僅限本世代）：shell(ruff check *)" in panel_text
+
+            # 3. 按 A 仍絕不寫入永久白名單
+            with patch("pocket_agent.frontend.cli.confirmation.add_permission_rule") as mock_add_rule:
+                assert bridge._apply_fixed_choice("A", req_ruff) is True
+                mock_add_rule.assert_not_called()
+
+            # 4. 按 a 核准 ruff check . → 同類指令與 allow 內之 pytest 自動放行，未授權與檔案編輯仍須確認
+            assert bridge._apply_fixed_choice("a", req_ruff) is True
+            assert state.acknowledged_shell_sandbox_epoch == 1
+            assert agent._acknowledged_untrusted_epoch == 0
+            assert bridge._is_auto_allowed(req_ruff_tests) is True
+            assert bridge._is_auto_allowed(req_pytest) is True
+            assert bridge._is_auto_allowed(req_lint) is False
+            assert bridge._is_auto_allowed(req_file) is False
+
+            # 5. 安全底線不受影響：元字元、CAUTION、工作區外皆不顯示 a 且不自動放行
+            for blocked_req in (req_meta, req_caution, req_outside):
+                assert bridge._is_auto_allowed(blocked_req) is False
+                b_prompt, _ = bridge._build_prompt_options(blocked_req, is_sync=False)
+                assert "a:" not in b_prompt
+
+            # 6. 按 Shift+Tab 確認檔案世代後，另一實例中 allow 規則之 pytest 亦可於同世代放行
+            agent2 = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+            agent2.mark_untrusted_content("mcp:github")
+            agent2.acknowledge_untrusted_content()
+            state2 = SimpleNamespace(
+                edit_policy="auto",
+                accept_edits=True,
+                session_approved_commands=set(),
+                session_approved_files={},
+                session_approved_mcp_tools={},
+                session_approved_shell_rules=set(),
+                session_approved_shell_epoch_rules={},
+                acknowledged_shell_sandbox_epoch=0,
+            )
+            bridge2 = ConfirmationBridge(agent2, state2, renderer)
+            assert bridge2._is_auto_allowed(req_pytest) is True
+
+            # 7. 讀入新外部內容（epoch=2）後，同類指令與 allow 放行全部立即失效
+            agent.mark_untrusted_content("read_url_content")
+            assert bridge._is_auto_allowed(req_ruff_tests) is False
+            assert bridge._is_auto_allowed(req_pytest) is False
+
+        # 8. 未隔離本機（USE_SANDBOX=none）退回嚴格單次確認，不開放 a
+        with patch.dict(os.environ, {"USE_SANDBOX": "none"}):
+            prompt_none, _ = bridge._build_prompt_options(req_ruff, is_sync=False)
+            assert "a:" not in prompt_none
+            assert bridge._apply_fixed_choice("a", req_ruff) is True
+            assert req_ruff.permission_rule not in state.session_approved_shell_epoch_rules or (
+                state.session_approved_shell_epoch_rules[req_ruff.permission_rule] != 2
+            )
+
+        # 9. clear_session_approvals 必須同步清空沙盒世代授權與確認狀態
+        from pocket_agent.frontend.cli.state import clear_session_approvals
+
+        clear_session_approvals(state)
+        assert state.session_approved_shell_epoch_rules == {}
+        assert state.acknowledged_shell_sandbox_epoch == 0
+
+    asyncio.run(_run())

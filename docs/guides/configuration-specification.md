@@ -92,7 +92,7 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
 | `system.max_tool_rounds`   | `integer` | `20`               | `MAX_TOOL_ROUNDS`               | 單輪對話中允許 Agent 連續調用工具的最大輪次上限。                                                         |
 | `system.reasoning_effort`  | `string`  | `"auto"`           | `POCKET_AGENT_REASONING_EFFORT` | 預設推理強度（`auto`, `high`, `medium`, `low`, `none`），可於 `pocket setup` 設定，對話中可用 `/reasoning` (或 `/effort`) 即時切換並持久化。 |
 | `system.log_level`         | `string`  | `"WARNING"`        | `POCKET_AGENT_LOG_LEVEL`        | 終端機與檔案的日誌記錄等級（可設 `DEBUG`, `INFO`, `WARNING`, `ERROR`）。檔案儲存於全域 `~/.pocket-agent/logs/agent_YYYY-MM-DD.log`。 |
-| `system.use_sandbox`       | `string`  | `"none"`                       | `USE_SANDBOX`      | 命令執行後端：`none` 為未隔離的本機執行；`docker` 為每次指令建立受限短生命週期容器；`wsl` 僅為相容性執行方式，**不是安全沙盒**。無效值會拒絕執行。 |
+| `system.use_sandbox`       | `string`  | `"none"`                       | `USE_SANDBOX`      | 命令執行後端：`none` 為未隔離的本機執行；`win-low-il` 為 Windows 免管理員核心唯讀沙盒（Restricted Token ＋ Low IL `S-1-16-4096`，僅隔離暫存區可寫並自動重導向 `TEMP`／`TMP`／`pytest`／`ruff`／`mypy`／`npm`／`XDG` 快取，不防讀取與宿主網路；非 Windows 平台設定時可正常啟動，但呼叫 `run_command` 會採 fail-closed 拒絕執行）；`docker` 為每次指令建立受限短生命週期容器；`wsl` 僅為相容性執行方式，**不是安全沙盒**。無效值會拒絕執行。 |
 | `system.sandbox_image`     | `string`  | `"pocket-agent-sandbox:python314"` | `SANDBOX_IMAGE` | Docker 沙盒映像名稱；需先由使用者建置或提供映像，不存在時拒絕執行，不會回退至本機。 |
 | `system.sandbox_access`    | `string`  | `"read-only"`                  | `SANDBOX_ACCESS`   | Docker 工作區掛載權限：`read-only` 或 `workspace-write`；容器根檔案系統一律唯讀。 |
 | `system.sandbox_network`   | `string`  | `"none"`                       | `SANDBOX_NETWORK`  | Docker 網路：`none` 預設停用網路；`bridge` 明確啟用容器網路。 |
@@ -315,6 +315,25 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
   }
 }
 ```
+
+### 範例四：企業受限 Windows 環境（常駐 `win-low-il` 唯讀沙盒）
+
+適用於無系統管理員權限、封鎖 PowerShell 且無 Docker 的 Windows 開發環境。此設定僅隔離 `run_command`，日常透過原生檔案工具修改程式碼無須關閉沙盒：
+
+```json
+{
+  "system": {
+    "use_sandbox": "win-low-il",
+    "subprocess_env_mode": "scrub",
+    "subprocess_env_allowlist": [],
+    "local_job_memory_mb": 2048,
+    "local_job_active_processes": 128,
+    "local_job_ui_restrictions": true
+  }
+}
+```
+
+> 💡 若組織要求更嚴格的環境變數控管，可將 `subprocess_env_mode` 改為 `"allowlist"` 並於 `subprocess_env_allowlist` 顯式補齊所需開發工具變數。
 
 ---
 

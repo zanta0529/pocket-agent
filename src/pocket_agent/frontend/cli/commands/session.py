@@ -9,7 +9,7 @@ from pocket_agent.frontend.cli.commands.core import (
     CommandContext,
     CommandResult,
 )
-from pocket_agent.frontend.cli.state import sync_session_context
+from pocket_agent.frontend.cli.state import clear_session_approvals, sync_session_context
 from pocket_agent.system.i18n import t
 
 
@@ -38,15 +38,7 @@ def _load_session_into_context(ctx: CommandContext, session_id: str) -> None:
         ctx.state.reset_role_usage()
     ctx.state.context_used_tokens = 0
     ctx.state.last_failed_input = ""
-    approved_files = getattr(ctx.state, "session_approved_files", None)
-    if isinstance(approved_files, dict):
-        approved_files.clear()
-    approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None)
-    if isinstance(approved_mcp, dict):
-        approved_mcp.clear()
-    approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
-    if isinstance(approved_shell, set):
-        approved_shell.clear()
+    clear_session_approvals(ctx.state)
     ctx.renderer.message(
         t(
             "session_cmd.loaded",
@@ -81,15 +73,7 @@ def _delete_session_by_id(ctx: CommandContext, session_id: str) -> None:
             ctx.state.reset_role_usage()
         ctx.state.context_used_tokens = 0
         ctx.state.last_failed_input = ""
-        approved_files = getattr(ctx.state, "session_approved_files", None)
-        if isinstance(approved_files, dict):
-            approved_files.clear()
-        approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None)
-        if isinstance(approved_mcp, dict):
-            approved_mcp.clear()
-        approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
-        if isinstance(approved_shell, set):
-            approved_shell.clear()
+        clear_session_approvals(ctx.state)
     ctx.renderer.message(t("session_cmd.deleted", title=title))
 
 
@@ -443,16 +427,7 @@ class NewCommand(CliCommand):
         if hasattr(ctx.state, "reset_role_usage"):
             ctx.state.reset_role_usage()
         ctx.state.context_used_tokens = 0
-        ctx.state.session_approved_commands.clear()
-        approved_files = getattr(ctx.state, "session_approved_files", None)
-        if isinstance(approved_files, dict):
-            approved_files.clear()
-        approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None)
-        if isinstance(approved_mcp, dict):
-            approved_mcp.clear()
-        approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
-        if isinstance(approved_shell, set):
-            approved_shell.clear()
+        clear_session_approvals(ctx.state)
         ctx.state.edit_policy = getattr(ctx.agent, "edit_policy", default_policy)
         ctx.state.accept_edits = bool(getattr(ctx.agent, "accept_edits", default_policy == "auto"))
 

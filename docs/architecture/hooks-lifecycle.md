@@ -4,7 +4,7 @@
 
 ## 執行生命週期視覺化
 
-Hooks 是在主對話迴圈（Main Loop）的特定節點觸發。所有 Hook 指令以獨立行程群組執行（預設逾時 30 秒，可自訂 `timeout`），逾時時會跨平台強制終止整個子行程樹（Windows `taskkill /F /T`、POSIX `os.killpg`）。預設採非阻斷觀察模式；當於 `before_send` 或 `before_tool` 明確設定 `"blocking": true` 時，非零結束碼可否決該次操作並將原因回報給模型。
+Hooks 是在主對話迴圈（Main Loop）的特定節點觸發。所有 Hook 指令執行前一律透過 `system/env_guard.py` 的 `scrub_subprocess_env()` 清理 API Key、Token 與含帳密代理 URL 等敏感環境變數，並以獨立行程群組執行（預設逾時 30 秒，可自訂 `timeout`）。在 Windows 上共用 `system/process_containment.py` 的 `WindowsJobContainment`（支援記憶體、活躍程序數與 UI 隔離限制，失敗時降級 `taskkill /F /T`），POSIX 則以 `os.killpg` 強制終止整個子行程樹。預設採非阻斷觀察模式；當於 `before_send` 或 `before_tool` 明確設定 `"blocking": true` 時，非零結束碼可否決該次操作並將原因回報給模型。
 
 ```mermaid
 flowchart TD

@@ -1,6 +1,6 @@
 # 企業受限環境沙盒強化與第 3 階段擴充藍圖
 
-本文件記錄 PocketAgent 針對企業受限 Windows 環境（EDR、群組原則、非系統管理員、封鎖 PowerShell、無 Docker／WSL2）之分階段防禦設計：**第 1 與第 2 階段已實作並預設相容個人電腦**，**第 3 階段則作為未來擴充架構規劃保留於此**。
+本文件記錄 PocketAgent 針對企業受限 Windows 環境（EDR、群組原則、非系統管理員、封鎖 PowerShell、無 Docker／WSL2）之分階段防禦設計：**第 1 與第 2 階段，以及第 3 階段的 Windows 免管理員核心唯讀沙盒（`win-low-il`）均已實作並預設相容個人電腦**，**其餘第 3 階段項目則作為未來擴充架構規劃保留於此**。
 
 ---
 
@@ -40,7 +40,7 @@
 
 ---
 
-## 3. 第 3 階段擴充規劃（未實作，預留未來架構）
+## 3. 第 3 階段進階擴充（`win-low-il` 已實作，其餘預留）
 
 以下項目須搭配目標企業端點（EDR／GPO／AppLocker／Proxy）實測後逐步導入，**且不得影響個人電腦預設體驗**。
 
@@ -65,12 +65,15 @@
 
 在 `system.use_sandbox` 新增與 `none`／`docker`／`wsl` 並列的選用後端（無效或無法啟動時一律 `fail-closed`，絕不靜默退回 `none`）：
 
-1. **`win-low-il`（Restricted Token ＋ Low Integrity Level）**
-   - 使用 `CreateRestrictedToken`（`DISABLE_MAX_PRIVILEGE`）與 `SetTokenInformation(TokenIntegrityLevel, S-1-16-4096)`。
-   - **定位**：主打免 Admin 的唯讀本機命令執行。作業系統 MIC 強制阻斷寫入 Medium IL 位置（`~/.pocket-agent/`、`%USERPROFILE%`、HKCU），並以 UIPI 阻斷對桌面視窗之訊息注入。
-   - **限制**：`NO_WRITE_UP` 不阻止讀取一般使用者可讀之檔案，仍須搭配工作區邊界與確認提示。
+1. **`win-low-il`（已實作：Restricted Token ＋ Low Integrity Level）**
+   - 實作於 `src/pocket_agent/system/win_low_il.py`（純標準庫 `ctypes`、零新依賴、免管理員、免 PowerShell、不改動專案 ACL）。
+   - 使用 `CreateRestrictedToken`（`DISABLE_MAX_PRIVILEGE`）與 `SetTokenInformation(TokenIntegrityLevel, S-1-16-4096)`，並以 `CREATE_SUSPENDED` → 綁定 Windows Job Object → `ResumeThread` 啟動 `cmd.exe /d /s /c`。
+   - 自動在 `~/.pocket-agent/scratch/<session_id>/sandbox_tmp/<run_id>` 建立並標記 Low-IL 專屬暫存區（`S:(ML;OICI;NW;;;LW)`），重導向 `TEMP`、`TMP`、`PYTHONDONTWRITEBYTECODE=1`、`RUFF_CACHE_DIR`、`MYPY_CACHE_DIR`、`PYTEST_ADDOPTS`、`npm_config_cache`、`npm_config_logs_dir` 與 `XDG_CACHE_HOME`，使 `pytest`、`ruff`、`mypy`、`npm` 等工具可直接開箱於唯讀核心隔離下執行，結束後自動清除。
+   - **跨平台保護**：`wintypes` 與 Win32 結構皆受 `if sys.platform == "win32":` 保護；非 Windows 主機若設定 `win-low-il` 仍可正常啟動並於狀態列顯示 `SB: LOW-IL!`，呼叫 `run_command` 時則採 fail-closed 拒絕執行，不靜默退回本機。
+   - **與原生檔案工具分工及可視化**：`win-low-il` 僅隔離 `run_command` 子行程，日常透過原生檔案工具修改程式碼無須關閉沙盒；啟動畫面與底部狀態列會即時顯示目前沙盒狀態。
+   - **定位與限制**：作業系統 MIC 強制阻擋寫入 Medium IL 位置（專案工作區、`~/.pocket-agent/`、`%USERPROFILE%`、HKCU），並以 UIPI 阻斷對桌面視窗之訊息注入；惟 `NO_WRITE_UP` 不阻止讀取一般使用者可讀之檔案，亦無核心級斷網。
 
-2. **`win-appcontainer`（實驗性選用）**
+2. **`win-appcontainer`（實驗性選用，尚未實作）**
    - 使用 `CreateAppContainerProfile` ＋ `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`。
    - **定位**：免 Admin 條件下同時達成核心級檔案預設拒絕（Default-Deny FS）與預設無網路（未授予 `internetClient` 能力）。
    - **企業風險與前置條件**：
