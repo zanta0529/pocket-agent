@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import secrets
 import threading
 import time
 import webbrowser
@@ -43,6 +44,8 @@ _TOKEN_CACHE_LOCK = threading.Lock()
 _QUOTA_CACHE: dict[str, Any] = {}
 _QUOTA_CACHE_LOCK = threading.Lock()
 _MAX_KNOWN_TOKEN_HASHES = 8
+_FINGERPRINT_SALT = secrets.token_bytes(16)
+_FINGERPRINT_ITERATIONS = 100_000
 _DIAGNOSTIC_HEADER_KEYS: tuple[str, ...] = (
     "server",
     "via",
@@ -324,8 +327,18 @@ def _validated_api_base_url(value: Any) -> str:
     return value.strip().rstrip("/")
 
 
+def _credential_fingerprint(value: str) -> str:
+    """以行程專屬隨機鹽與 PBKDF2-HMAC-SHA256 衍生記憶體快取指紋（不落盤）。"""
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        value.encode("utf-8"),
+        _FINGERPRINT_SALT,
+        _FINGERPRINT_ITERATIONS,
+    ).hex()
+
+
 def load_github_copilot_token() -> tuple[str, str]:
-    """讀取已安全儲存的 GitHub OAuth Token 與其 SHA-256 指紋。"""
+    """讀取已安全儲存的 GitHub OAuth Token 與其記憶體快取指紋。"""
     from pocket_agent.system.auth import _load_token
 
     github_token_data = _load_token(PROVIDER_GITHUB_COPILOT)
@@ -334,7 +347,7 @@ def load_github_copilot_token() -> tuple[str, str]:
         clear_copilot_cache()
         raise RuntimeError(t("auth.github_copilot_login_required"))
     github_token = github_token.strip()
-    credential_fingerprint = hashlib.sha256(github_token.encode("utf-8")).hexdigest()
+    credential_fingerprint = _credential_fingerprint(github_token)
     return github_token, credential_fingerprint
 
 
@@ -342,7 +355,7 @@ def resolve_credential_identity(api_key: str) -> str:
     """將短效 Copilot Token 映射至穩定的帳號憑證指紋，避免換發後目錄快取失效。"""
     if not api_key:
         return ""
-    token_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    token_hash = _credential_fingerprint(api_key)
     with _TOKEN_CACHE_LOCK:
         known_hashes = _TOKEN_CACHE.get("known_token_hashes")
         credential_fingerprint = _TOKEN_CACHE.get("credential_fingerprint")
@@ -390,7 +403,7 @@ def get_copilot_api_credentials() -> tuple[str, str]:
         if not isinstance(payload, dict) or not isinstance(payload.get("token"), str) or not payload["token"]:
             raise RuntimeError(t("auth.github_copilot_token_failed"))
         token = payload["token"]
-        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        token_hash = _credential_fingerprint(token)
         endpoints = payload.get("endpoints")
         api_url = endpoints.get("api") if isinstance(endpoints, dict) else None
         base_url = _validated_api_base_url(api_url)
