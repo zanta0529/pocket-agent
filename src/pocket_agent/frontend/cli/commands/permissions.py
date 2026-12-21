@@ -1,6 +1,7 @@
 """管理權限規則檔 (permissions.json) 與會話暫時核准狀態的 CLI 指令 (/permissions)。"""
 
 from pocket_agent.frontend.cli.commands.core import CliCommand, CommandContext, CommandResult
+from pocket_agent.frontend.cli.state import clear_session_approvals
 from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
     DEFAULT_EDIT_POLICY,
@@ -22,15 +23,7 @@ from pocket_agent.system.permissions import (
 
 def _clear_session_approvals(state: object) -> None:
     """清空本次會話所有暫時性工具／指令／檔案核准快取。"""
-    for attr in (
-        "session_approved_mcp_tools",
-        "session_approved_files",
-        "session_approved_commands",
-        "session_approved_shell_rules",
-    ):
-        container = getattr(state, attr, None)
-        if isinstance(container, (dict, set)):
-            container.clear()
+    clear_session_approvals(state)
 
 
 class PermissionsCommand(CliCommand):
@@ -104,11 +97,12 @@ class PermissionsCommand(CliCommand):
 
         approved_mcp = getattr(ctx.state, "session_approved_mcp_tools", None) or {}
         approved_shell = getattr(ctx.state, "session_approved_shell_rules", None) or set()
+        approved_shell_epoch = getattr(ctx.state, "session_approved_shell_epoch_rules", None) or {}
         approved_cmds = getattr(ctx.state, "session_approved_commands", None) or set()
         approved_files = getattr(ctx.state, "session_approved_files", None) or {}
         session_items: list[str] = [
             *sorted(approved_mcp),
-            *sorted(approved_shell),
+            *sorted(set(approved_shell) | set(approved_shell_epoch)),
             *[f"shell({c})" for c in sorted(approved_cmds) if not c.startswith("shell(")],
             *[f"file({p})" for p in sorted(approved_files)],
         ]

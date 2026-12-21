@@ -29,6 +29,10 @@ class CliState:
         default_factory=dict
     )  # 本次對話中允許的 MCP 工具規則 → 核准時已知外部來源集合
     session_approved_shell_rules: set[str] = field(default_factory=set)  # 本次對話中允許的 shell(...) 規則
+    session_approved_shell_epoch_rules: dict[str, int] = field(
+        default_factory=dict
+    )  # 受污染會話隔離沙盒內按 untrusted_epoch 核准的 shell(...) 規則
+    acknowledged_shell_sandbox_epoch: int = 0  # 使用者於隔離沙盒 Shell 確認面板明確核准過之污染世代
     edit_policy: str = DEFAULT_EDIT_POLICY  # 檔案編輯確認策略：auto / ask / strict
     accept_edits: bool = DEFAULT_EDIT_POLICY == "auto"  # Accept-edits mode：當次會話自動核准工作區內一般檔案編輯
     sandbox_mode: str | None = None  # 顯式覆寫顯示用沙盒模式（None 時由 config 即時讀取）
@@ -139,3 +143,19 @@ def sync_session_context(state: CliState, agent: object | None, session_id: str)
         else:
             setattr(agent, "session_id", session_id)
     set_active_session_id(session_id)
+
+
+def clear_session_approvals(state: object) -> None:
+    """清空本次會話所有暫時性工具／指令／檔案核准快取。"""
+    for attr in (
+        "session_approved_mcp_tools",
+        "session_approved_files",
+        "session_approved_commands",
+        "session_approved_shell_rules",
+        "session_approved_shell_epoch_rules",
+    ):
+        container = getattr(state, attr, None)
+        if isinstance(container, (dict, set)):
+            container.clear()
+    if hasattr(state, "acknowledged_shell_sandbox_epoch"):
+        setattr(state, "acknowledged_shell_sandbox_epoch", 0)

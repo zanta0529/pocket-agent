@@ -178,8 +178,8 @@
 
 Docker Shell 容器僅掛載所選工作目錄，因此該目錄中的檔案（包括其中的 `.env` 或其他秘密）仍可被命令讀取；唯讀只限制修改，不代表內容保密。此設定亦不隔離 PocketAgent 主行程中的 `fs` 工具或 MCP 伺服器。`bridge` 網路會允許容器網路流量；工具確認、資源上限與輸出截斷不能取代此隔離邊界。Docker 容器不是 VM；此方案仍信任 Docker Engine 與宿主核心，不適合作為對抗容器逃逸或惡意宿主管理員的安全邊界。
 
-> **沙盒狀態可視化**：啟動歡迎畫面會顯示目前啟用的沙盒模式，底部狀態列亦會即時顯示對應徽章：`SB: NONE`（未隔離）、`SB: LOW-IL`（Windows 核心唯讀沙盒）、`SB: LOW-IL!`（非 Windows 主機誤設 `win-low-il`，執行時 fail-closed 拒絕）、`SB: DOCKER`、`SB: WSL`（非隔離相容模式）與 `SB: ERR`（無效模式設定）。
-
+> **沙盒狀態可視化與受污染世代確認**：啟動歡迎畫面會顯示目前啟用的沙盒模式，底部狀態列亦會即時顯示對應徽章：`SB: NONE`（未隔離）、`SB: LOW-IL`（Windows 核心唯讀沙盒）、`SB: LOW-IL!`（非 Windows 主機誤設 `win-low-il`，執行時 fail-closed 拒絕）、`SB: DOCKER`、`SB: WSL`（非隔離相容模式）與 `SB: ERR`（無效模式設定）。在已啟用 `win-low-il`／`docker` 隔離沙盒且非 `CAUTION`、工作區內、不含 Shell 元字元的前提下，受污染會話的確認面板支援以 `a` 放行當前 `untrusted_epoch` 同類指令（不寫入永久白名單，亦不放寬檔案編輯世代確認），並於本世代確認後自動放行命中 `permissions.json` `allow` 的指令；一旦讀入新外部內容即立即失效。
+>
 > 若需了解 MCP 伺服器的專屬安全策略與參數注入機制，請參閱：[MCP 伺服器掛載與注入機制](../architecture/mcp-architecture.md)。
 
 ## 其他常用斜線指令補充

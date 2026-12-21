@@ -258,18 +258,9 @@ def collect_git_snapshot(
 
 def _active_isolated_sandbox_mode() -> str | None:
     """回傳目前真正生效的隔離沙盒模式（'win-low-il' / 'docker'），其餘回傳 None。"""
-    try:
-        from pocket_agent.system.config import config
+    from pocket_agent.system.config import get_active_isolated_sandbox_mode
 
-        raw_mode = config.get("system.use_sandbox", "none")
-    except Exception:
-        return None
-    mode = str(raw_mode or "").strip().lower()
-    if mode == "docker":
-        return "docker"
-    if mode == "win-low-il" and sys.platform == "win32":
-        return "win-low-il"
-    return None
+    return get_active_isolated_sandbox_mode(platform=sys.platform)
 
 
 def build_agent_instructions(
@@ -310,6 +301,9 @@ def build_agent_instructions(
             "執行期必定強制暫停並於終端機顯示完整預覽畫面，待使用者明確核准後才會實際送出"
             "外部請求（且絕不自動合併）。當使用者明確指示執行該動作時，請直接呼叫工具觸發系統"
             "預覽確認畫面，切勿因擔心未確認送出而自行中止或要求重複口頭核准。"
+            "同樣地，`run_command` 亦受執行期安全確認面板把關（執行前會顯示完整指令、沙盒模式與"
+            "工作目錄供使用者核准）；在工作區／沙盒允許範圍內且使用者已明確指示檢查、修正或驗證時，"
+            "請直接呼叫工具觸發系統確認面板，切勿先透過 `ask_question` 或對話文字重複口頭徵詢。"
             "此外，呼叫外部或 MCP 寫入工具且其 Schema 支援陣列批次參數（如 `pages`、`items`）時，"
             "應優先將多筆資料合併為單次或少數幾批送出，減少不必要的多輪呼叫與重複確認中斷。"
         ),
@@ -378,8 +372,9 @@ def build_agent_instructions(
         dynamic_parts.append(
             f"[安全規範／沙盒驗證] 目前 run_command 已啟用「{isolated_mode}」隔離沙盒。"
             "修改程式碼後，可透過 run_command 執行唯讀測試與靜態檢查指令"
-            "（如 pytest、ruff check、check_imports.py、npm run test:run，"
-            "仍須經系統確認閘門核准並遵守工作區規範），並依實測結果提出修正建議；"
+            "（如 pytest、ruff check、git status、markdownlint、check_imports.py、npm run test:run，"
+            "由系統確認面板即時把關，無須先透過 ask_question 預先徵詢），"
+            "並依實測結果提出修正建議；"
             "禁止於沙盒外自動安裝依賴、啟動常駐服務或提交 Git。"
             "若遭使用者拒絕、沙盒受限或執行失敗，請於最終回覆改以 markdown code block 交付手動驗證指令。"
         )

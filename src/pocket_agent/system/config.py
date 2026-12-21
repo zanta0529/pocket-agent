@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import os
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -745,3 +746,23 @@ def resolve_stream_timeout_sec(default: float, *, config_mgr: ConfigManager | No
     if configured is not None:
         return configured
     return float(default)
+
+
+def get_active_isolated_sandbox_mode(
+    *,
+    config_mgr: ConfigManager | None = None,
+    platform: str | None = None,
+) -> str | None:
+    """回傳目前實際生效的隔離沙盒模式（'win-low-il' / 'docker'），其餘回傳 None。"""
+    mgr = config_mgr or config
+    try:
+        raw_mode = mgr.get("system.use_sandbox", "none")
+    except Exception:
+        return None
+    mode = str(raw_mode or "").strip().lower()
+    active_platform = sys.platform if platform is None else platform
+    if mode == "docker":
+        return "docker"
+    if mode == "win-low-il" and active_platform == "win32":
+        return "win-low-il"
+    return None
