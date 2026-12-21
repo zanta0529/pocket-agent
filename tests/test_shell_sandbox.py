@@ -563,6 +563,9 @@ def test_win_low_il_env_and_cmd_line_redirection(tmp_path):
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert env["RUFF_CACHE_DIR"] == str(sandbox_tmp / "ruff_cache")
     assert env["MYPY_CACHE_DIR"] == str(sandbox_tmp / "mypy_cache")
+    assert env["npm_config_cache"] == str(sandbox_tmp / "npm_cache")
+    assert env["npm_config_logs_dir"] == str(sandbox_tmp / "npm_logs")
+    assert env["XDG_CACHE_HOME"] == str(sandbox_tmp / "xdg_cache")
     assert env["PYTEST_ADDOPTS"].startswith("-q -o ")
     assert f"cache_dir={(sandbox_tmp / 'pytest_cache').as_posix()}" in env["PYTEST_ADDOPTS"]
     assert f"--basetemp={(sandbox_tmp / 'basetemp').as_posix()}" in env["PYTEST_ADDOPTS"]

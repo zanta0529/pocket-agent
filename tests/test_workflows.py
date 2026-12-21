@@ -561,3 +561,25 @@ def test_hooks_env_scrubs_secrets_and_git_readonly_applies_safe_flags(tmp_path: 
     assert captured["cmd"] == ["git", *SAFE_READONLY_GIT_CONFIG_ARGS, "rev-parse", "--is-inside-work-tree"]
     assert "OPENAI_API_KEY" not in captured["env"]
     assert "NPM_TOKEN" not in captured["env"]
+
+
+def test_build_agent_instructions_adapts_test_policy_to_sandbox_mode(monkeypatch):
+    """系統指令的自動測試規範應依實際生效之隔離沙盒模式動態切換。"""
+    cases = [
+        ("none", "win32", False),
+        ("wsl", "win32", False),
+        ("win-low-il", "win32", True),
+        ("win-low-il", "darwin", False),
+        ("docker", "win32", True),
+    ]
+    for mode, fake_platform, expect_sandbox_allowed in cases:
+        monkeypatch.setenv("USE_SANDBOX", mode)
+        monkeypatch.setattr("pocket_agent.core.instructions.sys.platform", fake_platform)
+        built = build_agent_instructions(system_prompt="SYS")
+        if expect_sandbox_allowed:
+            assert "[安全規範／沙盒驗證]" in built
+            assert mode in built
+            assert "絕對不要自行透過 run_command 執行測試！" not in built
+        else:
+            assert "絕對不要自行透過 run_command 執行測試！" in built
+            assert "[安全規範／沙盒驗證]" not in built

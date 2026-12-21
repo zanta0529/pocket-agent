@@ -109,9 +109,11 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 ## 6. 開發環境、依賴發布與驗證規範
 
-- **環境限制與操作審查**：
+- **環境限制與操作審查（條件式沙盒自動驗證）**：
   - 開發環境預設為 Windows，**僅能執行 `cmd.exe`**（`PowerShell` 受群組原則封鎖，禁止繞過）；中文文件使用 UTF-8。
-  - Agent **不得**自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交，驗證指令一律交付使用者手動執行。
+  - 僅當執行代理確認 `run_command` 處於已啟用之核心隔離沙盒（`system.use_sandbox` 為 Windows 下的 `win-low-il` 或 `docker`）**且**經使用者或確認閘門核准時，可於修改程式碼後接續執行唯讀驗證命令（`pytest`、`ruff check`、`ruff format --check`、`check_imports.py`、`npm run test:run`）並依測試結果提出修正建議。
+  - **禁止**在未啟用隔離沙盒的本機環境自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交；不經上述隔離沙盒之外部代理，未經使用者明確授權亦不得自動執行命令。
+  - 若未啟用隔離沙盒、非支援平台、遭 EDR／權限阻擋或沙盒相容受限，一律降級退回第 6.2 節交付手動命令。
 - **依賴與發布維護**：
   - `requirements.in` 與 `requirements-dev.in` 為直接依賴來源，禁止手動修改 `pip-compile` 產出之 `.txt` 鎖定檔。
   - `.github/workflows/release.yml` 於 Windows／Python 3.14 執行 `build_scripts/build_portable.py`；修改打包路徑時須同時兼顧原始碼、Modern Portable 與 PyInstaller 三種模式。
@@ -130,9 +132,9 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - `core/tool_registry.py` 優先透過 `pocket_agent.core.agent.*` 解析內建工具（覆寫 `call_fs_tool`／`call_web_tool`／`call_doc_tool`／`call_shell_tool` 應 patch `pocket_agent.core.agent.*`）；`core/turn_loop.py` 亦透過 `pocket_agent.core.agent.*` 動態解析 `collect_git_snapshot`、`skills_index_prompt`、`iter_stream_with_idle_timeout`、`save_image_b64`。跨模組呼叫會被測試 `monkeypatch` 的函式（如 `subagents.list_subagents`／`get_subagent`）須採模組屬性或共用解析函式（`resolve_get_subagent()`），避免於協作者頂層以 `from ... import func` 靜態值綁定。
   - 升級底層模組須維持快取命中前置（如 `repo_map.py` 命中 `_map_cache` 前不重跑 PageRank）、Token 預算早停與既定 `subprocess.run` patch 相容。
 
-### 6.2 手動驗證命令（`cmd.exe`）
+### 6.2 標準驗證命令與手動備用方案（`cmd.exe`）
 
-提交與發布前應通過 Ruff、依賴掃描（`scripts/check_imports.py`）與 pytest（含 `test_i18n.py`、`test_architecture_layering.py`、`test_docs_links.py` 等全套回歸測試，隔離網路、OAuth 與使用者資料）。以下命令僅供使用者於 `cmd.exe` 手動執行（前提為 `venv` 已安裝 `requirements-dev.txt`）：
+提交與發布前應通過 Ruff、依賴掃描（`scripts/check_imports.py`）與 pytest（含 `test_i18n.py`、`test_architecture_layering.py`、`test_docs_links.py` 等全套回歸測試，隔離網路、OAuth 與使用者資料）。以下命令為標準驗證基準；在未啟用隔離沙盒、非支援平台或遭 EDR／權限阻擋時，請交由使用者於 `cmd.exe` 手動執行（前提為 `venv` 已安裝 `requirements-dev.txt`）：
 
 ```cmd
 venv\Scripts\python.exe -m ruff format --check .

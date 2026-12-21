@@ -225,6 +225,9 @@ def build_low_il_env(base_env: dict[str, str], sandbox_tmp: Path) -> dict[str, s
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["RUFF_CACHE_DIR"] = str(sandbox_tmp / "ruff_cache")
     env["MYPY_CACHE_DIR"] = str(sandbox_tmp / "mypy_cache")
+    env["npm_config_cache"] = str(sandbox_tmp / "npm_cache")
+    env["npm_config_logs_dir"] = str(sandbox_tmp / "npm_logs")
+    env["XDG_CACHE_HOME"] = str(sandbox_tmp / "xdg_cache")
 
     cache_posix = (sandbox_tmp / "pytest_cache").as_posix()
     basetemp_posix = (sandbox_tmp / "basetemp").as_posix()
