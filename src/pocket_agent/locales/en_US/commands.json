@@ -36,6 +36,7 @@
     "share": "Export session to an offline static HTML page or deterministic JSON (redacted by default)",
     "skills": "List all available global and workspace skills",
     "subagent": "Delegate a task to a specific subagent",
+    "thought": "Inspect the model's full thinking process from the last turn",
     "tune": "Switch tool surface & context profile for small models (auto / full / minimal / nano)",
     "undo": "Time machine: restore the last file modified by AI",
     "update": "Check and apply the latest release update (auto-saves and restarts)",
@@ -381,7 +382,12 @@
     "codesearch_searching": "Searching workspace: '{query}'...",
     "codesearch_failed_title": "Search Failed",
     "codesearch_result_title": "🔎 Code Search Results",
-    "codesearch_tip": "💡 (Tip) Search results added to context; you can ask AI to analyze or edit them."
+    "codesearch_tip": "💡 (Tip) Search results added to context; you can ask AI to analyze or edit them.",
+    "thought_no_args": "/thought takes no arguments",
+    "thought_empty": "No thinking record available from the last turn.",
+    "thought_title": "💭 Last Turn Thinking",
+    "thought_round_header": "Round {index}",
+    "thought_phase_round_header": "{phase} · Round {index}"
   },
   "schedule_cmd": {
     "empty": "No session-scoped background schedules.",

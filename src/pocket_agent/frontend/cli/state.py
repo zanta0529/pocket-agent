@@ -62,6 +62,7 @@ class CliState:
     session_executor_calls: int = 0
     last_turn_planner_tokens: int = 0
     last_turn_executor_tokens: int = 0
+    last_turn_thoughts: list[tuple[str, str]] = field(default_factory=list)  # 上一輪各階段思考原文 (phase_label, text)
 
     def reset_role_usage(self) -> None:
         """清空本會話與上一輪的分角色 Token 與呼叫次數統計。"""

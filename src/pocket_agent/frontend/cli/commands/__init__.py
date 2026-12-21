@@ -15,6 +15,7 @@ from pocket_agent.frontend.cli.commands.misc import (
     QuitCommand,
     RmFileCommand,
     SkillsCommand,
+    ThoughtCommand,
     UpdateCommand,
     UsageCommand,
 )
@@ -100,6 +101,7 @@ def _build_registry() -> CliCommandRegistry:
     registry.register("mcp", mcp_cmd)
     registry.register("tools", mcp_cmd)
     registry.register("skills", SkillsCommand())
+    registry.register("thought", ThoughtCommand())
     registry.register("update", UpdateCommand())
     registry.register("help", HelpCommand())
     registry.register("goal", GoalCommand())

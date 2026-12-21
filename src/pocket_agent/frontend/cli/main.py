@@ -320,6 +320,10 @@ def _restore_session_to_cli(
         agent.history = history
     sync_session_context(state, agent, data["id"])
     state.context_used_tokens = 0
+    if isinstance(getattr(state, "last_turn_thoughts", None), list):
+        state.last_turn_thoughts.clear()
+    if callable(getattr(renderer, "clear_last_thoughts", None)):
+        renderer.clear_last_thoughts()
     renderer.message(
         t(
             "cli.session_resumed",
@@ -380,19 +384,24 @@ async def send_turn(
             finally:
                 renderer._stop_status()
         else:
-            # 串流模式：啟動思考中 spinner，等第一個 text 事件停止它
-            from rich.status import Status
+            # 串流模式：啟動暫態計時 spinner，等第一個 text 事件或結束時自動清除
+            if callable(getattr(renderer, "begin_turn", None)):
+                renderer.begin_turn()
+            elif getattr(getattr(renderer, "console", None), "is_terminal", False):
+                from pocket_agent.frontend.cli.render import TimedStatus
 
-            status = Status(t("cli.status_thinking"), spinner="dots", console=renderer.console)
-            renderer._active_status = status
-            status.start()
+                status = TimedStatus(t("cli.status_thinking"), console=renderer.console)
+                renderer._active_status = status
+                status.start()
 
             try:
                 _, reply, _ = await run_operation(agent.chat(result.prompt, attachments=snapshot), stopping)
             finally:
-                # 確保串流狀態停止，並卸載回呼防止殘餘事件
+                # 確保串流狀態停止、定案思考紀錄，並卸載回呼防止殘餘事件
                 agent.on_stream = None
                 renderer._stop_status()
+                if callable(getattr(renderer, "finalize_turn_thoughts", None)):
+                    renderer.finalize_turn_thoughts()
                 state.active_phase = None
 
     except OperationInterrupted, asyncio.CancelledError:

@@ -37,7 +37,7 @@ def test_failed_switch_preserves_state():
     old.close.assert_not_awaited()
 
 
-@pytest.mark.parametrize("raw", ["/modelxxx", "/quit extra", "/image", "/attachments remove 0"])
+@pytest.mark.parametrize("raw", ["/modelxxx", "/quit extra", "/image", "/attachments remove 0", "/thought extra"])
 def test_invalid_commands_preserve_attachments(raw):
     state = CliState("openai", "model", ["pending"])
     agent = Mock()
@@ -719,3 +719,65 @@ def test_permissions_command_crud_and_reset_session():
     asyncio.run(handler.dispatch("/permissions reset-session"))
     assert state.session_approved_mcp_tools == {}
     assert state.session_approved_shell_rules == set()
+
+
+def test_thought_command_empty_single_multi_and_clear(tmp_path, monkeypatch):
+    """/thought 應支援空狀態提示、單輪／多輪（含階段標籤）顯示，且 /clear 與 /new 會清空。"""
+    from pocket_agent.core import sessions
+
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", tmp_path)
+
+    # 1. 無思考紀錄
+    stream = StringIO()
+    renderer = CliRenderer(Console(file=stream, force_terminal=False, no_color=True, width=100))
+    state = CliState("openai", "model")
+    agent = SimpleNamespace(
+        history=[],
+        clear_history=Mock(),
+        is_sensitive_session=False,
+        edit_policy="auto",
+        accept_edits=True,
+        context_usage=None,
+        last_images=[],
+        last_files=[],
+        user_instructions=[],
+        activity=None,
+        workspace_dirs=[],
+    )
+    handler = CommandHandler(agent, state, Mock(), renderer, [])
+    asyncio.run(handler.dispatch("/thought"))
+    assert "上一輪沒有可檢視的思考紀錄。" in stream.getvalue()
+
+    # 2. 單輪無階段標籤
+    stream_single = StringIO()
+    renderer_single = CliRenderer(Console(file=stream_single, force_terminal=False, no_color=True, width=100))
+    state.last_turn_thoughts = [("", "Check git status before creating PR.")]
+    handler_single = CommandHandler(agent, state, Mock(), renderer_single, [])
+    asyncio.run(handler_single.dispatch("/thought"))
+    out_single = stream_single.getvalue()
+    assert "💭 上一輪思考過程" in out_single
+    assert "Check git status before creating PR." in out_single
+
+    # 3. 多輪含 Auto-Route 階段標籤
+    stream_multi = StringIO()
+    renderer_multi = CliRenderer(Console(file=stream_multi, force_terminal=False, no_color=True, width=100))
+    state.last_turn_thoughts = [
+        ("Planner", "Plan the edits."),
+        ("Executor", "Apply the minimal diff."),
+    ]
+    handler_multi = CommandHandler(agent, state, Mock(), renderer_multi, [])
+    asyncio.run(handler_multi.dispatch("/thought"))
+    out_multi = stream_multi.getvalue()
+    assert "Planner · 第 1 輪" in out_multi
+    assert "Plan the edits." in out_multi
+    assert "Executor · 第 2 輪" in out_multi
+    assert "Apply the minimal diff." in out_multi
+
+    # 4. /clear 清空 last_turn_thoughts
+    asyncio.run(handler_multi.dispatch("/clear"))
+    assert state.last_turn_thoughts == []
+
+    # 5. /new 清空 last_turn_thoughts
+    state.last_turn_thoughts = [("Planner", "Stale thought")]
+    asyncio.run(handler_multi.dispatch("/new"))
+    assert state.last_turn_thoughts == []

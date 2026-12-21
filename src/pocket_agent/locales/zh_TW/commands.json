@@ -36,6 +36,7 @@
     "share": "匯出離線靜態 HTML 或確定性 JSON 會話紀錄（預設去敏）",
     "skills": "列出目前所有可用的全域與專案技能",
     "subagent": "強制委派任務給指定的子代理",
+    "thought": "檢視上一輪模型的完整思考過程",
     "tune": "切換小模型工具表面與上下文精簡配置檔 (auto / full / minimal / nano)",
     "undo": "時光機：還原上一次被 AI 修改的檔案",
     "update": "檢查並套用最新發佈版更新（自動儲存並重啟）",
@@ -381,7 +382,12 @@
     "codesearch_searching": "正在搜尋工作區：'{query}'...",
     "codesearch_failed_title": "搜尋失敗",
     "codesearch_result_title": "🔎 程式碼搜尋結果",
-    "codesearch_tip": "💡 (提示) 搜尋結果已自動加入上下文，您可以直接請 AI 對這些片段進行分析或修改。"
+    "codesearch_tip": "💡 (提示) 搜尋結果已自動加入上下文，您可以直接請 AI 對這些片段進行分析或修改。",
+    "thought_no_args": "/thought 不接受參數",
+    "thought_empty": "上一輪沒有可檢視的思考紀錄。",
+    "thought_title": "💭 上一輪思考過程",
+    "thought_round_header": "第 {index} 輪",
+    "thought_phase_round_header": "{phase} · 第 {index} 輪"
   },
   "schedule_cmd": {
     "empty": "目前沒有任何會話內背景排程。",
