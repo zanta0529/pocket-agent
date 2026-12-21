@@ -83,29 +83,44 @@ def clear_copilot_cache() -> None:
         _QUOTA_CACHE.clear()
 
 
+def _resolve_copilot_config_str(key: str, default: str) -> str:
+    """讀取單行可列印的 Copilot 選填標頭設定，空值或含控制字元時回退預設常數。"""
+    from pocket_agent.system.config import config
+
+    raw = config.get(key)
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if cleaned and all(ch.isprintable() for ch in cleaned):
+            return cleaned
+    return default
+
+
 def copilot_internal_headers(github_token: str) -> dict[str, str]:
     """回傳 api.github.com/copilot_internal/* 精簡請求標頭（不含 IDE／API 版本標頭）。"""
     return {
         "Accept": "application/json",
         "Authorization": f"Bearer {github_token}",
-        "User-Agent": GITHUB_COPILOT_USER_AGENT,
+        "User-Agent": _resolve_copilot_config_str("providers.github_copilot.user_agent", GITHUB_COPILOT_USER_AGENT),
     }
 
 
 def copilot_request_headers() -> dict[str, str]:
-    """回傳 Copilot API 請求標頭；API 版本由 config.json 設定。"""
-    from pocket_agent.system.config import config
-
-    api_version = config.get("providers.github_copilot.api_version")
-    if not isinstance(api_version, str) or not api_version.strip():
-        api_version = DEFAULT_GITHUB_COPILOT_API_VERSION
+    """回傳 Copilot API 請求標頭；標頭版本與識別欄位可由 config.json 選填覆寫。"""
     return {
         "Accept": "application/json",
-        "User-Agent": GITHUB_COPILOT_USER_AGENT,
-        "Editor-Version": GITHUB_COPILOT_EDITOR_VERSION,
-        "Editor-Plugin-Version": GITHUB_COPILOT_EDITOR_PLUGIN_VERSION,
-        "Copilot-Integration-Id": GITHUB_COPILOT_INTEGRATION_ID,
-        "X-GitHub-Api-Version": api_version.strip(),
+        "User-Agent": _resolve_copilot_config_str("providers.github_copilot.user_agent", GITHUB_COPILOT_USER_AGENT),
+        "Editor-Version": _resolve_copilot_config_str(
+            "providers.github_copilot.editor_version", GITHUB_COPILOT_EDITOR_VERSION
+        ),
+        "Editor-Plugin-Version": _resolve_copilot_config_str(
+            "providers.github_copilot.editor_plugin_version", GITHUB_COPILOT_EDITOR_PLUGIN_VERSION
+        ),
+        "Copilot-Integration-Id": _resolve_copilot_config_str(
+            "providers.github_copilot.integration_id", GITHUB_COPILOT_INTEGRATION_ID
+        ),
+        "X-GitHub-Api-Version": _resolve_copilot_config_str(
+            "providers.github_copilot.api_version", DEFAULT_GITHUB_COPILOT_API_VERSION
+        ),
     }
 
 
@@ -159,7 +174,7 @@ def request_github_access_token(
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "User-Agent": GITHUB_COPILOT_USER_AGENT,
+        "User-Agent": _resolve_copilot_config_str("providers.github_copilot.user_agent", GITHUB_COPILOT_USER_AGENT),
     }
     response: httpx.Response | None = None
     try:

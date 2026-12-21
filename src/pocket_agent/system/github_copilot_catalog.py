@@ -137,7 +137,7 @@ def has_supported_copilot_http_endpoint(endpoints: list[Any]) -> bool:
 
 
 def is_selectable_copilot_chat_model(model: dict[str, Any]) -> bool:
-    """判斷 Copilot 模型目錄項目是否為可選用的對話模型。"""
+    """判斷 Copilot 模型目錄項目是否為可轉接的對話模型。"""
     model_id = model.get("id")
     if not isinstance(model_id, str) or not model_id.strip():
         return False
@@ -146,12 +146,19 @@ def is_selectable_copilot_chat_model(model: dict[str, Any]) -> bool:
         cap_type = capabilities.get("type")
         if isinstance(cap_type, str) and cap_type.strip() and cap_type.strip().lower() != "chat":
             return False
-    if model.get("model_picker_enabled") is False:
-        return False
     endpoints = model.get("supported_endpoints")
     if isinstance(endpoints, list) and endpoints and not has_supported_copilot_http_endpoint(endpoints):
         return False
     return True
+
+
+def select_copilot_chat_models(models: list[dict[str, Any]]) -> list[str]:
+    """優先回傳 model_picker_enabled 模型；若全為 False 則回退所有相容對話模型。"""
+    eligible = [item for item in models if is_selectable_copilot_chat_model(item)]
+    picker_enabled = [item["id"] for item in eligible if item.get("model_picker_enabled") is not False]
+    if picker_enabled:
+        return picker_enabled
+    return [item["id"] for item in eligible]
 
 
 def clear_copilot_model_endpoints() -> None:

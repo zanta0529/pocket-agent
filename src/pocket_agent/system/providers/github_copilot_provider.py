@@ -24,7 +24,7 @@ from pocket_agent.system.github_copilot_auth import (
 from pocket_agent.system.github_copilot_catalog import (
     clear_all_copilot_caches,
     fetch_copilot_model_catalog,
-    is_selectable_copilot_chat_model,
+    select_copilot_chat_models,
 )
 from pocket_agent.system.i18n import t
 from pocket_agent.system.providers.base import BaseProvider
@@ -102,7 +102,7 @@ class GitHubCopilotProvider(BaseProvider):
     def fetch_models(self) -> List[str]:
         try:
             items = fetch_copilot_model_catalog()
-            return [item["id"] for item in items if is_selectable_copilot_chat_model(item)]
+            return select_copilot_chat_models(items)
         except AuthException:
             raise
         except Exception as exc:

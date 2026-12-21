@@ -155,6 +155,10 @@ DEFAULT_CONFIG = {
         },
         "github_copilot": {
             "api_version": "",
+            "user_agent": "",
+            "editor_version": "",
+            "editor_plugin_version": "",
+            "integration_id": "",
         },
         "openrouter": {
             "api_key": "",
@@ -203,6 +207,10 @@ class EnvConfigProvider(ConfigProvider):
         "providers.openrouter.api_key": "OPENROUTER_API_KEY",
         "providers.openrouter.base_url": "OPENROUTER_BASE_URL",
         "providers.github_copilot.api_version": "GITHUB_COPILOT_API_VERSION",
+        "providers.github_copilot.user_agent": "GITHUB_COPILOT_USER_AGENT",
+        "providers.github_copilot.editor_version": "GITHUB_COPILOT_EDITOR_VERSION",
+        "providers.github_copilot.editor_plugin_version": "GITHUB_COPILOT_EDITOR_PLUGIN_VERSION",
+        "providers.github_copilot.integration_id": "GITHUB_COPILOT_INTEGRATION_ID",
         "providers.azure.endpoint": "AZURE_OPENAI_ENDPOINT",
         "providers.azure.api_key": "AZURE_OPENAI_API_KEY",
         "providers.azure.api_version": "AZURE_OPENAI_API_VERSION",

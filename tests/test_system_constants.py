@@ -48,8 +48,22 @@ def test_default_config_maps_to_constants():
     assert constants.PROVIDER_GITHUB_COPILOT == "github-copilot"
     assert constants.GITHUB_COPILOT_BASE_URL == "https://api.githubcopilot.com"
     assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["api_version"] == ""
+    assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["user_agent"] == ""
+    assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["editor_version"] == ""
+    assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["editor_plugin_version"] == ""
+    assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["integration_id"] == ""
     assert constants.DEFAULT_GITHUB_COPILOT_API_VERSION == "2026-08-01"
     assert config.EnvConfigProvider.ENV_MAP["providers.github_copilot.api_version"] == "GITHUB_COPILOT_API_VERSION"
+    assert config.EnvConfigProvider.ENV_MAP["providers.github_copilot.user_agent"] == "GITHUB_COPILOT_USER_AGENT"
+    assert config.EnvConfigProvider.ENV_MAP["providers.github_copilot.editor_version"] == (
+        "GITHUB_COPILOT_EDITOR_VERSION"
+    )
+    assert config.EnvConfigProvider.ENV_MAP["providers.github_copilot.editor_plugin_version"] == (
+        "GITHUB_COPILOT_EDITOR_PLUGIN_VERSION"
+    )
+    assert config.EnvConfigProvider.ENV_MAP["providers.github_copilot.integration_id"] == (
+        "GITHUB_COPILOT_INTEGRATION_ID"
+    )
     assert constants.GITHUB_COPILOT_DEVICE_CODE_URL == "https://github.com/login/device/code"
     assert constants.GITHUB_COPILOT_TOKEN_URL.endswith("/copilot_internal/v2/token")
     assert constants.GITHUB_COPILOT_USER_URL == "https://api.github.com/copilot_internal/user"

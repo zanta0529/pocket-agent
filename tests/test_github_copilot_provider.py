@@ -65,7 +65,10 @@ def test_provider_registration_and_engine_factory():
 
 
 def test_copilot_api_version_header_reads_runtime_config():
-    with patch("pocket_agent.system.config.config.get", return_value="2027-01-15"):
+    def fake_get(key: str, default=None):
+        return "2027-01-15" if key == "providers.github_copilot.api_version" else ""
+
+    with patch("pocket_agent.system.config.config.get", side_effect=fake_get):
         headers = github_copilot_auth.copilot_request_headers()
 
     assert headers["X-GitHub-Api-Version"] == "2027-01-15"
@@ -73,6 +76,37 @@ def test_copilot_api_version_header_reads_runtime_config():
     assert headers["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
     assert headers["Editor-Plugin-Version"] == GITHUB_COPILOT_EDITOR_PLUGIN_VERSION
     assert headers["Copilot-Integration-Id"] == GITHUB_COPILOT_INTEGRATION_ID
+
+
+def test_copilot_headers_support_runtime_config_overrides_and_reject_control_chars():
+    overrides = {
+        "providers.github_copilot.user_agent": " CustomAgent/1.0 ",
+        "providers.github_copilot.editor_version": "vscode/2.0.0",
+        "providers.github_copilot.editor_plugin_version": "copilot-chat/1.0.0",
+        "providers.github_copilot.integration_id": "custom-chat",
+        "providers.github_copilot.api_version": "2027-02-01",
+    }
+    with patch("pocket_agent.system.config.config.get", side_effect=lambda k, d=None: overrides.get(k, "")):
+        req_headers = github_copilot_auth.copilot_request_headers()
+        internal_headers = github_copilot_auth.copilot_internal_headers("gh-token")
+
+    assert req_headers["User-Agent"] == "CustomAgent/1.0"
+    assert req_headers["Editor-Version"] == "vscode/2.0.0"
+    assert req_headers["Editor-Plugin-Version"] == "copilot-chat/1.0.0"
+    assert req_headers["Copilot-Integration-Id"] == "custom-chat"
+    assert req_headers["X-GitHub-Api-Version"] == "2027-02-01"
+    assert internal_headers["User-Agent"] == "CustomAgent/1.0"
+    assert "Editor-Version" not in internal_headers
+
+    bad_overrides = {
+        "providers.github_copilot.editor_version": "vscode/2.0.0\r\nX-Injected: 1",
+        "providers.github_copilot.user_agent": "bad\nagent",
+    }
+    with patch("pocket_agent.system.config.config.get", side_effect=lambda k, d=None: bad_overrides.get(k, "")):
+        fallback_headers = github_copilot_auth.copilot_request_headers()
+
+    assert fallback_headers["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
+    assert fallback_headers["User-Agent"] == GITHUB_COPILOT_USER_AGENT
 
 
 @pytest.mark.parametrize(
@@ -399,6 +433,46 @@ def test_fetch_models_filters_non_chat_and_hidden_models_and_propagates_auth_err
     ):
         with pytest.raises(AuthException):
             GitHubCopilotProvider().fetch_models()
+
+
+def test_fetch_models_falls_back_when_all_chat_models_have_picker_disabled(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.github_copilot_auth.get_copilot_api_credentials",
+        lambda: ("copilot-session-secret", GITHUB_COPILOT_BASE_URL),
+    )
+    response = _response(
+        {
+            "data": [
+                {
+                    "id": "gpt-4.1",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "supported_endpoints": ["/chat/completions"],
+                },
+                {
+                    "id": "gpt-5.4-nano",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "supported_endpoints": ["/responses", "ws:/responses"],
+                },
+                {
+                    "id": "text-embedding-3-small",
+                    "capabilities": {"type": "embeddings"},
+                    "model_picker_enabled": False,
+                },
+                {
+                    "id": "claude-only-messages",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "supported_endpoints": ["/v1/messages"],
+                },
+            ]
+        }
+    )
+    with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=response):
+        models = GitHubCopilotProvider().fetch_models()
+
+    assert models == ["gpt-4.1", "gpt-5.4-nano"]
 
 
 def test_catalog_cache_stays_valid_after_short_lived_token_refresh(monkeypatch):
