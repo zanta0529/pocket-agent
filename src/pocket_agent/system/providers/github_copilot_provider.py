@@ -18,6 +18,7 @@ from pocket_agent.system.constants import (
 from pocket_agent.system.github_copilot_auth import (
     attach_copilot_token,
     copilot_request_headers,
+    format_copilot_http_error,
     get_copilot_api_credentials,
 )
 from pocket_agent.system.github_copilot_catalog import (
@@ -50,7 +51,7 @@ class GitHubCopilotProvider(BaseProvider):
                 cls.unlock_vault_interactive(config, console)
 
         if current and current.get("access_token"):
-            console.print(f"[green]{t('provider_setup.oauth_logged_in', provider=cls.display_name)}[/green]")
+            console.print(f"[green]{t('provider_setup.github_copilot_stored', provider=cls.display_name)}[/green]")
             if not Confirm.ask(t("provider_setup.oauth_relogin"), default=False):
                 return
 
@@ -74,9 +75,10 @@ class GitHubCopilotProvider(BaseProvider):
         try:
             fetch_copilot_model_catalog()
         except Exception as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            reason = f"HTTP {status}" if status else type(exc).__name__
-            log.warning("GitHub Copilot model endpoint metadata unavailable (%s)", reason)
+            log.warning(
+                "GitHub Copilot model endpoint metadata unavailable (%s)",
+                format_copilot_http_error(exc),
+            )
         read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
         timeout = httpx.Timeout(
             timeout=max(MAX_STREAM_READ_TIMEOUT_SEC, read_timeout),
@@ -104,7 +106,5 @@ class GitHubCopilotProvider(BaseProvider):
         except AuthException:
             raise
         except Exception as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            reason = f"HTTP {status}" if status else type(exc).__name__
-            log.warning("GitHub Copilot fetch models failed (%s)", reason)
+            log.warning("GitHub Copilot fetch models failed (%s)", format_copilot_http_error(exc))
             return []

@@ -43,6 +43,36 @@ _TOKEN_CACHE_LOCK = threading.Lock()
 _QUOTA_CACHE: dict[str, Any] = {}
 _QUOTA_CACHE_LOCK = threading.Lock()
 _MAX_KNOWN_TOKEN_HASHES = 8
+_DIAGNOSTIC_HEADER_KEYS: tuple[str, ...] = (
+    "server",
+    "via",
+    "x-github-request-id",
+    "x-copilot-service-request-id",
+)
+_DIAGNOSTIC_HEADER_MAX_CHARS = 64
+
+
+def format_copilot_http_error(exc: Exception, response: httpx.Response | None = None) -> str:
+    """僅依白名單格式化 Copilot HTTP 錯誤狀態與非機密診斷標頭。"""
+    resp = response if response is not None else getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    base = f"HTTP {status}" if isinstance(status, int) and not isinstance(status, bool) else type(exc).__name__
+    headers = getattr(resp, "headers", None)
+    if headers is None or not hasattr(headers, "get"):
+        return base
+
+    parts: list[str] = []
+    for key in _DIAGNOSTIC_HEADER_KEYS:
+        raw = headers.get(key)
+        if not raw:
+            continue
+        cleaned = " ".join("".join(ch if ch.isprintable() else " " for ch in str(raw)).split())
+        if not cleaned:
+            continue
+        if len(cleaned) > _DIAGNOSTIC_HEADER_MAX_CHARS:
+            cleaned = cleaned[:_DIAGNOSTIC_HEADER_MAX_CHARS]
+        parts.append(f"{key}={cleaned}")
+    return f"{base} ({', '.join(parts)})" if parts else base
 
 
 def clear_copilot_cache() -> None:
@@ -54,13 +84,11 @@ def clear_copilot_cache() -> None:
 
 
 def copilot_internal_headers(github_token: str) -> dict[str, str]:
-    """回傳 api.github.com/copilot_internal/* 請求標頭（不含 X-GitHub-Api-Version）。"""
+    """回傳 api.github.com/copilot_internal/* 精簡請求標頭（不含 IDE／API 版本標頭）。"""
     return {
         "Accept": "application/json",
         "Authorization": f"Bearer {github_token}",
         "User-Agent": GITHUB_COPILOT_USER_AGENT,
-        "Editor-Version": GITHUB_COPILOT_EDITOR_VERSION,
-        "Editor-Plugin-Version": GITHUB_COPILOT_EDITOR_PLUGIN_VERSION,
     }
 
 
@@ -133,6 +161,7 @@ def request_github_access_token(
         "Content-Type": "application/json",
         "User-Agent": GITHUB_COPILOT_USER_AGENT,
     }
+    response: httpx.Response | None = None
     try:
         response = httpx.post(
             GITHUB_COPILOT_DEVICE_CODE_URL,
@@ -144,7 +173,10 @@ def request_github_access_token(
         response.raise_for_status()
         device = response.json()
     except Exception as exc:
-        log.warning("GitHub Copilot device authorization request failed (%s)", type(exc).__name__)
+        log.warning(
+            "GitHub Copilot device authorization request failed (%s)",
+            format_copilot_http_error(exc, response),
+        )
         raise RuntimeError(t("auth.github_copilot_device_failed")) from exc
 
     if not isinstance(device, dict):
@@ -190,8 +222,9 @@ def request_github_access_token(
     while time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError(t("auth.github_copilot_cancelled"))
+        poll_response: httpx.Response | None = None
         try:
-            response = httpx.post(
+            poll_response = httpx.post(
                 GITHUB_COPILOT_ACCESS_TOKEN_URL,
                 json={
                     "client_id": GITHUB_COPILOT_CLIENT_ID,
@@ -202,10 +235,13 @@ def request_github_access_token(
                 timeout=GITHUB_COPILOT_REQUEST_TIMEOUT_SEC,
                 verify=_SSL_VERIFY,
             )
-            response.raise_for_status()
-            result = response.json()
+            poll_response.raise_for_status()
+            result = poll_response.json()
         except Exception as exc:
-            log.warning("GitHub Copilot device authorization poll failed (%s)", type(exc).__name__)
+            log.warning(
+                "GitHub Copilot device authorization poll failed (%s)",
+                format_copilot_http_error(exc, poll_response),
+            )
             raise RuntimeError(t("auth.github_copilot_poll_failed")) from exc
 
         if not isinstance(result, dict):
@@ -330,8 +366,10 @@ def get_copilot_api_credentials() -> tuple[str, str]:
             response.raise_for_status()
             payload = response.json()
         except Exception as exc:
-            status = getattr(response, "status_code", None)
-            log.warning("GitHub Copilot token exchange failed (HTTP %s)", status or type(exc).__name__)
+            log.warning(
+                "GitHub Copilot token exchange failed (%s)",
+                format_copilot_http_error(exc, response),
+            )
             raise RuntimeError(t("auth.github_copilot_token_failed")) from exc
 
         if not isinstance(payload, dict) or not isinstance(payload.get("token"), str) or not payload["token"]:

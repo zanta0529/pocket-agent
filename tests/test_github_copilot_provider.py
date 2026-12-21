@@ -276,9 +276,9 @@ def test_copilot_token_exchange_is_cached_and_uses_securely_stored_github_token(
     assert mock_get.call_count == 1
     assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer github-oauth-secret"
     assert mock_get.call_args.kwargs["headers"]["User-Agent"] == GITHUB_COPILOT_USER_AGENT
-    assert mock_get.call_args.kwargs["headers"]["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
-    assert mock_get.call_args.kwargs["headers"]["Editor-Plugin-Version"] == GITHUB_COPILOT_EDITOR_PLUGIN_VERSION
     assert "X-GitHub-Api-Version" not in mock_get.call_args.kwargs["headers"]
+    assert "Editor-Version" not in mock_get.call_args.kwargs["headers"]
+    assert "Editor-Plugin-Version" not in mock_get.call_args.kwargs["headers"]
     assert "github-oauth-secret" not in repr(github_copilot_auth._TOKEN_CACHE)
 
 
@@ -519,7 +519,7 @@ def test_copilot_engine_get_quota_formats_snapshots_and_caches(monkeypatch):
     assert mock_get.call_count == 1
     assert mock_get.call_args.args[0] == GITHUB_COPILOT_USER_URL
     assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer github-oauth-secret"
-    assert mock_get.call_args.kwargs["headers"]["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
+    assert mock_get.call_args.kwargs["headers"]["User-Agent"] == GITHUB_COPILOT_USER_AGENT
     assert quota.is_supported is True
     assert quota.plan_type == "Pro"
     assert quota_cached == quota
@@ -561,3 +561,59 @@ def test_copilot_engine_get_quota_supports_legacy_free_payload_and_graceful_fail
 
     assert fallback.is_supported is False
     assert fallback.message
+
+
+def test_format_copilot_http_error_includes_only_allowlisted_headers():
+    request = httpx.Request("GET", GITHUB_COPILOT_TOKEN_URL)
+    response = httpx.Response(
+        502,
+        headers={
+            "Server": "github.com",
+            "Via": "HTTPS/1.1 T101OADLPWCG",
+            "X-GitHub-Request-Id": "REQ-1234",
+            "x-copilot-service-request-id": "COP-5678",
+            "Authorization": "Bearer super-secret-token",
+            "Set-Cookie": "session=secret-cookie",
+        },
+        request=request,
+    )
+    exc = httpx.HTTPStatusError("bad gateway", request=request, response=response)
+
+    formatted = github_copilot_auth.format_copilot_http_error(exc, response)
+
+    assert "HTTP 502" in formatted
+    assert "server=github.com" in formatted
+    assert "via=HTTPS/1.1 T101OADLPWCG" in formatted
+    assert "x-github-request-id=REQ-1234" in formatted
+    assert "x-copilot-service-request-id=COP-5678" in formatted
+    assert "authorization" not in formatted.lower()
+    assert "super-secret-token" not in formatted
+    assert "set-cookie" not in formatted.lower()
+    assert "secret-cookie" not in formatted
+
+    timeout_exc = httpx.ConnectTimeout("timed out", request=request)
+    assert github_copilot_auth.format_copilot_http_error(timeout_exc) == "ConnectTimeout"
+
+
+def test_setup_wizard_reports_saved_credentials_without_claiming_remote_validation(monkeypatch):
+    output = io.StringIO()
+    monkeypatch.setattr(
+        auth_module,
+        "_load_token",
+        lambda provider: {"access_token": "github-oauth-secret"} if provider == PROVIDER_GITHUB_COPILOT else None,
+    )
+    monkeypatch.setattr(
+        "pocket_agent.system.providers.github_copilot_provider.Confirm.ask",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        "pocket_agent.system.providers.github_copilot_provider.Console",
+        lambda: Console(file=output),
+    )
+
+    GitHubCopilotProvider.setup_wizard(object())
+
+    rendered = output.getvalue()
+    assert "尚未向遠端驗證" in rendered
+    assert "token 有效" not in rendered
+    assert "github-oauth-secret" not in rendered

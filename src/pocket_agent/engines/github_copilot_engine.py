@@ -12,6 +12,7 @@ from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
 from pocket_agent.system.constants import PROVIDER_GITHUB_COPILOT
 from pocket_agent.system.github_copilot_auth import (
     fetch_copilot_user_quota,
+    format_copilot_http_error,
     get_copilot_api_credentials,
 )
 from pocket_agent.system.github_copilot_catalog import (
@@ -175,9 +176,7 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
         try:
             payload = await asyncio.to_thread(fetch_copilot_user_quota, use_cache=True)
         except Exception as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            reason = f"HTTP {status}" if status else type(exc).__name__
-            log.debug("GitHub Copilot quota lookup failed (%s)", reason)
+            log.debug("GitHub Copilot quota lookup failed (%s)", format_copilot_http_error(exc))
             return QuotaInfo(is_supported=False, message=t("quota.copilot_unavailable"))
 
         plan_type = _format_copilot_plan(payload.get("copilot_plan"))

@@ -51,6 +51,7 @@
     "openai_siwc_hint": "提示：使用 OpenAI 官方 Sign in with ChatGPT，推論計入您的 ChatGPT 方案額度（預覽功能，需符合資格的方案，不支援生圖）。",
     "github_copilot_hint": "提示：使用 GitHub Copilot OAuth Device Flow 登入；此整合依賴 GitHub Copilot 非公開服務介面，可能受服務條款或端點變更影響。",
     "github_copilot_connected": "✓ GitHub Copilot 登入資訊已安全儲存。",
+    "github_copilot_stored": "✓ 已儲存 {provider} 登入憑證（尚未向遠端驗證）",
     "vault_locked": "加密庫目前處於鎖定狀態，需先解鎖才能讀取或修改金鑰。",
     "master_password_prompt": "請輸入主密碼",
     "unlock_success": "✓ 解鎖成功！",

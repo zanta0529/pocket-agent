@@ -53,7 +53,7 @@ def test_default_config_maps_to_constants():
     assert constants.GITHUB_COPILOT_DEVICE_CODE_URL == "https://github.com/login/device/code"
     assert constants.GITHUB_COPILOT_TOKEN_URL.endswith("/copilot_internal/v2/token")
     assert constants.GITHUB_COPILOT_USER_URL == "https://api.github.com/copilot_internal/user"
-    assert constants.GITHUB_COPILOT_USER_AGENT == "GitHubCopilotChat/0.26.7"
+    assert constants.GITHUB_COPILOT_USER_AGENT == "PocketAgent"
     assert constants.GITHUB_COPILOT_EDITOR_VERSION == "vscode/1.99.0"
     assert constants.GITHUB_COPILOT_EDITOR_PLUGIN_VERSION == "copilot-chat/0.26.7"
     assert constants.GITHUB_COPILOT_INTEGRATION_ID == "vscode-chat"

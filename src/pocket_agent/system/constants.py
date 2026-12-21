@@ -428,7 +428,7 @@ GITHUB_COPILOT_USER_URL = "https://api.github.com/copilot_internal/user"
 GITHUB_COPILOT_BASE_URL = "https://api.githubcopilot.com"
 # 僅用於 api.githubcopilot.com；不得套用至 api.github.com REST／OAuth 端點。
 DEFAULT_GITHUB_COPILOT_API_VERSION = "2026-08-01"
-GITHUB_COPILOT_USER_AGENT = "GitHubCopilotChat/0.26.7"
+GITHUB_COPILOT_USER_AGENT = "PocketAgent"
 GITHUB_COPILOT_EDITOR_VERSION = "vscode/1.99.0"
 GITHUB_COPILOT_EDITOR_PLUGIN_VERSION = "copilot-chat/0.26.7"
 GITHUB_COPILOT_INTEGRATION_ID = "vscode-chat"

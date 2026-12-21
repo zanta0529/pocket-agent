@@ -51,6 +51,7 @@
     "openai_siwc_hint": "Tip: Uses OpenAI's official Sign in with ChatGPT; inference counts against your ChatGPT plan (preview, eligible plan required, image generation not supported).",
     "github_copilot_hint": "Tip: Signs in with GitHub Copilot OAuth Device Flow. This integration relies on an undocumented GitHub Copilot service interface and may be affected by terms or endpoint changes.",
     "github_copilot_connected": "✓ GitHub Copilot credentials were stored securely.",
+    "github_copilot_stored": "✓ Saved {provider} credentials found (not remotely verified)",
     "vault_locked": "Encrypted vault is locked; unlock required to read or modify keys.",
     "master_password_prompt": "Enter master password",
     "unlock_success": "✓ Unlocked successfully!",
