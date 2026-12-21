@@ -91,7 +91,10 @@
     "azure_missing_key": "尚未設定 Azure OpenAI API Key。請執行 `pocket-agent setup` 或設定 `AZURE_OPENAI_API_KEY`。",
     "missing_api_key": "尚未設定 {name} API Key。請設定 `{config_key}` 或執行 `pocket-agent setup` 進行設定。",
     "enter_cerebras_base_url": "請輸入 Cerebras Base URL（預設 https://api.cerebras.ai/v1）",
-    "cerebras_missing_key": "尚未設定 Cerebras API Key。請執行 `pocket-agent setup` 或設定 `CEREBRAS_API_KEY`。"
+    "cerebras_missing_key": "尚未設定 Cerebras API Key。請執行 `pocket-agent setup` 或設定 `CEREBRAS_API_KEY`。",
+    "opencode_hint": "提示：請於 OpenCode Console 產生 API Key（需具付費額度或 OpenCode Go 訂閱；免費模型受官方限制僅限 OpenCode 本體使用，外部呼叫將回傳 HTTP 403）。",
+    "enter_opencode_base_url": "請輸入 OpenCode Base URL（預設 Console: https://opencode.ai/inference/openai/v1；Go 訂閱請改填 https://opencode.ai/inference/go/openai/v1）",
+    "opencode_missing_key": "尚未設定 OpenCode API Key。請執行 `pocket-agent setup` 或設定 `OPENCODE_API_KEY`。"
   },
   "auth": {
     "siwc_open_url": "[Auth] 請在瀏覽器完成 ChatGPT 授權；若未自動開啟，請複製以下網址：",
@@ -184,7 +187,8 @@
     "copilot_quota_pct_only": "{label}：剩餘 {pct}%",
     "copilot_reset_date": "配額重置日期：{date}",
     "copilot_model_not_supported": "模型 `{model}` 不受目前 GitHub Copilot 帳戶或端點支援，請使用 `/model` 切換其他模型，或先確認 `/usage` 額度狀態。",
-    "copilot_access_denied": "GitHub Copilot 拒絕存取（HTTP 403），請確認訂閱方案資格、模型權限或重新執行 `pocket-agent setup` 登入。"
+    "copilot_access_denied": "GitHub Copilot 拒絕存取（HTTP 403），請確認訂閱方案資格、模型權限或重新執行 `pocket-agent setup` 登入。",
+    "opencode_free_tier_restricted": "OpenCode 免費方案模型僅限於官方 OpenCode 應用程式內使用（HTTP 403 FreeTierError）。透過外部 API Key 呼叫請改選付費模型，或使用 OpenCode Go 訂閱端點（https://opencode.ai/inference/go/openai/v1）。"
   },
   "context_usage": {
     "kind_estimate": "估算",

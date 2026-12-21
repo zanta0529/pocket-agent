@@ -59,6 +59,14 @@ def test_default_config_maps_to_constants():
         config.DEFAULT_CONFIG["auto_route"]["executor_max_rounds"] == constants.DEFAULT_AUTO_ROUTE_EXECUTOR_MAX_ROUNDS
     )
     assert config.DEFAULT_CONFIG["providers"]["openai_siwc"]["agent_name_hint"] == constants.SIWC_DEFAULT_AGENT_NAME
+    assert constants.PROVIDER_OPENCODE == "opencode"
+    assert "OPENCODE_API_KEY" in constants.SENSITIVE_ENV_EXACT_KEYS
+    assert config.DEFAULT_CONFIG["providers"]["opencode"] == {
+        "api_key": "",
+        "base_url": "https://opencode.ai/inference/openai/v1",
+    }
+    assert config.EnvConfigProvider.ENV_MAP["providers.opencode.api_key"] == "OPENCODE_API_KEY"
+    assert config.EnvConfigProvider.ENV_MAP["providers.opencode.base_url"] == "OPENCODE_BASE_URL"
     assert constants.PROVIDER_GITHUB_COPILOT == "github-copilot"
     assert constants.GITHUB_COPILOT_BASE_URL == "https://api.githubcopilot.com"
     assert constants.GITHUB_COPILOT_AUTO_MODEL == "auto"

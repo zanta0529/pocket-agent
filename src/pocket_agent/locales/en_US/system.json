@@ -91,7 +91,10 @@
     "azure_missing_key": "Azure OpenAI API Key is not configured. Run `pocket-agent setup` or set `AZURE_OPENAI_API_KEY`.",
     "missing_api_key": "{name} API Key is not configured. Set `{config_key}` or run `pocket-agent setup`.",
     "enter_cerebras_base_url": "Enter Cerebras Base URL (default https://api.cerebras.ai/v1)",
-    "cerebras_missing_key": "Cerebras API Key is not configured. Run `pocket-agent setup` or set `CEREBRAS_API_KEY`."
+    "cerebras_missing_key": "Cerebras API Key is not configured. Run `pocket-agent setup` or set `CEREBRAS_API_KEY`.",
+    "opencode_hint": "Tip: Generate an API Key from OpenCode Console (requires paid credits or an OpenCode Go subscription; free-tier models are restricted to the official OpenCode app and return HTTP 403 externally).",
+    "enter_opencode_base_url": "Enter OpenCode Base URL (default Console: https://opencode.ai/inference/openai/v1; for Go subscription use https://opencode.ai/inference/go/openai/v1)",
+    "opencode_missing_key": "OpenCode API Key is not configured. Run `pocket-agent setup` or set `OPENCODE_API_KEY`."
   },
   "auth": {
     "siwc_open_url": "[Auth] Complete ChatGPT authorization in your browser; if it did not open, copy this URL:",
@@ -184,7 +187,8 @@
     "copilot_quota_pct_only": "{label}: {pct}% remaining",
     "copilot_reset_date": "Quota reset date: {date}",
     "copilot_model_not_supported": "Model `{model}` is not supported by your current GitHub Copilot account or endpoint. Use `/model` to switch models, or check `/usage` for quota status.",
-    "copilot_access_denied": "GitHub Copilot denied access (HTTP 403). Check your plan eligibility, model permissions, or run `pocket-agent setup` to sign in again."
+    "copilot_access_denied": "GitHub Copilot denied access (HTTP 403). Check your plan eligibility, model permissions, or run `pocket-agent setup` to sign in again.",
+    "opencode_free_tier_restricted": "OpenCode free-tier models can only be used from within the official OpenCode app (HTTP 403 FreeTierError). For external API Key usage, choose a paid model or configure the OpenCode Go endpoint (https://opencode.ai/inference/go/openai/v1)."
   },
   "context_usage": {
     "kind_estimate": "estimated",

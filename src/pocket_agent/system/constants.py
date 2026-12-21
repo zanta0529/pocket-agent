@@ -405,6 +405,7 @@ PROVIDER_OPENAI = "openai"
 PROVIDER_OPENAI_API = "openai-api"
 PROVIDER_OPENAI_COMPATIBLE = "openai-compatible"
 PROVIDER_OPENAI_SIWC = "openai_siwc"
+PROVIDER_OPENCODE = "opencode"
 PROVIDER_OPENROUTER = "openrouter"
 PROVIDER_SAMBANOVA = "sambanova"
 
@@ -495,6 +496,7 @@ SENSITIVE_ENV_EXACT_KEYS: tuple[str, ...] = (
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "OPENROUTER_API_KEY",
+    "OPENCODE_API_KEY",
     "ANTHROPIC_API_KEY",
     "GROQ_API_KEY",
     "MISTRAL_API_KEY",
