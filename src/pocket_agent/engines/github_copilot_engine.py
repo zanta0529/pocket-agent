@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Optional
 
 from pocket_agent.engines.base import EventStreamProgress, QuotaInfo
@@ -116,10 +117,20 @@ def _is_snapshot_exhausted(snapshot: dict[str, Any]) -> bool:
     return _is_number(entitlement) and float(entitlement) > 0 and _is_number(remaining) and float(remaining) <= 0
 
 
-def _parse_copilot_quota_payload(payload: dict[str, Any]) -> tuple[QuotaInfo, bool]:
-    """解析 GitHub Copilot 配額回應並回傳 (QuotaInfo, chat_quota_exhausted)。"""
+@dataclass(frozen=True)
+class _CopilotQuotaSummary:
+    """GitHub Copilot 配額解析結果（區分額度明細與重置日期以利 Markdown 排版）。"""
+
+    quota_info: QuotaInfo
+    chat_exhausted: bool
+    metric_lines: tuple[str, ...] = ()
+    reset_line: str | None = None
+
+
+def _parse_copilot_quota_payload(payload: dict[str, Any]) -> _CopilotQuotaSummary:
+    """解析 GitHub Copilot 配額回應並保留結構化的指標與重置日期欄位。"""
     plan_type = _format_copilot_plan(payload.get("copilot_plan"))
-    extra_lines: list[str] = []
+    metric_lines: list[str] = []
     chat_exhausted = False
     metric_defs = (
         ("premium_interactions", "quota.copilot_metric_premium"),
@@ -137,7 +148,7 @@ def _parse_copilot_quota_payload(payload: dict[str, Any]) -> tuple[QuotaInfo, bo
                 chat_exhausted = True
             line = _format_quota_snapshot_line(t(label_key), snap)
             if line:
-                extra_lines.append(line)
+                metric_lines.append(line)
     else:
         monthly_quotas = payload.get("monthly_quotas")
         limited_quotas = payload.get("limited_user_quotas")
@@ -154,17 +165,29 @@ def _parse_copilot_quota_payload(payload: dict[str, Any]) -> tuple[QuotaInfo, bo
                         chat_exhausted = True
                     line = _format_quota_snapshot_line(t(label_key), snap)
                     if line:
-                        extra_lines.append(line)
+                        metric_lines.append(line)
 
     reset_date = (
         payload.get("quota_reset_date") or payload.get("quota_reset_date_utc") or payload.get("limited_user_reset_date")
     )
-    if isinstance(reset_date, str) and reset_date.strip():
-        extra_lines.append(t("quota.copilot_reset_date", date=reset_date.strip()))
+    reset_line = (
+        t("quota.copilot_reset_date", date=reset_date.strip())
+        if isinstance(reset_date, str) and reset_date.strip()
+        else None
+    )
+    extra_lines = [*metric_lines, *([reset_line] if reset_line else [])]
 
     if not plan_type and not extra_lines:
-        return QuotaInfo(is_supported=False, message=t("quota.copilot_unavailable")), False
-    return QuotaInfo(is_supported=True, plan_type=plan_type, extra_lines=extra_lines or None), chat_exhausted
+        return _CopilotQuotaSummary(
+            quota_info=QuotaInfo(is_supported=False, message=t("quota.copilot_unavailable")),
+            chat_exhausted=False,
+        )
+    return _CopilotQuotaSummary(
+        quota_info=QuotaInfo(is_supported=True, plan_type=plan_type, extra_lines=extra_lines or None),
+        chat_exhausted=chat_exhausted,
+        metric_lines=tuple(metric_lines),
+        reset_line=reset_line,
+    )
 
 
 _MODEL_NOT_SUPPORTED_MARKERS: tuple[str, ...] = (
@@ -325,6 +348,7 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
     async def format_api_error_async(self, exc: Exception) -> str:
         """為 Copilot 額度、權限與模型錯誤補充帳戶配額快照與友善提示。"""
         hint = self.parse_api_error(exc)
+        sections: list[str] = [hint] if hint else []
         status_code = getattr(exc, "status_code", None)
         should_enrich = self._is_quota_error(exc) or self._is_model_not_supported_error(exc) or status_code == 403
         if should_enrich:
@@ -333,18 +357,18 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
             except Exception as quota_exc:
                 log.debug("GitHub Copilot error quota enrichment failed (%s)", format_copilot_http_error(quota_exc))
             else:
-                quota_info, chat_exhausted = _parse_copilot_quota_payload(payload)
-                if quota_info.is_supported:
-                    extra_parts: list[str] = []
-                    if chat_exhausted or self._is_quota_error(exc):
-                        plan_suffix = t("quota.plan_suffix", plan=quota_info.plan_type) if quota_info.plan_type else ""
-                        extra_parts.append(t("quota.usage_limit_reached", plan_suffix=plan_suffix).strip())
-                    if quota_info.extra_lines:
-                        extra_parts.extend(quota_info.extra_lines)
-                    if extra_parts:
-                        quota_block = "\n".join(extra_parts)
-                        hint = f"{hint}\n\n{quota_block}" if hint else quota_block
-        return self._build_api_error_message(exc, hint)
+                summary = _parse_copilot_quota_payload(payload)
+                if summary.quota_info.is_supported:
+                    if summary.chat_exhausted or self._is_quota_error(exc):
+                        plan_type = summary.quota_info.plan_type
+                        plan_suffix = t("quota.plan_suffix", plan=plan_type) if plan_type else ""
+                        sections.append(t("quota.usage_limit_reached", plan_suffix=plan_suffix).strip())
+                    if summary.metric_lines:
+                        sections.append("\n".join(f"- {line}" for line in summary.metric_lines))
+                    if summary.reset_line:
+                        sections.append(f"⏳ {summary.reset_line}")
+        combined_hint = "\n\n".join(sections) if sections else None
+        return self._build_api_error_message(exc, combined_hint)
 
     def _uses_responses_api(self) -> bool:
         return self._use_responses_api
@@ -396,8 +420,7 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
             log.debug("GitHub Copilot quota lookup failed (%s)", format_copilot_http_error(exc))
             return QuotaInfo(is_supported=False, message=t("quota.copilot_unavailable"))
 
-        quota_info, _ = _parse_copilot_quota_payload(payload)
-        return quota_info
+        return _parse_copilot_quota_payload(payload).quota_info
 
     async def _stream_once(
         self,

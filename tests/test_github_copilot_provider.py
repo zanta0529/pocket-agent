@@ -882,8 +882,10 @@ def test_copilot_engine_format_api_error_async_enriches_quota_and_model_errors(m
     assert "sample-model" in model_err_msg
     assert "API 用量已達上限" in model_err_msg
     assert "Individual" in model_err_msg
+    assert "\n\n- Chat 額度：" in model_err_msg
+    assert "\n- 程式碼補全額度：" in model_err_msg
+    assert "\n\n⏳ 配額重置日期：2027-01-01" in model_err_msg
     assert "200" in model_err_msg
-    assert "2027-01-01" in model_err_msg
     assert "HTTP 403" in forbidden_msg
     assert "API 用量已達上限" in forbidden_msg
 
