@@ -822,3 +822,37 @@ def test_iter_stream_with_idle_timeout_handles_progress_events_and_cap():
                 pass
 
     asyncio.run(_run())
+
+
+def test_openrouter_fetch_models_prioritizes_free_models_preserving_order():
+    """OpenRouter 擷取模型時應將 :free 與 openrouter/free 置頂，並維持各群組原順序。"""
+    from pocket_agent.system.providers.openrouter import OpenRouterProvider
+
+    payload = {
+        "data": [
+            {"id": "openai/gpt-4o"},
+            {"id": "meta-llama/llama-3.3-70b-instruct:free"},
+            {"name": "invalid-without-id"},
+            {"id": "anthropic/claude-sonnet-4"},
+            {"id": "openrouter/free"},
+            {"id": "google/gemini-2.0-flash:FREE"},
+        ]
+    }
+    mock_resp = SimpleNamespace(status_code=200, json=lambda: payload)
+    mock_http = MagicMock()
+    mock_http.__enter__.return_value = mock_http
+    mock_http.get.return_value = mock_resp
+
+    with (
+        patch("pocket_agent.system.providers.openrouter.config.get", return_value="https://openrouter.ai/api/v1"),
+        patch("pocket_agent.system.providers.openrouter.httpx.Client", return_value=mock_http),
+    ):
+        models = OpenRouterProvider().fetch_models()
+
+    assert models == [
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "openrouter/free",
+        "google/gemini-2.0-flash:FREE",
+        "openai/gpt-4o",
+        "anthropic/claude-sonnet-4",
+    ]
