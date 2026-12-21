@@ -3,6 +3,7 @@ from pocket_agent.system.constants import (
     PROVIDER_CEREBRAS,
     PROVIDER_GEMINI,
     PROVIDER_GEMINI_OAUTH,
+    PROVIDER_GITHUB_COPILOT,
     PROVIDER_GROQ,
     PROVIDER_MISTRAL,
     PROVIDER_OLLAMA,
@@ -18,6 +19,7 @@ from pocket_agent.system.providers.azure_provider import AzureOpenAIProvider
 from pocket_agent.system.providers.base import BaseProvider
 from pocket_agent.system.providers.cerebras_provider import CerebrasProvider
 from pocket_agent.system.providers.gemini_provider import GeminiOAuthProvider, GeminiProvider
+from pocket_agent.system.providers.github_copilot_provider import GitHubCopilotProvider
 from pocket_agent.system.providers.groq_provider import GroqProvider
 from pocket_agent.system.providers.mistral_provider import MistralProvider
 from pocket_agent.system.providers.ollama import OllamaLocalProvider
@@ -32,9 +34,10 @@ PROVIDER_STRATEGIES = {
     PROVIDER_OPENAI: OpenAIProvider,
     PROVIDER_OPENAI_API: OpenAIApiProvider,
     PROVIDER_OPENAI_SIWC: OpenAISiwcProvider,
+    PROVIDER_OPENROUTER: OpenRouterProvider,
+    PROVIDER_GITHUB_COPILOT: GitHubCopilotProvider,
     PROVIDER_OLLAMA: OllamaLocalProvider,
     PROVIDER_OLLAMACLOUD: OllamaCloudProvider,
-    PROVIDER_OPENROUTER: OpenRouterProvider,
     PROVIDER_GEMINI: GeminiProvider,
     PROVIDER_GEMINI_OAUTH: GeminiOAuthProvider,
     PROVIDER_GROQ: GroqProvider,

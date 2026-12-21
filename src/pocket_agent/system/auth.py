@@ -48,6 +48,7 @@ from pocket_agent.system.constants import (
     DEFAULT_OPENAI_TOKEN_URL,
     OAUTH_TOKEN_URLS,
     PROVIDER_GEMINI_OAUTH,
+    PROVIDER_GITHUB_COPILOT,
     PROVIDER_OPENAI_SIWC,
     SECRET_PLACEHOLDER_ENCRYPTED,
     SECRET_PLACEHOLDER_KEYRING,
@@ -805,7 +806,8 @@ def logout(provider: str | None = None) -> None:
     """清除本機 OAuth 憑證；未指定 provider 時依目前啟用之供應商決定登出目標。"""
     if provider is None:
         active = _normalize_oauth_provider(str(config.get("active_provider") or "openai"))
-        norm_provider = PROVIDER_OPENAI_SIWC if active == PROVIDER_OPENAI_SIWC else "openai"
+        oauth_providers = {PROVIDER_GEMINI_OAUTH, PROVIDER_GITHUB_COPILOT, PROVIDER_OPENAI_SIWC}
+        norm_provider = active if active in oauth_providers else "openai"
     else:
         norm_provider = _normalize_oauth_provider(provider)
     keys_to_clear = [f"{norm_provider}-token"]
@@ -822,6 +824,10 @@ def logout(provider: str | None = None) -> None:
         any_existed = True
     if legacy_failure:
         failures.append(legacy_failure)
+    if norm_provider == PROVIDER_GITHUB_COPILOT:
+        from pocket_agent.system.github_copilot_catalog import clear_all_copilot_caches
+
+        clear_all_copilot_caches()
 
     if failures:
         print(t("auth.logout_incomplete", detail="; ".join(failures)))
@@ -833,6 +839,8 @@ def logout(provider: str | None = None) -> None:
 
 def has_valid_token(provider: str = "openai") -> bool:
     token = _load_token(provider)
+    if _normalize_oauth_provider(provider) == PROVIDER_GITHUB_COPILOT:
+        return bool(token and token.get("access_token"))
     return bool(token and not _is_expired(token))
 
 

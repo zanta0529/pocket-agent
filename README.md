@@ -12,7 +12,7 @@
 
 **PocketAgent** is a local-first Python AI agent with enterprise-grade extensibility and security, offering a minimal, fast, developer-focused CLI experience.
 
-Its key advantage is **OAuth PKCE authentication directly integrated with the ChatGPT backend (Codex API)** — if you have a ChatGPT Plus or Pro subscription, you can leverage advanced models and deep reasoning without needing or consuming an OpenAI API Key billing balance. It also seamlessly supports **OpenRouter API**, **Gemini (Google AI Studio)** (both API Key and Google OAuth), cloud inference platforms with free developer tiers (**Cerebras Cloud**, **Groq Cloud**, **SambaNova Cloud**, **Mistral AI**), as well as local **Ollama** and **Ollama Cloud** for privacy-sensitive offline or hybrid workflows.
+Its key advantage is **OAuth PKCE authentication directly integrated with the ChatGPT backend (Codex API)** — if you have a ChatGPT Plus or Pro subscription, you can leverage advanced models and deep reasoning without needing or consuming an OpenAI API Key billing balance. It also seamlessly supports **OpenRouter API**, **Gemini (Google AI Studio)** (both API Key and Google OAuth), **GitHub Copilot OAuth Device Flow**, cloud inference platforms with free developer tiers (**Cerebras Cloud**, **Groq Cloud**, **SambaNova Cloud**, **Mistral AI**), as well as local **Ollama** and **Ollama Cloud** for privacy-sensitive offline or hybrid workflows.
 
 > ⚠️ **Important Disclaimer**: This tool (including the core agent and all built-in/external MCP servers) can execute local shell commands, read/write files, and interact with remote hosts and browsers, while LLM outputs are non-deterministic. Users must review every operation and assume all risks; any unintended behavior or resulting damage has no relation to the original author(s). Please read the full [Disclaimer](#️-disclaimer) section before use.
 
@@ -136,6 +136,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
 2. **Select Service Provider & Login**:
    - **ChatGPT Plus/Pro (OpenAI OAuth PKCE)**: _No API key needed_ — opens your browser to authorize and automatically returns the token to `http://localhost:1455`.
    - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**: Uses OpenAI's official Sign in with ChatGPT preview flow (dynamic public client + PKCE); inference counts against your ChatGPT plan (image generation not supported).
+   - **GitHub Copilot (`github-copilot`)**: Sign in without an API key using GitHub OAuth Device Flow. This integration relies on an undocumented service interface that may change; see the [configuration guide](docs/guides/configuration-specification.md#12-github-copilot-github-copilot).
    - **Gemini (Google AI Studio)**: Supports Google OAuth browser login or `GEMINI_API_KEY`.
    - **Cloud Inference (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**: Enter your API Key (protected via OS Keyring or JWE encrypted vault; Cerebras also allows customizing its Base URL).
    - **Local Models (Ollama)**: Connects to `http://localhost:11434` by default, supporting offline execution.
@@ -148,7 +149,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
 5. **Launch Agent**:
    - Run `pocket` (or double-click `pocket.bat` for the portable ZIP) to start chatting!
 
-| Language Selection (`pocket setup`) | 14 Built-in Model Providers |
+| Language Selection (`pocket setup`) | 15 Built-in Model Providers |
 | :---: | :---: |
 | ![Setup wizard language selection](docs/assets/01-setup-1.png) | ![Setup wizard service provider list](docs/assets/01-setup-2.png) |
 
@@ -183,7 +184,7 @@ Type any of the following `/` commands at the prompt:
 
 #### 🤖 Model & Session Management
 
-- `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `openai-api`, `openai_siwc`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
+- `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `openai-api`, `openai_siwc`, `github-copilot`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (or `/effort`): Adjust and persist LLM reasoning effort on the fly (defaults to `auto`; in Auto-Route mode, adjusts `planner` or `executor` independently; opens an interactive menu when called without arguments).
 - `/tune [auto|full|minimal|nano]`: Switch and persist the tool surface and context profile for small-window or local models (`auto` selects `nano` for `<= 16K`, `minimal` for `<= 32K`, and `full` otherwise).
 - `/session`: Open a paginated interactive session manager to browse, load (replaying conversation history), or delete saved conversations.
@@ -330,7 +331,7 @@ flowchart TB
 
     subgraph Engines["🔌 LLM Engine Layer (Adapter)"]
         EngineAdapters["<b>EngineFactory & Adapters</b><br/>OpenAI · OpenRouter · Cerebras · Ollama · Standard"]
-        LLMProviders["<b>Model Providers</b><br/>ChatGPT OAuth · Azure · Cerebras · Gemini · Groq<br/>Mistral · SambaNova · Ollama · Custom v1"]
+        LLMProviders["<b>Model Providers</b><br/>ChatGPT OAuth · GitHub Copilot · Azure · Cerebras · Gemini · Groq<br/>Mistral · SambaNova · Ollama · Custom v1"]
         EngineAdapters --> LLMProviders
     end
 

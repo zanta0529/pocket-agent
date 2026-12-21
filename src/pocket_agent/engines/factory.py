@@ -7,6 +7,7 @@ from pocket_agent.engines.base import BaseEngine
 from pocket_agent.engines.cerebras_engine import CerebrasEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
 from pocket_agent.engines.gemini_engine import GeminiEngine
+from pocket_agent.engines.github_copilot_engine import GitHubCopilotEngine
 from pocket_agent.engines.groq_engine import GroqEngine
 from pocket_agent.engines.mistral_engine import MistralEngine
 from pocket_agent.engines.ollama_engine import OllamaChatEngine
@@ -19,6 +20,7 @@ from pocket_agent.system.constants import (
     PROVIDER_CEREBRAS,
     PROVIDER_GEMINI,
     PROVIDER_GEMINI_OAUTH,
+    PROVIDER_GITHUB_COPILOT,
     PROVIDER_GROQ,
     PROVIDER_MISTRAL,
     PROVIDER_OLLAMA,
@@ -42,6 +44,7 @@ ENGINE_MAP = {
     PROVIDER_OPENAI_SIWC: OpenAISiwcEngine,
     PROVIDER_GEMINI: GeminiEngine,
     PROVIDER_GEMINI_OAUTH: GeminiEngine,
+    PROVIDER_GITHUB_COPILOT: GitHubCopilotEngine,
     PROVIDER_GROQ: GroqEngine,
     PROVIDER_MISTRAL: MistralEngine,
     PROVIDER_SAMBANOVA: SambaNovaEngine,
@@ -76,6 +79,8 @@ class EngineFactory:
             return PROVIDER_OPENROUTER
         if _matches_host(host, "generativelanguage.googleapis.com"):
             return PROVIDER_GEMINI
+        if _matches_host(host, "githubcopilot.com"):
+            return PROVIDER_GITHUB_COPILOT
         if _matches_host(host, "api.groq.com"):
             return PROVIDER_GROQ
         if _matches_host(host, "api.mistral.ai"):

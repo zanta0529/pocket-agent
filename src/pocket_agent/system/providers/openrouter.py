@@ -11,6 +11,12 @@ from pocket_agent.system.providers.base import BaseProvider
 log = logging.getLogger("pocket-agent")
 
 
+def _is_free_openrouter_model(model_id: str) -> bool:
+    """判斷 OpenRouter 模型是否為免費模型（:free 後綴或 openrouter/free）。"""
+    normalized = model_id.strip().lower()
+    return normalized == "openrouter/free" or normalized.endswith(":free")
+
+
 class OpenRouterProvider(BaseProvider):
     display_name = "OpenRouter"
 
@@ -61,7 +67,13 @@ class OpenRouterProvider(BaseProvider):
             with httpx.Client() as client:
                 resp = client.get(f"{base_url}/models", timeout=10)
             if resp.status_code == 200:
-                return [m["id"] for m in resp.json().get("data", [])]
+                models = [
+                    m["id"]
+                    for m in resp.json().get("data", [])
+                    if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip()
+                ]
+                models.sort(key=lambda model_id: 0 if _is_free_openrouter_model(model_id) else 1)
+                return models
             return []
         except Exception as e:
             log.error(f"OpenRouter fetch models error: {e}")

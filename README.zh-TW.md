@@ -12,7 +12,7 @@
 
 **PocketAgent** 是一款具備企業級擴充性與安全性的本機端 Python AI 代理工具，提供極簡、高效且專注於開發者體驗的命令列 (CLI) 介面。
 
-本專案的核心優勢在於採用了 **OAuth PKCE 認證直接串接 ChatGPT 後端 (Codex API)**，這意味著只要您擁有 ChatGPT Plus/Pro 帳號，即可免費運用進階模型與深度的邏輯推理 (Reasoning) 能力，完全不需要申請或消耗 OpenAI API Key 的額外計費餘額。同時，專案也完美相容於 **OpenRouter API**、**Gemini (Google AI Studio)**（支援 API Key 與 Google OAuth 雙軌登入），並廣泛支援各大具備免費開發者額度的雲端推理平台（包含 **Cerebras Cloud**、**Groq Cloud**、**SambaNova Cloud** 與 **Mistral AI**）。此外，內建強大的本地端大語言模型 (Ollama) 與 **Ollama Cloud** API Key 串接支援，滿足對資料隱私具高度要求的離線開發及雲端混合場景。
+本專案的核心優勢在於採用了 **OAuth PKCE 認證直接串接 ChatGPT 後端 (Codex API)**，這意味著只要您擁有 ChatGPT Plus/Pro 帳號，即可免費運用進階模型與深度的邏輯推理 (Reasoning) 能力，完全不需要申請或消耗 OpenAI API Key 的額外計費餘額。同時，專案也完美相容於 **OpenRouter API**、**Gemini (Google AI Studio)**（支援 API Key 與 Google OAuth 雙軌登入），亦支援 GitHub Copilot OAuth Device Flow，並廣泛支援各大具備免費開發者額度的雲端推理平台（包含 **Cerebras Cloud**、**Groq Cloud**、**SambaNova Cloud** 與 **Mistral AI**）。此外，內建強大的本地端大語言模型 (Ollama) 與 **Ollama Cloud** API Key 串接支援，滿足對資料隱私具高度要求的離線開發及雲端混合場景。
 
 > ⚠️ **重要免責提醒（Important Disclaimer）**：本工具（含核心代理與所有內建／外掛 MCP 伺服器）具備執行本機指令、讀寫檔案及操作遠端主機與瀏覽器之能力，且 AI 模型輸出具非確定性。使用者須自行審查操作並承擔一切風險，任何非預期行為或衍生損害皆與原作者無關。使用前請務必詳閱文末完整的「免責聲明（Disclaimer）」章節。
 
@@ -136,6 +136,7 @@ pocket setup
 2. **選擇服務供應商 (Provider) 與登入設定**：
    - **ChatGPT Plus/Pro (OpenAI OAuth PKCE)**：【免 API Key】系統將引導開啟瀏覽器，於官方登入頁授權後自動將 Token 回傳至本機 `http://localhost:1455`，直接調用進階模型。
    - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**：使用 OpenAI 官方 Sign in with ChatGPT 預覽流程（動態公開客戶端 ＋ PKCE），推論計入 ChatGPT 方案額度（不支援生圖）。
+   - **GitHub Copilot (`github-copilot`)**：使用 GitHub OAuth Device Flow 免 API Key 登入；此整合依賴非公開服務介面，端點及政策可能變更，詳見[設定規格](docs/guides/configuration-specification.md#12-github-copilot-github-copilot)。
    - **Gemini (Google AI Studio)**：支援 Google OAuth 瀏覽器登入或直接輸入 `GEMINI_API_KEY`。
    - **雲端推理平台 (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**：直接輸入對應的 API Key（敏感資訊將自動透過作業系統 Keyring 加密保護；Cerebras 亦可自訂 Base URL）。
    - **本機端開源模型 (Ollama)**：預設連線 `http://localhost:11434`，離線亦可運行。
@@ -148,7 +149,7 @@ pocket setup
 5. **啟動代理**：
    - 完成設定後，直接執行 `pocket`（可攜版 ZIP 則雙擊 `pocket.bat`）即可開始對話！
 
-| 語系選擇（`pocket setup`） | 14 種內建模型供應商 |
+| 語系選擇（`pocket setup`） | 15 種內建模型供應商 |
 | :---: | :---: |
 | ![首次設定精靈語系選擇畫面](docs/assets/01-setup-1.png) | ![首次設定精靈服務供應商選單](docs/assets/01-setup-2.png) |
 
@@ -183,7 +184,7 @@ pocket setup
 
 #### 🤖 模型與工作階段管理
 
-- `/model [<provider>] [<model>|auto-route]`：啟動互動式選單即時切換並持久化服務供應商與模型（支援 `openai`, `openai-api`, `openai_siwc`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。選完供應商後，第二層選單第 1 項固定提供 **Auto-Route**，可為同一供應商設定 `Planner`（唯讀規劃）與 `Executor`（執行實作）雙模型及各自推理強度；切換結果會同步寫入 `config.json` 並跨工作階段保留。
+- `/model [<provider>] [<model>|auto-route]`：啟動互動式選單即時切換並持久化服務供應商與模型（支援 `openai`, `openai-api`, `openai_siwc`, `github-copilot`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。選完供應商後，第二層選單第 1 項固定提供 **Auto-Route**，可為同一供應商設定 `Planner`（唯讀規劃）與 `Executor`（執行實作）雙模型及各自推理強度；切換結果會同步寫入 `config.json` 並跨工作階段保留。
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (或 `/effort`)：即時調整並持久化 LLM 推理強度（預設 `auto` 交由模型／供應商決定；Auto-Route 模式下可分別調整 `planner` 與 `executor`，不帶參數時開啟互動選單，目前狀態同步顯示於底部狀態列）。
 - `/tune [auto|full|minimal|nano]`：切換並持久化工具表面與上下文精簡配置檔，專為小視窗或本機模型最佳化（`auto` 依視窗自動選取：`<= 16K` 採 `nano`、`<= 32K` 採 `minimal`，其餘採 `full`）。
 - `/session`：啟動歷史對話光棒管理選單，支援分頁檢視、載入（並同步回放歷史對話）與刪除。
@@ -330,7 +331,7 @@ flowchart TB
 
     subgraph Engines["🔌 LLM 引擎層（轉接器模式）"]
         EngineAdapters["<b>EngineFactory 與轉接器</b><br/>OpenAI · OpenRouter · Cerebras · Ollama · Standard"]
-        LLMProviders["<b>模型供應商</b><br/>ChatGPT OAuth · Azure · Cerebras · Gemini · Groq<br/>Mistral · SambaNova · Ollama · 自訂 v1"]
+        LLMProviders["<b>模型供應商</b><br/>ChatGPT OAuth · GitHub Copilot · Azure · Cerebras · Gemini · Groq<br/>Mistral · SambaNova · Ollama · 自訂 v1"]
         EngineAdapters --> LLMProviders
     end
 
