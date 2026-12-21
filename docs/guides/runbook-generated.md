@@ -116,7 +116,7 @@ flowchart TD
 | **全域設定**    | 手動修改時            | 永久                                     | `~/.pocket-agent/config.json`                                    | 複製檔案覆蓋；`pocket-agent setup` 重新產生 |
 | **MCP 設定**    | 手動修改時            | 永久                                     | 專案根目錄 `mcp_config.yaml` / `~/.pocket-agent/mcp_config.yaml` | 複製檔案覆蓋                                |
 | **OAuth Token** | 自動 (Keyring/JWE)    | 永久 (Refresh 自動)                      | OS Keyring / `~/.pocket-agent/encrypted_provider` (JWE)          | `pocket-agent logout` 後重新 `setup`        |
-| **工作區沙盒**  | Housekeeping 自動清理 | 預設 7-28 天                             | `~/.pocket-agent/workspaces/<slug>/`                             | 通常無需備份；重要筆記請手動複製至專案目錄  |
+| **工作區沙盒**  | Housekeeping 自動清理 | 預設 7-28 天                             | `~/.pocket-agent/scratch/`（含舊版 `workspaces/`）               | 通常無需備份；重要筆記請手動複製至專案目錄  |
 | **專案原始碼**  | Git 提交時            | 永久                                     | Git 遠端儲存庫                                                   | `git clone`                                 |
 
 ### 3.2 恢復時間/點目標 (RTO/RPO)
@@ -138,7 +138,7 @@ flowchart TD
 | **Keyring 無法存取**        | OAuth 登入失敗、Token 讀取錯誤 | 1. `pocket-agent logout` 清除 2. 檢查 Keyring 服務 3. 重新 `setup` 登入      | 5 分鐘   |
 | **會話檔案損毀／HMAC 失敗** | 會話無法載入或驗證失敗         | 先保留原始資料，核對還原環境與備份；無可驗證副本時另開會話                   | 未實測   |
 | **Portable 版執行檔損壞**   | `pocket.bat` 報 Python 錯誤    | 1. 刪除 `PocketAgent/` 目錄 2. 重新解壓縮 zip 或下載新版                     | 3 分鐘   |
-| **沙盒目錄佔滿磁碟**        | 寫入失敗、Housekeeping 失敗    | 1. 手動清理 `~/.pocket-agent/workspaces/` 2. 調整 `housekeeping_max_size_mb` | 5 分鐘   |
+| **沙盒目錄佔滿磁碟**        | 寫入失敗、Housekeeping 失敗    | 1. 手動清理 `~/.pocket-agent/scratch/`（含舊版 `workspaces/`） 2. 調整 `housekeeping_max_size_mb` | 5 分鐘   |
 | **防毒軟體隔離執行檔**      | `pythonw.exe` 被隔離、無法啟動 | 保留告警，由安全管理者核對發布來源及完整性，依組織程序處理隔離項目           | 10 分鐘  |
 
 ---
@@ -158,13 +158,15 @@ flowchart TD
 | **MCP 連線失敗**    | SSH/RDP/DB 參數錯誤、防火牆、服務未啟動      | `agent.log` `[ERROR]`、工具回傳錯誤訊息、手動測試連線     | 修正 `mcp_config.yaml` env、開放防火牆、啟動目標服務、重新輸入密碼    | 中       |
 | **上下文超載**      | `Context Overflow`、模型報 400 錯誤          | `/usage` 顯示 ratio > 90%、`agent.log` compaction 記錄    | 輸入 `/compact`、調大 `context_window`、減少附件/工具輸出             | 高       |
 | **子代理卡住**      | 無限迴圈、等待確認、網路逾時                 | `agent.log` DivergenceGuard 警告、Ctrl+C 中斷             | Ctrl+C 強制中斷、檢查任務描述是否明確、調整 `max_tool_rounds`         | 中       |
+| **`win-low-il` 沙盒內寫檔被拒** | 工作區／`.git/` 受核心唯讀保護 | 狀態列顯示 `SB: LOW-IL`、執行 `git commit`／`pip install`／`ruff format .` 回傳存取被拒 | 屬正常唯讀保護；改檔請交由原生工具處理，寫入型指令請改於使用者終端機手動執行 | 低 |
+| **非 Windows 主機顯示 `SB: LOW-IL!` 且指令被拒** | 跨平台共用 `config.json` 設定了 `win-low-il` | 狀態列顯示 `SB: LOW-IL!`、呼叫 `run_command` 報錯拒絕 | 屬 fail-closed 保護；請將該機 `system.use_sandbox` 改為 `none` 或 `docker` | 低 |
 
 ### 4.2 關鍵日誌位置
 
 | 日誌類型      | 路徑/查詢方式                                                 | 保留期限                 | 關鍵字過濾                                 |
 | ------------- | ------------------------------------------------------------- | ------------------------ | ------------------------------------------ |
-| **應用日誌**  | `~/.pocket-agent/workspaces/<slug>/logs/agent_YYYY-MM-DD.log` | 14 天 (Housekeeping)     | `ERROR`, `WARN`, `Context Overflow`, `mcp` |
-| **MCP Stdio** | `~/.pocket-agent/workspaces/<slug>/logs/mcp_stdio.log`        | 14 天                    | `ERROR`, `Connection closed`, `auth`       |
+| **應用日誌**  | `~/.pocket-agent/logs/agent_YYYY-MM-DD.log` | 14 天 (Housekeeping)     | `ERROR`, `WARN`, `Context Overflow`, `mcp` |
+| **MCP Stdio** | `~/.pocket-agent/logs/mcp_stdio.log`        | 14 天                    | `ERROR`, `Connection closed`, `auth`       |
 | **系統日誌**  | Windows: 事件檢視器 / Linux: `journalctl -u <service>`        | 系統預設                 | `python`, `pocket-agent`                   |
 | **審計日誌**  | 會話 JSON 內含 HMAC、操作記錄                                 | 依 `/prune` (預設 30 天) | `hmac`, `signature`, `tool_call`           |
 
@@ -172,11 +174,11 @@ flowchart TD
 >
 > ```cmd
 > :: Windows CMD
-> type ~/.pocket-agent/workspaces/*/logs/agent_*.log | findstr "ERROR"
-> type ~/.pocket-agent/workspaces/*/logs/agent_*.log | findstr "WARN"
+> type "%USERPROFILE%\.pocket-agent\logs\agent_*.log" | findstr "ERROR"
+> type "%USERPROFILE%\.pocket-agent\logs\agent_*.log" | findstr "WARN"
 >
 > :: PowerShell (若可用)
-> Get-Content ~/.pocket-agent/workspaces/*/logs/agent_*.log | Select-String "ERROR"
+> Get-Content ~/.pocket-agent/logs/agent_*.log | Select-String "ERROR"
 > ```
 
 ### 4.3 關鍵指標與健康檢查

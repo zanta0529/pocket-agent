@@ -157,7 +157,7 @@ pocket setup
 
 ## 💻 快速上手與日常操作 (Quick Start & Usage)
 
-啟動後，終端機將呈現互動式對話面板。底端狀態列會即時顯示當前模型、推理強度、待送附件數與累計 Token 用量；當有背景子代理執行或待取回報告時，狀態列會自動展開第二行即時顯示進度與取回提示。
+啟動後，終端機將呈現互動式對話面板。啟動畫面會同步顯示目前沙盒模式，底端狀態列則即時顯示當前模型、推理強度、沙盒徽章（`SB: NONE`、`SB: LOW-IL`、`SB: DOCKER` 等）、待送附件數與累計 Token 用量；當有背景子代理執行或待取回報告時，狀態列會自動展開第二行即時顯示進度與取回提示。
 
 | 啟動主畫面與 MCP 狀態（`pocket`） | 斜線指令與 Skill 自動補全 |
 | :---: | :---: |
@@ -412,7 +412,7 @@ flowchart TB
 - **CLI 指令與分級寫檔確認**：Shell 指令強制彈出確認視窗 `[y: 單次 | a: 本次對話 | A: 加入白名單 | c: 自訂指示 | N: 拒絕]`；檔案編輯依 `edit_policy` 分級管控（預設 `auto` 自動放行工作區 CWD 內一般檔案，對 CWD 外、隱藏設定目錄、代理控制檔與 Auto-Route 規劃外目標強制升級確認，僅提供 `[y: 單次 | a: 本檔本次對話 | c: 自訂指示 | N: 拒絕]`，不寫入指令白名單）。
 - **MCP Default-Deny 授權**：外部 MCP 工具預設強制要求使用者確認，僅有列於 `safe_read_tools` 清單的唯讀操作方可免確認放行。
 - **敏感資訊注入 (Inject) 與動態詢問**：連線密碼或 API Key 支援於執行期由終端機隱藏輸入（僅存於記憶體，不寫入 Context 與日誌），或透過 `inject` 自動抹除 LLM Schema 中的機密欄位。
-- **指令沙盒 (Shell Sandbox)**：支援透過設定 `USE_SANDBOX=docker`，將終端機指令隔離於容器內執行。
+- **指令沙盒與企業端點強化 (Shell Sandbox)**：支援透過 `USE_SANDBOX=win-low-il` 啟用 Windows 免管理員核心唯讀沙盒（Restricted Token ＋ Low Integrity Level `S-1-16-4096`，自動重導向 `TEMP`／`pytest`／`ruff`／`mypy`／`npm`／`XDG_CACHE_HOME` 快取至隔離暫存區；僅隔離 `run_command`，透過原生檔案工具修改程式碼無須關閉沙盒），或透過 `USE_SANDBOX=docker` 將指令隔離於短生命週期容器執行。同時內建 `cwd` UNC／工作區外防護、Windows ADS／保留裝置名攔截、可調式 Job Object 資源與 UI 隔離、分級環境變數清理（`scrub`／`allowlist`）與 LOLBin 警示。
 - **安全 `.env` 載入與不可信內容世代升級閘門**：自動攔截 `.env` 中的高風險環境變數覆寫（`PATH`、`PYTHONPATH`、`LD_PRELOAD`、Proxy 等）；一旦對話讀入不可信網頁或外部 MCP 回應，會推進 `untrusted_epoch` 並於當世代首次寫檔時升級確認（確認 `a` 放行單檔或 `Shift+Tab` 確認本世代後，同世代內免重複詢問）。受信任本機 Stdio MCP（如 `memory`、`sqlite`，可透過 `system.trusted_mcp_servers` 或 `mcp_config.yaml` 的 `trusted` 欄位設定）不誤觸警報，遠端與高敏感 MCP 則維持不可信。
 - **Context Budget 與復原管線**：動態控管視窗水位，整合巨量輸出落盤虛擬化（含 `Failure Capsule` 失敗摘要）、歷史壓縮（`HistoryCompactor`）、截斷自動續接、`read_file` 同區段去重、結構化 `[EDIT_RECOVERY]` 復原證據與多語言 PageRank Repo Map。
 - **工作區零污染 (Zero Project Pollution)**：所有執行期產生的工具溢出檔案、截圖與筆記暫存，一律自動隔離於全域 `~/.pocket-agent/scratch/<session_id>/` 沙盒中（系統日誌集中於 `~/.pocket-agent/logs/`），專案目錄絕不產生未受追蹤的暫存檔案，確保 Git 狀態絕對乾淨。
@@ -423,6 +423,7 @@ flowchart TB
 
 - **系統核心架構 (`docs/architecture/`)**：
   - [認證與敏感憑證保護機制 (OAuth 2.0 PKCE + OS Keyring)](docs/architecture/security-and-auth.md)
+  - [企業受限環境沙盒強化與第 3 階段擴充藍圖](docs/architecture/enterprise-sandbox-roadmap.md)
   - [多軌大模型轉接架構 (LLM Engine Adapter)](docs/architecture/llm-adapter-architecture.md)
   - [上下文管理架構 (Context Budget & Compaction)](docs/architecture/context-management-architecture.md)
   - [三層式路由、分層配置與子代理機制](docs/architecture/routing-and-subagents.md)

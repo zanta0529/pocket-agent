@@ -145,6 +145,9 @@ pocket-agent/
 │   │       └── system.py       # 系統指令
 │   ├── tools/                  # 內建工具
 │   │   ├── fs.py               # 原生檔案操作
+│   │   ├── fs_security.py      # 路徑邊界、UNC/ADS 與寫檔風險分級
+│   │   ├── fs_backup.py        # 檔案修改備份與還原
+│   │   ├── search_index.py     # 統一工作區 SQLite FTS5 索引引擎
 │   │   ├── shell.py            # Shell 執行
 │   │   ├── web.py              # 網路請求/爬蟲
 │   │   ├── image.py            # 圖片生成
@@ -159,6 +162,9 @@ pocket-agent/
 │   │   ├── constants.py        # 常數集中管理
 │   │   ├── providers/          # 供應商策略
 │   │   ├── permissions.py      # 指令白名單
+│   │   ├── env_guard.py        # 子行程與 .env 環境變數清理
+│   │   ├── process_containment.py # 跨平台行程圍堵與 Windows Job Object
+│   │   ├── win_low_il.py       # Windows Low-IL 核心唯讀沙盒
 │   │   ├── registry.py         # Markdown 註冊表
 │   │   ├── commands.py         # 巨集指令
 │   │   ├── sys_commands.py     # 系統指令

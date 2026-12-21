@@ -65,7 +65,7 @@ flowchart TB
     end
 
     subgraph Tools["內建工具層"]
-        FsTool[FS 原生檔案操作]
+        FsTool[FS 原生檔案操作與防護]
         ShellTool[Shell 命令執行]
         WebTool[Web 網路請求]
         ImageTool[Image 圖片生成]
@@ -82,6 +82,9 @@ flowchart TB
         Constants[Constants 常數集中]
         Providers[Providers 供應商策略]
         Permissions[Permissions 指令白名單]
+        EnvGuard[EnvGuard 環境變數清理]
+        ProcessContainment[ProcessContainment 行程圍堵]
+        WinLowIL[WinLowIL 核心唯讀沙盒]
         Updater[Updater 線上更新]
         Wizard[Wizard 設定精靈]
     end
@@ -180,7 +183,7 @@ flowchart TB
 | **ToolRegistry (core/tool_registry.py)**                   | 內建與 MCP 工具統一註冊、分類、敏感判定、取消收尾                               | Protocol-based, `ToolHandler`, `_is_safe_read` 標記                                                             | `register()`, `get_tool()`, `call_tool()`, `is_sensitive()`                           | FS, Shell, Web, Image, Doc, Document, RAG, RepoMap, MCP   |
 | **ContextBudget (core/context_budget.py)**                 | 動態預算計算、工具輸出截斷/落盤、歷史壓縮觸發                                   | 保守估算 (3 chars/token), Spillover 整合                                                                        | `estimate_items()`, `compact()`, `snapshot()`, `truncate_tool_output()`               | Agent, Spillover, HistoryCompactor                        |
 | **HistoryCompactor (core/compaction.py)**                  | AI 摘要壓縮舊歷史，保留近 N 則訊息與成對工具呼叫                                | 單次無工具 LLM 呼叫, `find_safe_split_point()`                                                                  | `compact(history, keep_recent)`                                                       | ContextBudget, Engine                                     |
-| **Spillover (core/spillover.py)**                          | 巨量工具輸出落盤至沙盒，Context 僅注入頭尾預覽                                  | 工作區隔離 `~/.pocket-agent/workspaces/<slug>/scratch/outputs/`                                                 | `maybe_spillover(text, budget)`, `read_spillover(path)`                               | ContextBudget, Paths                                      |
+| **Spillover (core/spillover.py)**                          | 巨量工具輸出落盤至沙盒，Context 僅注入頭尾預覽                                  | 工作區隔離 `~/.pocket-agent/scratch/<session_id>/outputs/`                                                 | `maybe_spillover(text, budget)`, `read_spillover(path)`                               | ContextBudget, Paths                                      |
 | **MCPManager (extensions/mcp.py)**                         | 多傳輸層 MCP 連線、工具命名空間、Secret Inject、Artifact 隔離、連線參數動態詢問 | Stdio/SSE/Streamable HTTP, OAuth 2.1 PKCE, KeyringTokenStorage                                                  | `start()`, `get_tools()`, `call_tool()`, `normalize_mcp_server_name()`                | 10 內建 MCP Server, Config, Auth                          |
 | **EngineFactory (engines/factory.py)**                     | 依 Provider 明確建立對應 Engine，避免 URL 推論                                  | `ENGINE_MAP` 註冊表, `create(provider, client, model)`                                                          | `create()` 回傳 `BaseEngine`                                                          | 4 Engine 實作, Providers                                  |
 | **OpenAIResponsesEngine (engines/openai_engine.py)**       | ChatGPT OAuth / OpenAI API 原生支援，Reasoning 內容解析                         | OpenAI SDK Responses API, `reasoning_content` 獨立欄位                                                          | `stream_chat()` 產出 `EventThinking`, `EventText`, `EventToolCallStart`, `EventUsage` | BaseEngine, OpenAI Provider                               |
@@ -210,9 +213,9 @@ flowchart TB
 ### 4.2 基礎設施
 
 - **執行型態**：[CLI 入口](../../src/pocket_agent/main.py)啟動互動式應用，背景維護隨 CLI 生命週期運作；詳見[排程作業](scheduled-jobs-generated.md)。
-- **命令執行隔離**：`run_command` 支援逐命令建立受限 Docker 容器（唯讀根檔案系統、受限工作區掛載、預設無網路及資源上限）；`none` 是明確未隔離的本機執行，`wsl` 僅為非安全隔離的相容方式。原生 `fs` 與 MCP 執行入口不由此 Docker 執行器隔離。
+- **命令執行隔離**：`run_command` 支援 Windows 免管理員核心唯讀沙盒 `win-low-il`（Restricted Token ＋ Low IL `S-1-16-4096`，自動重導向 `TEMP`／`pytest`／`ruff`／`mypy`／`npm`／`XDG` 快取至隔離暫存區）與逐命令建立之受限 Docker 容器（唯讀根檔案系統、受限工作區掛載、預設無網路及資源上限），並共用 Windows Job Object 資源／UI 圍堵策略；`none` 是明確未隔離的本機執行，`wsl` 僅為非安全隔離的相容方式。原生 `fs` 與 MCP 執行入口不由此隔離器限制。
 - **監控**：內建 `/usage`、Housekeeping 日誌、Agent 活動追蹤
-- **日誌**：RotatingFileHandler (10MB/檔, 3 備份), `~/.pocket-agent/workspaces/<slug>/logs/agent.log`
+- **日誌**：RotatingFileHandler (10MB/檔, 3 備份), `~/.pocket-agent/logs/agent_YYYY-MM-DD.log`
 - **CI/CD**：GitHub Actions (Windows-latest, Python 3.14), Ruff, pytest, import check
 - **打包發布**：Modern Portable (bundled Python + 官方簽章 pythonw.exe), Legacy PyInstaller
 - **相依性管理**：pip-tools (`requirements.in` → `requirements.txt`)

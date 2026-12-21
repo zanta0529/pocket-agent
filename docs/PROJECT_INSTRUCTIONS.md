@@ -19,9 +19,9 @@
 | `src/pocket_agent/core/`       | 核心業務邏輯：`Agent` Facade、單階段對話迴圈（`turn_loop`）、工具目錄與確認閘門（`tool_catalog`）、編輯策略與污染狀態（`security_state`）、Auto-Route 雙模型路由（`routing`）、會話內背景排程（`scheduler`）、工具派發（`tool_registry`）、上下文／壓縮／落盤、會話、取消橋接與子代理（`subagents`）。 |
 | `src/pocket_agent/engines/`    | LLM 引擎轉接器與 `EngineFactory`；協定差異保留於對應子類別。                                                                                                                                |
 | `src/pocket_agent/frontend/`   | CLI 介面策略（`cli/` 渲染、輸入、確認、狀態與斜線指令）；僅負責互動與渲染，不放置業務規則。                                                                                                 |
-| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、日誌（`logging_setup`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、`housekeeping`、更新與系統指令。 |
+| `src/pocket_agent/system/`     | 基礎設施：常數（`constants`）、日誌（`logging_setup`）、多語系（`i18n`／`locales/`）、認證、供應商策略（`providers/`）、路徑、設定、權限、環境清理（`env_guard`）、行程圍堵（`process_containment`）、Windows 核心唯讀沙盒（`win_low_il`）、`housekeeping`、更新與系統指令。 |
 | `src/pocket_agent/extensions/` | 擴充功能：MCP 生命週期、Lazy 熱掛載與憑證安全落盤（`mcp`／`mcp_secrets`）、漸進式技能（`skills`）、鉤子（`hooks`）與外掛（`plugins`）。                                                     |
-| `src/pocket_agent/tools/`      | 內建工具：`shell`、`fs`、統一工作區 FTS5 索引引擎（`search_index`，供 `fs` 與 `rag` 共用）、`web`、`image`、`doc`、`document`、`rag`、`repo_map`。                                          |
+| `src/pocket_agent/tools/`      | 內建工具：`shell`、`fs`（含 `fs_security`、`fs_backup`）、統一工作區 FTS5 索引引擎（`search_index`，供 `fs` 與 `rag` 共用）、`web`、`image`、`doc`、`document`、`rag`、`repo_map`。                                          |
 | `mcp_servers/`                 | 本地 Stdio MCP 薄入口（`<name>_mcp.py`）、領域子套件與共用基礎設施（`_shared/`）；獨立啟動時須確保 `_shared` 在 `sys.path`。                                                                |
 | `subagents/`                   | 隨附唯讀／專職子代理定義檔（`.md`，詳見 [routing-and-subagents.md](architecture/routing-and-subagents.md)）。                                                                               |
 | `commands/`                    | 隨附內建斜線指令巨集（`.md`，如 `/pr`、`/ci`、`/issue`，須同步納入 `build_portable.py` 與 `updater.py` 打包清單；詳見 [routing-and-subagents.md](architecture/routing-and-subagents.md)）。 |

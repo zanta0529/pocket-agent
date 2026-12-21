@@ -157,7 +157,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
 
 ## 💻 Quick Start & Usage
 
-Once started, the CLI displays an interactive conversation prompt with a live bottom toolbar showing the active model, reasoning effort, pending attachments, and cumulative token usage; when background subagents are running or ready to collect, a second highlighted status line automatically appears with live progress and collection hints.
+Once started, the CLI displays an interactive conversation prompt with a live bottom toolbar showing the active model, reasoning effort, sandbox badge (`SB: NONE`, `SB: LOW-IL`, `SB: DOCKER`, etc.; the startup screen also displays the active sandbox mode), pending attachments, and cumulative token usage; when background subagents are running or ready to collect, a second highlighted status line automatically appears with live progress and collection hints.
 
 | Launch & MCP Status (`pocket`) | Slash Commands & Skill Auto-Completion |
 | :---: | :---: |
@@ -412,7 +412,7 @@ flowchart TB
 - **CLI Execution Confirmation**: Shell commands prompt `[y: once | a: session | A: allowlist | c: custom | N: deny]`. File writes follow tiered `edit_policy` (`auto` default auto-allows normal workspace files, while escalating outside-CWD paths, hidden config directories, agent control files, and out-of-plan Auto-Route targets with `[y: once | a: this file for session | c: custom | N: deny]`, without adding file edits to the shell allowlist).
 - **MCP Default-Deny Policy**: External MCP tools require explicit user confirmation unless listed in `safe_read_tools`.
 - **Secret Injection & Interactive Prompting**: Passwords and API keys can be entered securely at runtime (in-memory only, never logged or sent to LLM context) or masked from LLM schemas via `inject`.
-- **Shell Sandbox**: Optional Docker isolation via `USE_SANDBOX=docker`.
+- **Shell Sandbox & Enterprise Hardening**: Supports Windows non-admin kernel read-only isolation via `USE_SANDBOX=win-low-il` (Restricted Token + Low Integrity Level `S-1-16-4096` with isolated temp/cache redirection for `pytest`, `ruff`, `mypy`, `npm`, and `XDG_CACHE_HOME`; applies only to `run_command` so native file-edit tools keep working without disabling the sandbox) and short-lived container isolation via `USE_SANDBOX=docker`. Hardens enterprise endpoints with `cwd` UNC/outside-workspace guards, Windows ADS/reserved-device-name blocking, tunable Job Object resource/UI containment, tiered subprocess env scrubbing (`scrub` / `allowlist`), and LOLBin caution alerts.
 - **Safe `.env` & Untrusted Content Guard**: Blocks dangerous `.env` overrides (`PATH`, `PYTHONPATH`, `LD_PRELOAD`, proxies, etc.), and advances `untrusted_epoch` whenever untrusted web or external MCP content enters the session—requiring one-time confirmation per taint generation (`a` for a single file or `Shift+Tab` to acknowledge the current epoch). Trusted local Stdio MCP servers (such as `memory` and `sqlite`, configurable via `system.trusted_mcp_servers` or `trusted` in `mcp_config.yaml`) do not trigger false alarms, while remote and sensitive servers remain untrusted.
 - **Context Budget & Recovery Pipeline**: Dynamically manages context window usage with tool-output spillover to disk (plus `Failure Capsule` error summaries), history compaction (`HistoryCompactor`), truncated-turn auto-continuation, `read_file` repeat-read deduplication, structured `[EDIT_RECOVERY]` mismatch hints, and a multi-language PageRank Repo Map.
 - **Zero Project Pollution**: All runtime spillover files, screenshots, and notes are isolated under `~/.pocket-agent/scratch/<session_id>/` (with logs centralized in `~/.pocket-agent/logs/`), keeping your repository's `git status` clean.
@@ -423,6 +423,7 @@ Technical architecture and specification documents are available under `docs/`:
 
 - **Core Architecture (`docs/architecture/`)**:
   - [Security & Auth (OAuth 2.0 PKCE + OS Keyring)](docs/architecture/security-and-auth.md)
+  - [Enterprise Sandbox Hardening & Phase 3 Roadmap](docs/architecture/enterprise-sandbox-roadmap.md)
   - [LLM Engine Adapter Architecture](docs/architecture/llm-adapter-architecture.md)
   - [Context Management Architecture (Budget & Compaction)](docs/architecture/context-management-architecture.md)
   - [Routing, Layered Config & Subagents](docs/architecture/routing-and-subagents.md)
