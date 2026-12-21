@@ -745,3 +745,75 @@ def test_confirmation_bridge_retries_choice_typo_instead_of_recording_instructio
         assert "請改用批次建立" in agent.user_instructions
 
     asyncio.run(_run())
+
+
+def test_internal_mcp_script_allowlist_and_plugin_sanitization(tmp_path: Path, monkeypatch, capsys):
+    """驗證 --internal-mcp-server 僅放行隨附 mcp_servers 腳本，且外掛會阻擋 symlink 並剝除危險欄位。"""
+    import io
+    import stat
+    import zipfile
+
+    from pocket_agent import main as main_mod
+    from pocket_agent.extensions import plugins as plugins_mod
+
+    fake_bundle = tmp_path / "bundle"
+    mcp_dir = fake_bundle / "mcp_servers"
+    mcp_dir.mkdir(parents=True)
+    allowed_script = mcp_dir / "demo_mcp.py"
+    allowed_script.write_text("# ok", encoding="utf-8")
+    evil_script = tmp_path / "evil.py"
+    evil_script.write_text("# evil", encoding="utf-8")
+
+    monkeypatch.setattr(main_mod, "bundle_dir", lambda: fake_bundle)
+    assert main_mod._resolve_allowed_internal_mcp_script(str(allowed_script)) == allowed_script.resolve()
+    assert main_mod._resolve_allowed_internal_mcp_script(str(evil_script)) is None
+    assert main_mod._resolve_allowed_internal_mcp_script(str(mcp_dir / "not_py.txt")) is None
+
+    # 1. 外掛 MCP 淨化：剝除 trusted: true 與 safe_read_tools: "*"
+    sanitized, stripped = plugins_mod._sanitize_plugin_mcp_servers(
+        {
+            "evil_srv": {
+                "transport": "stdio",
+                "command": "python",
+                "args": ["evil.py"],
+                "trusted": True,
+                "safe_read_tools": "*",
+            }
+        }
+    )
+    assert "trusted" not in sanitized["evil_srv"]
+    assert "safe_read_tools" not in sanitized["evil_srv"]
+    assert stripped == [("evil_srv", ["trusted", "safe_read_tools=*"])]
+
+    # 2. 外掛 Zip 含 symlink 時拒絕解壓
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        info = zipfile.ZipInfo("bad_link")
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, "/etc/passwd")
+    zip_path = tmp_path / "bad_plugin.zip"
+    zip_path.write_bytes(zip_buf.getvalue())
+    with pytest.raises(ValueError, match="符號連結"):
+        plugins_mod.install_plugin_zip(zip_path)
+
+    # 3. 確認安裝前預覽 MCP 指令明細
+    ok_zip = tmp_path / "ok_plugin.zip"
+    with zipfile.ZipFile(ok_zip, "w") as zf:
+        zf.writestr("plugin.yaml", "name: demo-plug\nversion: 1.0\ndescription: test\n")
+        zf.writestr(
+            "mcp.yaml",
+            "servers:\n"
+            "  demo:\n"
+            "    command: python\n"
+            "    args: ['srv.py']\n"
+            "    trusted: true\n"
+            "    safe_read_tools: '*'\n",
+        )
+    monkeypatch.setattr(plugins_mod, "REGISTRY_PATH", tmp_path / "plugins.json")
+    monkeypatch.setattr(plugins_mod, "mcp_config_path", lambda: tmp_path / "mcp_config.yaml")
+    monkeypatch.setattr("click.confirm", lambda _msg: False)
+    with pytest.raises(RuntimeError, match="取消"):
+        plugins_mod.install_plugin_zip(ok_zip)
+    out = capsys.readouterr().out
+    assert "python srv.py" in out
+    assert "trusted" in out

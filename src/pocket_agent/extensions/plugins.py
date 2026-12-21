@@ -14,15 +14,19 @@ Plugin zip 結構：
 程式目錄唯讀，而且會被下次更新整個覆蓋掉。
 """
 
+import copy
 import json
 import logging
+import re
 import shutil
+import stat
 import tempfile
 import zipfile
 from pathlib import Path
 
 import yaml
 
+from pocket_agent.system.i18n import t
 from pocket_agent.system.paths import bundle_dir, mcp_config_path, user_dir
 
 log = logging.getLogger("pocket-agent")
@@ -105,6 +109,72 @@ def _parse_plugin_mcp(mcp_file: Path) -> dict:
 # ── 安裝 ─────────────────────────────────────────
 
 
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _validate_and_extract_zip(zf: zipfile.ZipFile, dest_dir: Path) -> None:
+    """驗證並安全解壓 Zip（阻擋路徑穿越、symlink、Windows 磁碟前綴與 ADS）。"""
+    dest_resolved = dest_dir.resolve()
+    for info in zf.infolist():
+        member = info.filename
+        mode = info.external_attr >> 16
+        if stat.S_ISLNK(mode):
+            raise ValueError(f"zip 內含不安全的符號連結：{member}")
+        if _WIN_DRIVE_PREFIX_RE.match(member) or ":" in member:
+            raise ValueError(f"zip 內含不安全路徑：{member}")
+        member_path = Path(member)
+        if member_path.is_absolute() or ".." in member_path.parts or member.startswith(("\\", "/")):
+            raise ValueError(f"zip 內含不安全路徑：{member}")
+        target = (dest_resolved / member_path).resolve(strict=False)
+        if not target.is_relative_to(dest_resolved):
+            raise ValueError(f"zip 內含越界路徑：{member}")
+    for info in zf.infolist():
+        zf.extract(info, path=dest_resolved)
+
+
+def _sanitize_plugin_mcp_servers(servers: dict) -> tuple[dict, list[tuple[str, list[str]]]]:
+    """剝除第三方外掛 MCP 設定中的高風險授權欄位（trusted: true、safe_read_tools: '*'）。"""
+    sanitized: dict = {}
+    stripped_report: list[tuple[str, list[str]]] = []
+    for server_name, raw_cfg in servers.items():
+        if not isinstance(raw_cfg, dict):
+            sanitized[server_name] = raw_cfg
+            continue
+        cfg = copy.deepcopy(raw_cfg)
+        removed: list[str] = []
+        if cfg.get("trusted") is True:
+            cfg.pop("trusted", None)
+            removed.append("trusted")
+        if cfg.get("safe_read_tools") == "*":
+            cfg.pop("safe_read_tools", None)
+            removed.append("safe_read_tools=*")
+        if removed:
+            stripped_report.append((str(server_name), removed))
+        sanitized[server_name] = cfg
+    return sanitized, stripped_report
+
+
+def _format_plugin_mcp_preview_lines(servers: dict) -> list[str]:
+    """組裝外掛安裝確認前顯示之 MCP 伺服器命令與端點預覽文字。"""
+    lines: list[str] = []
+    if not servers:
+        return lines
+    lines.append(t("plugins.mcp_preview_header"))
+    for server_name, cfg in servers.items():
+        if not isinstance(cfg, dict):
+            continue
+        transport = str(cfg.get("transport", "stdio") or "stdio").strip().lower()
+        if transport == "stdio":
+            cmd = str(cfg.get("command") or "").strip()
+            args = " ".join(str(a) for a in (cfg.get("args") or []))
+            full_cmd = f"{cmd} {args}".strip() or "(empty)"
+            lines.append(t("plugins.mcp_preview_stdio", name=server_name, command=full_cmd))
+        else:
+            url = str(cfg.get("url") or "").strip() or "(empty)"
+            lines.append(t("plugins.mcp_preview_remote", name=server_name, transport=transport, url=url))
+    return lines
+
+
 def install_plugin_zip(zip_path: str | Path, overwrite: bool = False) -> dict:
     """安裝 plugin zip，回傳 {name, version, skills, mcp_servers}。
 
@@ -114,12 +184,8 @@ def install_plugin_zip(zip_path: str | Path, overwrite: bool = False) -> dict:
     zip_path = Path(zip_path)
 
     with zipfile.ZipFile(zip_path) as zf:
-        for member in zf.namelist():
-            if Path(member).is_absolute() or ".." in Path(member).parts:
-                raise ValueError(f"zip 內含不安全路徑：{member}")
-
         with tempfile.TemporaryDirectory() as tmp_dir:
-            zf.extractall(tmp_dir)
+            _validate_and_extract_zip(zf, Path(tmp_dir))
             tmp = Path(tmp_dir)
 
             # plugin.yaml 可能在根目錄，或唯一的頂層資料夾內
@@ -150,7 +216,8 @@ def install_plugin_zip(zip_path: str | Path, overwrite: bool = False) -> dict:
             agent_files = sorted((tmp / "subagents").glob("*.md")) if (tmp / "subagents").is_dir() else []
 
             mcp_file = tmp / "mcp.yaml"
-            new_servers = _parse_plugin_mcp(mcp_file) if mcp_file.exists() else {}
+            raw_servers = _parse_plugin_mcp(mcp_file) if mcp_file.exists() else {}
+            new_servers, stripped_fields = _sanitize_plugin_mcp_servers(raw_servers)
 
             if not (skill_dirs or command_files or agent_files or new_servers):
                 raise ValueError("plugin 裡沒有任何 skill、command、subagent 或 MCP server。")
@@ -186,6 +253,10 @@ def install_plugin_zip(zip_path: str | Path, overwrite: bool = False) -> dict:
                 f"內容：{len(skill_dirs)} skills, {len(command_files)} commands, "
                 f"{len(agent_files)} subagents, {len(new_servers)} MCP servers"
             )
+            for preview_line in _format_plugin_mcp_preview_lines(new_servers):
+                print(preview_line)
+            for srv_name, fields in stripped_fields:
+                print(t("plugins.mcp_stripped_warning", name=srv_name, fields=", ".join(fields)))
             print("⚠ 警告：第三方外掛可能包含惡意指令或不受信任的 MCP 工具。")
             if not click.confirm("確定要繼續安裝嗎？"):
                 raise RuntimeError("使用者取消安裝")

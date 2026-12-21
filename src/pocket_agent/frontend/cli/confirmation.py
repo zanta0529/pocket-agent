@@ -528,9 +528,18 @@ class ConfirmationBridge(ShellConfirmationHandler):
         check_cancelled()
         return decision
 
-    def confirm_shell(self, command: str, display_text: str) -> bool | str:
+    def confirm_shell(self, command: str, display_text: str, *, force_confirm: bool = False) -> bool | str:
         """保留原始命令供權限判定，另提供執行環境資訊供確認畫面顯示。"""
         request = self._build_request((command,))
+        if force_confirm:
+            return self(
+                replace(
+                    request,
+                    display_text=display_text,
+                    policy=ConfirmationPolicy(allow_auto_approve=False, allow_allowlist=False),
+                    permission_rule=None,
+                )
+            )
         return self(replace(request, display_text=display_text))
 
     @staticmethod

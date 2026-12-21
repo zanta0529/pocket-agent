@@ -2,6 +2,8 @@
   "fs_tool": {
     "sensitive_path_blocked": "Security restriction: access to sensitive directory or file ({part}) is forbidden",
     "sensitive_path_skill_hint": "Security restriction: access to sensitive directory or file ({part}) is forbidden. To read skill files, do not prepend a workspace path to a skills directory; pass a relative path (e.g., <skill_name>/<subpath>) directly to read_file or list_dir.",
+    "unc_path_blocked": "Security restriction: access to UNC or Windows device path ({path}) is forbidden",
+    "windows_unsafe_path_blocked": "Security restriction: unsafe Windows path detected ({reason}): {path}",
     "dir_not_found": "Directory not found: {path}",
     "file_not_found": "File not found: {path}",
     "path_not_found": "File or directory not found: {path}",
@@ -21,6 +23,9 @@
     "empty_command": "No command provided.",
     "security_floor_blocked": "Security floor triggered ({reason}); refusing high-risk command: {command}",
     "invalid_cwd": "Working directory does not exist or is not a directory: {cwd}",
+    "invalid_cwd_unc": "Security restriction: UNC or Windows device path is forbidden as working directory ({cwd})",
+    "sensitive_cwd_blocked": "Security restriction: sensitive agent configuration directory is forbidden as working directory ({cwd})",
+    "cwd_outside_workspace_notice": "⚠ Working directory is outside authorized workspaces ({cwd}); forced single-use manual confirmation with auto-approval disabled.",
     "invalid_sandbox_mode": "Invalid or unsupported command execution mode ({mode}); refusing to execute.",
     "invalid_sandbox_access": "Invalid Docker sandbox filesystem access ({access}); only read-only and workspace-write are supported.",
     "invalid_sandbox_network": "Invalid Docker sandbox network setting ({network}); only none and bridge are supported.",

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from pocket_agent.core.cancellation import OperationCancelled, check_cancelled, current_scope
+from pocket_agent.system import paths
 from pocket_agent.system.constants import (
     DEFAULT_HOOK_TIMEOUT_SEC,
     DEFAULT_PROCESS_READ_CHUNK_BYTES,
@@ -41,15 +42,25 @@ from pocket_agent.system.constants import (
     HOOK_OUTPUT_MAX_CHARS,
     HOOK_PIPE_CAPTURE_MAX_BYTES,
 )
+from pocket_agent.system.env_guard import scrub_subprocess_env
+from pocket_agent.system.process_containment import ProcessContainmentStrategy, create_containment_strategy
 
 log = logging.getLogger("pocket-agent")
 
 HOOKS_PATH = Path.home() / ".pocket-agent" / "hooks.json"
+_INITIAL_HOOKS_PATH = HOOKS_PATH
 
 EVENTS = ("before_send", "after_response", "before_tool", "after_tool")
 
 _HOOK_TIMEOUT = DEFAULT_HOOK_TIMEOUT_SEC
 _ORIG_SUBPROCESS_RUN = subprocess.run
+
+
+def _resolve_hooks_path() -> Path:
+    """動態解析 hooks.json 路徑（保留對 HOOKS_PATH 的測試覆寫相容性）。"""
+    if HOOKS_PATH != _INITIAL_HOOKS_PATH:
+        return HOOKS_PATH
+    return paths.user_dir() / "hooks.json"
 
 
 @dataclass(frozen=True)
@@ -72,9 +83,10 @@ class HookExecutionResult:
 
 
 def load_hooks() -> list[dict]:
-    if HOOKS_PATH.exists():
+    hooks_path = _resolve_hooks_path()
+    if hooks_path.exists():
         try:
-            data = json.loads(HOOKS_PATH.read_text(encoding="utf-8"))
+            data = json.loads(hooks_path.read_text(encoding="utf-8"))
             if isinstance(data, list):
                 return data
         except Exception:
@@ -83,8 +95,9 @@ def load_hooks() -> list[dict]:
 
 
 def save_hooks(hooks: list[dict]) -> None:
-    HOOKS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    HOOKS_PATH.write_text(
+    hooks_path = _resolve_hooks_path()
+    hooks_path.parent.mkdir(parents=True, exist_ok=True)
+    hooks_path.write_text(
         json.dumps(hooks, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
@@ -180,7 +193,7 @@ def _truncate_json_leaves(obj: Any, max_str_len: int) -> Any:
 
 def _build_hook_env(event: str, context: dict[str, Any] | None) -> dict[str, str]:
     limit = HOOK_ENV_LIMIT_WINDOWS if sys.platform == "win32" else HOOK_ENV_LIMIT_POSIX
-    env = dict(os.environ)
+    env = scrub_subprocess_env()
     env["POCKETAGENT_HOOK_EVENT"] = event
     env["POCKETAGENT_CWD"] = str(Path.cwd())
 
@@ -236,6 +249,9 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
         pass
 
 
+_DEFAULT_KILL_PROCESS_TREE = _kill_process_tree
+
+
 def _truncate_hook_text(text: str, max_chars: int | None = None) -> str:
     limit = HOOK_OUTPUT_MAX_CHARS if max_chars is None else max_chars
     if limit <= 0:
@@ -269,8 +285,12 @@ def _drain_hook_pipe(pipe: Any, buf: bytearray, max_bytes: int, truncated_flag: 
 def _cleanup_hook_proc(
     proc: Any,
     threads: tuple[threading.Thread, ...],
+    strategy: ProcessContainmentStrategy | None = None,
 ) -> None:
-    _kill_process_tree(proc)
+    if _kill_process_tree is _DEFAULT_KILL_PROCESS_TREE and strategy is not None:
+        strategy.terminate(proc)
+    else:
+        _kill_process_tree(proc)
     for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
         if pipe is not None:
             try:
@@ -319,6 +339,8 @@ def _run_hook_subprocess(command: str, env: dict[str, str], timeout: float) -> t
         popen_kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(command, **popen_kwargs)
+    strategy = create_containment_strategy()
+    strategy.attach(proc)
     out_buf = bytearray()
     err_buf = bytearray()
     out_trunc = [False]
@@ -341,18 +363,19 @@ def _run_hook_subprocess(command: str, env: dict[str, str], timeout: float) -> t
         while True:
             scope = current_scope.get()
             if scope is not None and scope.cancelled.is_set():
-                _cleanup_hook_proc(proc, (t_out, t_err))
+                _cleanup_hook_proc(proc, (t_out, t_err), strategy=strategy)
                 raise OperationCancelled("Hook 執行中已取消")
             if proc.poll() is not None:
                 break
             if time.monotonic() >= deadline:
-                _cleanup_hook_proc(proc, (t_out, t_err))
+                _cleanup_hook_proc(proc, (t_out, t_err), strategy=strategy)
                 raise subprocess.TimeoutExpired(command, timeout)
             time.sleep(0.05)
 
         t_out.join(timeout=1.0)
         t_err.join(timeout=1.0)
     finally:
+        strategy.cleanup()
         for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
             if pipe is not None:
                 try:

@@ -25,6 +25,20 @@ def test_default_config_maps_to_constants():
     assert config.EnvConfigProvider.ENV_MAP["system.sandbox_image"] == "SANDBOX_IMAGE"
     assert config.EnvConfigProvider.ENV_MAP["system.sandbox_access"] == "SANDBOX_ACCESS"
     assert config.EnvConfigProvider.ENV_MAP["system.sandbox_network"] == "SANDBOX_NETWORK"
+    assert sys_cfg["subprocess_env_mode"] == constants.DEFAULT_SUBPROCESS_ENV_MODE
+    assert sys_cfg["subprocess_env_allowlist"] == []
+    assert sys_cfg["local_job_memory_mb"] == constants.DEFAULT_LOCAL_JOB_MEMORY_MB
+    assert sys_cfg["local_job_active_processes"] == constants.DEFAULT_LOCAL_JOB_ACTIVE_PROCESSES
+    assert sys_cfg["local_job_ui_restrictions"] is constants.DEFAULT_LOCAL_JOB_UI_RESTRICTIONS
+    assert config.EnvConfigProvider.ENV_MAP["system.subprocess_env_mode"] == "POCKET_AGENT_SUBPROCESS_ENV_MODE"
+    assert config.EnvConfigProvider.ENV_MAP["system.local_job_memory_mb"] == "POCKET_AGENT_LOCAL_JOB_MEMORY_MB"
+    assert (
+        config.EnvConfigProvider.ENV_MAP["system.local_job_active_processes"]
+        == "POCKET_AGENT_LOCAL_JOB_ACTIVE_PROCESSES"
+    )
+    assert (
+        config.EnvConfigProvider.ENV_MAP["system.local_job_ui_restrictions"] == "POCKET_AGENT_LOCAL_JOB_UI_RESTRICTIONS"
+    )
     assert sys_cfg["edit_policy"] == constants.DEFAULT_EDIT_POLICY
     assert sys_cfg["trusted_mcp_servers"] == list(constants.DEFAULT_ALLOWED_LOCAL_MCP_SERVERS)
     assert sys_cfg["untrusted_content_escalate"] == constants.DEFAULT_UNTRUSTED_CONTENT_ESCALATE

@@ -75,6 +75,8 @@ indent-style = "space"
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
+# 專案測試統一使用 asyncio.run()，停用全域可能自動載入的 pytest-asyncio 外掛以避免未設定警告
+addopts = ["-p", "no:asyncio"]
 filterwarnings = [
     # 上游 pymupdf 於 Python 3.15 仍參照即將移除之 typing.ByteString，僅精準過濾該第三方警告
     "ignore:.*typing\\.ByteString.*:DeprecationWarning:pymupdf",
