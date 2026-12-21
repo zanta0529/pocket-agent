@@ -363,6 +363,8 @@ class TurnLoopRunner:
                                     actual_input_tokens=event.input_tokens,
                                 )
             except Exception as e:
+                fmt_err_fn = getattr(engine, "format_error_summary", None)
+                err_detail = fmt_err_fn(e) if callable(fmt_err_fn) else str(e)
                 is_active_fn = getattr(engine, "is_reasoning_param_active", None)
                 has_active_reasoning = (
                     bool(is_active_fn(reasoning_param))
@@ -401,7 +403,7 @@ class TurnLoopRunner:
                             engine.model,
                             effective_effort,
                             calibrated,
-                            e,
+                            err_detail,
                         )
                         self.agent._emit("system", notice)
                         continue
@@ -416,10 +418,10 @@ class TurnLoopRunner:
                     int(getattr(self.agent, "max_stream_retries", DEFAULT_MAX_STREAM_RETRIES)),
                 )
                 if self.state.stream_consecutive_errors > max_stream_retries:
-                    log.error("連續錯誤過多，中斷代理執行：%s", e, exc_info=True)
-                    reason = " ".join(str(e).split())
-                    if len(reason) > 200:
-                        reason = reason[:200] + "…"
+                    log.error("連續錯誤過多，中斷代理執行：%s", err_detail, exc_info=True)
+                    reason = " ".join(str(err_detail).split())
+                    if len(reason) > 400:
+                        reason = reason[:400] + "…"
                     aborted = (
                         "",
                         self.agent._stopped_reply(
@@ -434,7 +436,7 @@ class TurnLoopRunner:
                     "串流連線遭遇異常，進行第 %d 次重試（最多 %d 次）：%s",
                     self.state.stream_consecutive_errors,
                     max_stream_retries,
-                    e,
+                    err_detail,
                 )
                 self.agent._emit(
                     "thinking",
@@ -458,7 +460,7 @@ class TurnLoopRunner:
                 if not is_transport_err:
                     err_msg = {
                         "role": "system",
-                        "content": f"[System Error] 串流執行時發生例外：{e}。請換個方式重試。",
+                        "content": f"[System Error] 串流執行時發生例外：{err_detail}。請換個方式重試。",
                     }
                     input_items.append(err_msg)
                 base_sec = float(getattr(self.agent, "stream_retry_base_sec", DEFAULT_STREAM_RETRY_BASE_SEC))

@@ -425,3 +425,52 @@ def test_agent_run_loop_openai_responses_and_effort_only_and_midstream_guard():
         assert time.time() < executor_eng.get_reasoning_capability().expire_ts
 
     asyncio.run(_run())
+
+
+def test_openrouter_upstream_reasoning_error_triggers_fallback_and_mandatory_effort():
+    """OpenRouter 將推理參數錯誤包在 metadata.raw 時，應正確分類並觸發單次無參數降級重送。"""
+
+    def _make_or_err(raw: str) -> Exception:
+        err = Exception("Error code: 400 - Provider returned error")
+        err.status_code = 400
+        err.code = "400"
+        err.body = {
+            "message": "Provider returned error",
+            "code": 400,
+            "metadata": {"provider_name": "NVIDIA", "raw": raw},
+        }
+        return err
+
+    async def _run():
+        # 1. 上游以 JSON 拒絕 reasoning_effort（頂層 code=400 不得遮蔽內層 code）
+        sent_params: list[object] = []
+
+        class _FakeOpenRouterModelErr(OpenRouterEngine):
+            async def stream_chat(self, input_items, instructions, tools, reasoning_param, **kwargs):
+                sent_params.append(reasoning_param)
+                if reasoning_param is not None:
+                    raise _make_or_err(
+                        '{"error": {"message": "enable_thinking is not supported for this model", '
+                        '"param": "enable_thinking", "code": "unsupported_parameter"}}'
+                    )
+                yield EventText("openrouter-fallback-ok")
+
+        client = SimpleNamespace(base_url="https://openrouter.ai/api/v1")
+        or_eng = _FakeOpenRouterModelErr(client=client, model="nvidia/nemotron-3-ultra-550b-a55b:free")
+        agent = _make_agent(or_eng, model=or_eng.model, provider="openrouter", effort="high")
+
+        _, reply = await agent._run_loop(
+            options=LoopRunOptions(working_items=[{"role": "user", "content": "hi"}], commit_to_history=False)
+        )
+        assert reply == "openrouter-fallback-ok"
+        assert sent_params == [{"effort": "high"}, None]
+        assert or_eng.resolve_reasoning_param("high") is None
+
+        # 2. 上游以純文字回報 Reasoning is mandatory（effort="none" 時僅排除 none，不誤鎖 high）
+        mandatory_eng = OpenRouterEngine(client=client, model="some/mandatory-reasoning-model")
+        mandatory_err = _make_or_err("Reasoning is mandatory for this endpoint and cannot be disabled")
+        assert mandatory_eng.calibrate_reasoning_capability_from_error(mandatory_err, "none") == "effort"
+        assert mandatory_eng.is_reasoning_effort_supported("none") is False
+        assert mandatory_eng.resolve_reasoning_param("high") == {"effort": "high"}
+
+    asyncio.run(_run())

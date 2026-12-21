@@ -39,7 +39,7 @@ _CONTEXT_LIMIT_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
 _REASONING_CAPABILITY_TTL = 3600.0
 _REASONING_PARAM_RE = re.compile(
     r"(?:reasoning_effort|reasoning\.effort|reasoning\s+effort|reasoning\s+parameter"
-    r"|['\"`]reasoning['\"`]|extra_body\.reasoning)",
+    r"|['\"`]reasoning['\"`]|extra_body\.reasoning|enable_thinking|reasoning_budget|thinking_budget)",
     re.IGNORECASE,
 )
 _REASONING_MODEL_UNSUPPORTED_RE = re.compile(
@@ -250,7 +250,8 @@ class BaseEngine:
         """
         if getattr(exc, "status_code", None) != 400:
             return False
-        err_msg = str(exc).lower()
+        _, clean_msg = self.extract_error_payload(exc)
+        err_msg = f"{clean_msg}\n{exc}".lower()
         return any(
             key in err_msg for key in ("context_length_exceeded", "context length", "too large", "maximum context")
         )
@@ -286,7 +287,8 @@ class BaseEngine:
         """判斷例外是否為供應商回報的工具呼叫不成對或格式錯誤 (如 HTTP 400)。"""
         if getattr(exc, "status_code", None) != 400:
             return False
-        err_msg = str(exc).lower()
+        _, clean_msg = self.extract_error_payload(exc)
+        err_msg = f"{clean_msg}\n{exc}".lower()
         return "no tool output found" in err_msg or "tool_call_id" in err_msg or "function_call" in err_msg
 
     def sanitize_input_items(self, input_items: list) -> list:
@@ -537,8 +539,8 @@ class BaseEngine:
 
         err_data, clean_msg = self.extract_error_payload(exc)
         err_dict = err_data if isinstance(err_data, dict) else {}
-        param = str(getattr(exc, "param", None) or err_dict.get("param") or "").strip().lower()
-        code = str(getattr(exc, "code", None) or err_dict.get("code") or "").strip().lower()
+        param = str(err_dict.get("param") or getattr(exc, "param", None) or "").strip().lower()
+        code = str(err_dict.get("code") or getattr(exc, "code", None) or "").strip().lower()
         msg = f"{clean_msg}\n{exc}".lower()
         effort_norm = (effort or "auto").strip().lower()
 
@@ -550,14 +552,19 @@ class BaseEngine:
         ):
             return "model"
 
-        thinking_disable_hits = effort_norm == "none" and any(
-            tok in msg
-            for tok in (
-                "thinking cannot be disabled",
-                "cannot disable thinking",
-                "unable to disable thinking",
-                "cannot turn off thinking",
+        thinking_disable_hits = effort_norm == "none" and (
+            any(
+                tok in msg
+                for tok in (
+                    "thinking cannot be disabled",
+                    "cannot disable thinking",
+                    "unable to disable thinking",
+                    "cannot turn off thinking",
+                    "reasoning is mandatory",
+                    "reasoning cannot be disabled",
+                )
             )
+            or ("reasoning" in msg and "cannot be disabled" in msg)
         )
         if thinking_disable_hits:
             return "effort"
@@ -673,8 +680,8 @@ class BaseEngine:
             total += amount * unit_multipliers[unit]
         return total
 
-    @staticmethod
-    def extract_error_payload(exc: Exception) -> tuple[dict[str, Any] | None, str]:
+    @classmethod
+    def extract_error_payload(cls, exc: Exception) -> tuple[dict[str, Any] | None, str]:
         """
         從 API 例外中提取結構化錯誤字典與乾淨的錯誤訊息。
         相容：
@@ -757,6 +764,10 @@ class BaseEngine:
             pass
 
         return None, err_msg
+
+    def format_error_summary(self, exc: Exception) -> str:
+        """回傳用於日誌與錯誤中止訊息的精簡例外摘要；子類別可覆寫補充協定細節。"""
+        return str(exc)
 
     @staticmethod
     def format_reset_time_hint(
