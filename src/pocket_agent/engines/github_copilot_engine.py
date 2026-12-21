@@ -503,7 +503,7 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
                 next_model = next((m for m in candidates if m.strip().lower() not in tried_models), None)
                 if not next_model:
                     raise
-                log.warning(
+                log.debug(
                     "GitHub Copilot auto model %s unsupported; falling back to %s",
                     self.model,
                     next_model,
