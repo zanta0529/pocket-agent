@@ -9,16 +9,19 @@ from typing import Any, AsyncGenerator, Callable, Optional
 from pocket_agent.engines.base import QuotaInfo
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
 from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
-from pocket_agent.system.constants import PROVIDER_GITHUB_COPILOT
+from pocket_agent.system.constants import GITHUB_COPILOT_AUTO_MODEL, PROVIDER_GITHUB_COPILOT
 from pocket_agent.system.github_copilot_auth import (
     fetch_copilot_user_quota,
     format_copilot_http_error,
     get_copilot_api_credentials,
 )
 from pocket_agent.system.github_copilot_catalog import (
+    cache_copilot_model_endpoints,
     fetch_copilot_model_catalog,
+    get_cached_copilot_default_model,
     get_cached_copilot_model_context_window,
     get_cached_copilot_model_endpoints,
+    select_copilot_chat_models,
 )
 from pocket_agent.system.i18n import t
 
@@ -126,13 +129,61 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
         super().__init__(client=client, model=model, provider=provider or PROVIDER_GITHUB_COPILOT)
         base_url = str(getattr(client, "base_url", ""))
         api_key = str(getattr(client, "api_key", "") or "")
-        self._use_responses_api = should_use_responses_api(self.model, base_url=base_url, api_key=api_key)
+        self._is_auto_model = str(model or "").strip().lower() == GITHUB_COPILOT_AUTO_MODEL
+        self._resolved_model: str | None = None
+        if self._is_auto_model:
+            cached_default = (
+                get_cached_copilot_default_model(base_url=base_url, api_key=api_key) if base_url or api_key else None
+            )
+            if cached_default:
+                self._apply_model_route(cached_default, base_url=base_url, api_key=api_key)
+            else:
+                self._use_responses_api = False
+                self.supports_reasoning_effort = False
+                self._responses_engine: OpenAIResponsesEngine | None = None
+        else:
+            self._apply_model_route(self.model, base_url=base_url, api_key=api_key)
+
+    def _apply_model_route(self, resolved_model: str, *, base_url: str, api_key: str) -> None:
+        """將已解析的實際模型 ID 套用至端點路由與 Responses 協作者。"""
+        self.model = resolved_model
+        self._resolved_model = resolved_model
+        self._use_responses_api = should_use_responses_api(resolved_model, base_url=base_url, api_key=api_key)
         self.supports_reasoning_effort = self._use_responses_api
-        self._responses_engine: OpenAIResponsesEngine | None = (
-            OpenAIResponsesEngine(self.client, self.model, provider=PROVIDER_GITHUB_COPILOT)
+        self._responses_engine = (
+            OpenAIResponsesEngine(self.client, resolved_model, provider=PROVIDER_GITHUB_COPILOT)
             if self._use_responses_api
             else None
         )
+
+    async def _ensure_resolved_model(self) -> str:
+        """當 model='auto' 且尚無快取時，延遲向模型目錄解析帳戶預設模型。"""
+        if not self._is_auto_model or self._resolved_model:
+            return self.model
+        base_url = str(getattr(self.client, "base_url", "") or "")
+        api_key = str(getattr(self.client, "api_key", "") or "")
+        try:
+            items = await asyncio.to_thread(fetch_copilot_model_catalog)
+        except Exception as exc:
+            log.debug("GitHub Copilot auto model resolution failed (%s)", format_copilot_http_error(exc))
+            raise RuntimeError(t("auth.github_copilot_auto_model_unavailable")) from exc
+        selected = select_copilot_chat_models(items)
+        if not selected:
+            raise RuntimeError(t("auth.github_copilot_auto_model_unavailable"))
+        try:
+            cred_key, cred_base = await asyncio.to_thread(get_copilot_api_credentials)
+        except Exception:
+            cred_key, cred_base = api_key, base_url
+        effective_base = cred_base or base_url
+        effective_key = cred_key or api_key
+        if effective_base or effective_key:
+            cache_copilot_model_endpoints(items, base_url=effective_base, api_key=effective_key)
+        self._apply_model_route(
+            selected[0],
+            base_url=effective_base,
+            api_key=effective_key,
+        )
+        return self.model
 
     def _uses_responses_api(self) -> bool:
         return self._use_responses_api
@@ -144,6 +195,11 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
 
     async def fetch_context_window(self) -> int | None:
         """從 Copilot 模型目錄快取（必要時重新查詢）讀取目前模型的視窗上限。"""
+        if self._is_auto_model and self._resolved_model is None:
+            try:
+                await self._ensure_resolved_model()
+            except Exception:
+                return None
         base_url = str(getattr(self.client, "base_url", "") or "")
         api_key = str(getattr(self.client, "api_key", "") or "")
         window = (
@@ -235,6 +291,8 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
         cancel_check: Optional[Callable[[], bool]] = None,
         build_tools_callback: Optional[Callable[[], list]] = None,
     ) -> AsyncGenerator[Any, None]:
+        if self._is_auto_model and self._resolved_model is None:
+            await self._ensure_resolved_model()
         if not self._uses_responses_api() or self._responses_engine is None:
             async for event in super().stream_chat(
                 input_items,

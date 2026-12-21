@@ -12,6 +12,7 @@ from pocket_agent.system.config import AuthException, RequireMasterPasswordExcep
 from pocket_agent.system.constants import (
     DEFAULT_NETWORK_TIMEOUT_SEC,
     DEFAULT_STREAM_READ_TIMEOUT_SEC,
+    GITHUB_COPILOT_AUTO_MODEL,
     MAX_STREAM_READ_TIMEOUT_SEC,
     PROVIDER_GITHUB_COPILOT,
 )
@@ -102,7 +103,10 @@ class GitHubCopilotProvider(BaseProvider):
     def fetch_models(self) -> List[str]:
         try:
             items = fetch_copilot_model_catalog()
-            return select_copilot_chat_models(items)
+            models = select_copilot_chat_models(items)
+            if models and GITHUB_COPILOT_AUTO_MODEL not in models:
+                return [GITHUB_COPILOT_AUTO_MODEL, *models]
+            return models
         except AuthException:
             raise
         except Exception as exc:

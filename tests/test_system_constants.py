@@ -47,6 +47,7 @@ def test_default_config_maps_to_constants():
     assert config.DEFAULT_CONFIG["providers"]["openai_siwc"]["agent_name_hint"] == constants.SIWC_DEFAULT_AGENT_NAME
     assert constants.PROVIDER_GITHUB_COPILOT == "github-copilot"
     assert constants.GITHUB_COPILOT_BASE_URL == "https://api.githubcopilot.com"
+    assert constants.GITHUB_COPILOT_AUTO_MODEL == "auto"
     assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["api_version"] == ""
     assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["user_agent"] == ""
     assert config.DEFAULT_CONFIG["providers"]["github_copilot"]["editor_version"] == ""

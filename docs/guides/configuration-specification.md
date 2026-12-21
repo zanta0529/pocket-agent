@@ -186,7 +186,7 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
   - `providers.github_copilot.editor_plugin_version`（環境變數：`GITHUB_COPILOT_EDITOR_PLUGIN_VERSION`）：覆寫 `Editor-Plugin-Version` 標頭（預設 `"copilot-chat/0.26.7"`）。
   - `providers.github_copilot.integration_id`（環境變數：`GITHUB_COPILOT_INTEGRATION_ID`）：覆寫 `Copilot-Integration-Id` 標頭（預設 `"vscode-chat"`）。
 
-模型清單依 `/models` 回傳的 `supported_endpoints` 選擇 Chat Completions 或 Responses API；只提供 Anthropic Messages 的模型不列入清單。端點中繼資料缺漏或同時列出兩種 HTTP API 時，才以模型名稱規則作後備判斷。
+模型清單依 `/models` 回傳的 `supported_endpoints` 選擇 Chat Completions 或 Responses API；只提供 Anthropic Messages 的模型不列入清單。端點中繼資料缺漏或同時列出兩種 HTTP API 時，才以模型名稱規則作後備判斷。此外，系統會自動過濾目前帳號 `policy.state` 停用的模型、將預設／後備模型置頂，並提供 `auto` 選項自動追蹤帳戶預設模型。
 
 > ⚠️ 推論使用 `api.githubcopilot.com` 與 GitHub Copilot 服務的非公開介面，並非 GitHub 文件化的通用 LLM API。端點、模型可用性與使用條款可能變更；使用前請確認符合您的 Copilot 方案及 GitHub 政策。
 

@@ -14,6 +14,7 @@ from pocket_agent.system.constants import (
 _MODEL_ENDPOINTS: dict[tuple[str, str, str], tuple[frozenset[str], float]] = {}
 _MODEL_CONTEXT_WINDOWS: dict[tuple[str, str, str], tuple[int, float]] = {}
 _MODEL_CATALOG: dict[tuple[str, str], tuple[list[dict[str, Any]], float]] = {}
+_DEFAULT_MODELS: dict[tuple[str, str], tuple[str, float]] = {}
 _MODEL_ENDPOINTS_LOCK = threading.Lock()
 _CATALOG_FETCH_LOCK = threading.Lock()
 
@@ -101,6 +102,7 @@ def cache_copilot_model_endpoints(models: list[dict[str, Any]], *, base_url: str
     """快取帳戶模型目錄回傳的端點能力與視窗上限，避免依模型名稱猜測協定。"""
     expires_at = time.monotonic() + GITHUB_COPILOT_MODEL_CACHE_TTL_SEC
     identity = _catalog_identity(base_url, api_key)
+    default_candidates = select_copilot_chat_models(models)
     with _MODEL_ENDPOINTS_LOCK:
         for key in list(_MODEL_ENDPOINTS):
             if key[:2] == identity:
@@ -124,6 +126,10 @@ def cache_copilot_model_endpoints(models: list[dict[str, Any]], *, base_url: str
             context_window = _extract_model_context_window(model)
             if context_window is not None:
                 _MODEL_CONTEXT_WINDOWS[key] = (context_window, expires_at)
+        if default_candidates:
+            _DEFAULT_MODELS[identity] = (default_candidates[0], expires_at)
+        else:
+            _DEFAULT_MODELS.pop(identity, None)
 
 
 def has_supported_copilot_http_endpoint(endpoints: list[Any]) -> bool:
@@ -136,10 +142,34 @@ def has_supported_copilot_http_endpoint(endpoints: list[Any]) -> bool:
     )
 
 
+def _policy_state(model: dict[str, Any]) -> str:
+    policy = model.get("policy")
+    if isinstance(policy, dict):
+        state = policy.get("state")
+        if isinstance(state, str):
+            return state.strip().lower()
+    return ""
+
+
+def _is_policy_disabled(model: dict[str, Any]) -> bool:
+    state = _policy_state(model)
+    return bool(state and state != "enabled")
+
+
+def _copilot_model_sort_key(model: dict[str, Any]) -> tuple[int, int, int]:
+    return (
+        0 if model.get("is_chat_default") is True else 1,
+        0 if model.get("is_chat_fallback") is True else 1,
+        0 if _policy_state(model) == "enabled" else 1,
+    )
+
+
 def is_selectable_copilot_chat_model(model: dict[str, Any]) -> bool:
-    """判斷 Copilot 模型目錄項目是否為可轉接的對話模型。"""
+    """判斷 Copilot 模型目錄項目是否為可轉接且未遭方案停用的對話模型。"""
     model_id = model.get("id")
     if not isinstance(model_id, str) or not model_id.strip():
+        return False
+    if _is_policy_disabled(model):
         return False
     capabilities = model.get("capabilities")
     if isinstance(capabilities, dict):
@@ -153,12 +183,26 @@ def is_selectable_copilot_chat_model(model: dict[str, Any]) -> bool:
 
 
 def select_copilot_chat_models(models: list[dict[str, Any]]) -> list[str]:
-    """優先回傳 model_picker_enabled 模型；若全為 False 則回退所有相容對話模型。"""
+    """篩選可用對話模型並將帳戶預設／後備模型置頂（保留各群組原順序）。"""
     eligible = [item for item in models if is_selectable_copilot_chat_model(item)]
-    picker_enabled = [item["id"] for item in eligible if item.get("model_picker_enabled") is not False]
+    picker_enabled = [item for item in eligible if item.get("model_picker_enabled") is not False]
     if picker_enabled:
-        return picker_enabled
-    return [item["id"] for item in eligible]
+        selected = picker_enabled
+    else:
+        policy_enabled = [item for item in eligible if _policy_state(item) == "enabled"]
+        if policy_enabled:
+            categorized = [
+                item
+                for item in policy_enabled
+                if item.get("model_picker_category")
+                or item.get("is_chat_default") is True
+                or item.get("is_chat_fallback") is True
+            ]
+            selected = categorized if categorized else policy_enabled
+        else:
+            selected = eligible
+    selected.sort(key=_copilot_model_sort_key)
+    return [item["id"] for item in selected]
 
 
 def clear_copilot_model_endpoints() -> None:
@@ -168,6 +212,7 @@ def clear_copilot_model_endpoints() -> None:
             _MODEL_ENDPOINTS.clear()
             _MODEL_CONTEXT_WINDOWS.clear()
             _MODEL_CATALOG.clear()
+            _DEFAULT_MODELS.clear()
 
 
 def clear_all_copilot_caches() -> None:
@@ -204,3 +249,17 @@ def get_cached_copilot_model_context_window(model: str, *, base_url: str, api_ke
             _MODEL_CONTEXT_WINDOWS.pop(key, None)
             return None
         return window
+
+
+def get_cached_copilot_default_model(*, base_url: str, api_key: str) -> str | None:
+    """依 Copilot API 主機與憑證指紋讀取未過期的帳戶預設模型 ID。"""
+    identity = _catalog_identity(base_url, api_key)
+    with _MODEL_ENDPOINTS_LOCK:
+        cached = _DEFAULT_MODELS.get(identity)
+        if cached is None:
+            return None
+        model_id, expires_at = cached
+        if time.monotonic() >= expires_at:
+            _DEFAULT_MODELS.pop(identity, None)
+            return None
+        return model_id

@@ -426,6 +426,7 @@ GITHUB_COPILOT_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_COPILOT_TOKEN_URL = "https://api.github.com/copilot_internal/v2/token"
 GITHUB_COPILOT_USER_URL = "https://api.github.com/copilot_internal/user"
 GITHUB_COPILOT_BASE_URL = "https://api.githubcopilot.com"
+GITHUB_COPILOT_AUTO_MODEL = "auto"
 # 僅用於 api.githubcopilot.com；不得套用至 api.github.com REST／OAuth 端點。
 DEFAULT_GITHUB_COPILOT_API_VERSION = "2026-08-01"
 GITHUB_COPILOT_USER_AGENT = "PocketAgent"

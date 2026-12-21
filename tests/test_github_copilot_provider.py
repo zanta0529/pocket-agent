@@ -390,7 +390,7 @@ def test_fetch_models_uses_copilot_bearer_token(monkeypatch):
     with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=response) as mock_get:
         models = GitHubCopilotProvider().fetch_models()
 
-    assert models == ["gpt-4.1", "grok-4.6"]
+    assert models == ["auto", "gpt-4.1", "grok-4.6"]
     assert mock_get.call_args.args[0] == f"{GITHUB_COPILOT_BASE_URL}/models"
     assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer copilot-session-secret"
     assert mock_get.call_args.kwargs["headers"]["X-GitHub-Api-Version"] == "2026-08-01"
@@ -425,7 +425,7 @@ def test_fetch_models_filters_non_chat_and_hidden_models_and_propagates_auth_err
     with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=response):
         models = GitHubCopilotProvider().fetch_models()
 
-    assert models == ["gpt-4.1"]
+    assert models == ["auto", "gpt-4.1"]
 
     with patch(
         "pocket_agent.system.providers.github_copilot_provider.fetch_copilot_model_catalog",
@@ -472,7 +472,154 @@ def test_fetch_models_falls_back_when_all_chat_models_have_picker_disabled(monke
     with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=response):
         models = GitHubCopilotProvider().fetch_models()
 
-    assert models == ["gpt-4.1", "gpt-5.4-nano"]
+    assert models == ["auto", "gpt-4.1", "gpt-5.4-nano"]
+
+
+def test_fetch_models_filters_disabled_policies_and_ranks_default_and_fallback(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.github_copilot_auth.get_copilot_api_credentials",
+        lambda: ("copilot-session-secret", GITHUB_COPILOT_BASE_URL),
+    )
+    response = _response(
+        {
+            "data": [
+                {
+                    "id": "claude-opus-5.5",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "model_picker_category": "powerful",
+                    "policy": {"state": "disabled"},
+                    "supported_endpoints": ["/chat/completions"],
+                },
+                {
+                    "id": "gpt-6-luna",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "model_picker_category": "lightweight",
+                    "policy": {"state": "enabled"},
+                    "supported_endpoints": ["/responses"],
+                },
+                {
+                    "id": "gpt-4.1-2025-04-14",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "policy": {"state": "enabled"},
+                    "supported_endpoints": ["/chat/completions"],
+                },
+                {
+                    "id": "gpt-4.1",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "model_picker_category": "versatile",
+                    "is_chat_fallback": True,
+                    "policy": {"state": "enabled"},
+                    "supported_endpoints": ["/chat/completions"],
+                },
+                {
+                    "id": "albatross",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "model_picker_category": "lightweight",
+                    "is_chat_default": True,
+                    "policy": {"state": "enabled"},
+                    "supported_endpoints": ["/responses"],
+                },
+                {
+                    "id": "gpt-4o-2024-11-20",
+                    "capabilities": {"type": "chat"},
+                    "model_picker_enabled": False,
+                    "supported_endpoints": ["/chat/completions"],
+                },
+            ]
+        }
+    )
+    with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=response):
+        models = GitHubCopilotProvider().fetch_models()
+
+    assert models == ["auto", "albatross", "gpt-4.1", "gpt-6-luna"]
+
+
+def test_copilot_engine_auto_model_resolves_from_cache_and_routes_endpoint():
+    github_copilot_catalog.cache_copilot_model_endpoints(
+        [
+            {
+                "id": "gpt-4.1",
+                "capabilities": {"type": "chat", "limits": {"max_context_window_tokens": 128000}},
+                "model_picker_enabled": False,
+                "model_picker_category": "versatile",
+                "is_chat_fallback": True,
+                "policy": {"state": "enabled"},
+                "supported_endpoints": ["/chat/completions"],
+            },
+            {
+                "id": "albatross",
+                "capabilities": {"type": "chat", "limits": {"max_context_window_tokens": 200000}},
+                "model_picker_enabled": False,
+                "model_picker_category": "lightweight",
+                "is_chat_default": True,
+                "policy": {"state": "enabled"},
+                "supported_endpoints": ["/responses"],
+            },
+        ],
+        base_url=GITHUB_COPILOT_BASE_URL,
+        api_key="copilot-session-secret",
+    )
+    client = type("Client", (), {"base_url": GITHUB_COPILOT_BASE_URL, "api_key": "copilot-session-secret"})()
+    engine = GitHubCopilotEngine(client=client, model="auto")
+
+    assert engine.model == "albatross"
+    assert engine._use_responses_api is True
+    assert isinstance(engine._responses_engine, OpenAIResponsesEngine)
+    assert asyncio.run(engine.fetch_context_window()) == 200000
+
+
+def test_copilot_engine_auto_model_resolves_lazily_or_raises_when_unavailable(monkeypatch):
+    routes = []
+
+    async def fake_responses_stream(self, *_args, **_kwargs):
+        routes.append(self.model)
+        yield "responses-event"
+
+    monkeypatch.setattr(OpenAIResponsesEngine, "stream_chat", fake_responses_stream)
+    client = type("Client", (), {"base_url": GITHUB_COPILOT_BASE_URL, "api_key": "copilot-session-secret"})()
+    engine = GitHubCopilotEngine(client=client, model="auto")
+
+    with patch(
+        "pocket_agent.engines.github_copilot_engine.fetch_copilot_model_catalog",
+        return_value=[
+            {
+                "id": "albatross",
+                "capabilities": {"type": "chat"},
+                "model_picker_enabled": False,
+                "model_picker_category": "lightweight",
+                "is_chat_default": True,
+                "policy": {"state": "enabled"},
+                "supported_endpoints": ["/responses"],
+            }
+        ],
+    ):
+        with patch(
+            "pocket_agent.engines.github_copilot_engine.get_copilot_api_credentials",
+            return_value=("copilot-session-secret", GITHUB_COPILOT_BASE_URL),
+        ):
+            events = asyncio.run(_collect_stream_events(engine))
+
+    assert routes == ["albatross"]
+    assert events == ["responses-event"]
+    assert engine.model == "albatross"
+
+    github_copilot_catalog.clear_copilot_model_endpoints()
+    failing_engine = GitHubCopilotEngine(client=client, model="auto")
+    with patch(
+        "pocket_agent.engines.github_copilot_engine.fetch_copilot_model_catalog",
+        side_effect=RuntimeError("offline"),
+    ):
+        with pytest.raises(RuntimeError, match="預設模型"):
+            asyncio.run(_collect_stream_events(failing_engine))
+
+
+async def _collect_stream_events(engine: GitHubCopilotEngine) -> list[object]:
+    return [event async for event in engine.stream_chat([], "", [], None)]
 
 
 def test_catalog_cache_stays_valid_after_short_lived_token_refresh(monkeypatch):
