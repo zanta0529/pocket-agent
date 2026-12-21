@@ -725,3 +725,73 @@ def test_win_low_il_module_has_no_unconditional_wintypes_import():
             assert all(alias.name != "wintypes" for alias in node.names)
         if isinstance(node, ast.Import):
             assert all(alias.name != "ctypes.wintypes" for alias in node.names)
+
+
+def test_shell_confirm_panel_multiline_bullet_layout(tmp_path):
+    """驗證 Shell 確認面板採「指令置頂＋項目符號條列」，且 CAUTION 橫幅維持換行排版。"""
+    from dataclasses import replace
+
+    from rich.console import Console
+
+    captured: list[tuple[str, str]] = []
+
+    class _CaptureConfirm:
+        def __call__(self, prompt: str) -> bool:
+            return False
+
+        def confirm_shell(self, command: str, display_text: str) -> bool:
+            captured.append((command, display_text))
+            return False
+
+    with (
+        patch.dict(os.environ, {"USE_SANDBOX": "win-low-il"}),
+        patch("pocket_agent.tools.shell.sys.platform", "win32"),
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+    ):
+        call_shell_tool(
+            "run_command",
+            {"command": "ruff check .", "cwd": str(tmp_path)},
+            confirm=_CaptureConfirm(),
+            workspace_dirs=[str(tmp_path)],
+        )
+        call_shell_tool(
+            "run_command",
+            {"command": "git reset --hard", "cwd": str(tmp_path)},
+            confirm=_CaptureConfirm(),
+            workspace_dirs=[str(tmp_path)],
+        )
+        mock_popen.assert_not_called()
+
+    assert len(captured) == 2
+
+    def _render_panel_text(raw_command: str, display_text: str) -> str:
+        console = Console(record=True, width=160)
+        bridge = ConfirmationBridge.__new__(ConfirmationBridge)
+        bridge.agent = None
+        bridge.state = SimpleNamespace()
+        bridge.renderer = SimpleNamespace(
+            console=console,
+            _ensure_newline=lambda: None,
+            _active_status=None,
+        )
+        req = replace(bridge._build_request((raw_command,)), display_text=display_text)
+        bridge._render_confirm_panel(display_text, is_fs_edit=False, request=req)
+        return console.export_text()
+
+    normal_text = _render_panel_text(*captured[0])
+    expected_snippets = [
+        "預計執行：ruff check .",
+        "  • 執行方式：Windows Low-IL 核心唯讀沙盒",
+        "  • 宿主工作目錄：",
+        "  • 檔案權限：",
+        "  • 網路：宿主網路",
+        "  • 授權規則（a / A）：shell(ruff check *)",
+    ]
+    positions = [normal_text.index(s) for s in expected_snippets]
+    assert positions == sorted(positions), normal_text
+
+    caution_text = _render_panel_text(*captured[1])
+    assert "預計執行：\n" in caution_text or "預計執行：" in caution_text
+    assert "預計執行：[高風險 Git 操作警示：" not in caution_text
+    assert "[高風險 Git 操作警示：" in caution_text
+    assert "  • 執行方式：Windows Low-IL 核心唯讀沙盒" in caution_text

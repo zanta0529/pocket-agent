@@ -136,6 +136,7 @@
   "confirmation": {
     "accept_edits_enabled": "✓ 已啟用 Accept-edits 模式：本次對話自動允許檔案編輯",
     "planned_command": "預計執行：\n{command}",
+    "planned_command_inline": "預計執行：{command}",
     "panel_title": "【安全警告】系統要求執行指令",
     "file_panel_title": "【檔案編輯確認】代理要求變更檔案",
     "planned_file_edit": "預計變更：\n{command}",
@@ -156,7 +157,7 @@
     "prompt_accept_edits_async": "（Shift+Tab：Accept-edits）",
     "prompt_ack_accept_edits": "（Shift+Tab：確認並繼續自動編輯）",
     "session_file_approved": "✓ 本世代將自動允許編輯此檔案：{command}",
-    "permission_scope_line": "授權規則（a / A）：{rule}",
+    "permission_scope_line": "  • 授權規則（a / A）：{rule}",
     "invalid_choice_retry": "ℹ 無效選項「{choice}」，請重新輸入（若要給代理指示請輸入 c）。",
     "session_mcp_approved": "✓ 本會話將自動允許此 MCP 工具（同外部來源免重問）：{rule}",
     "permission_rule_added": "✓ 已新增權限規則至 permissions.json：{rule}",

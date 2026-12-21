@@ -136,6 +136,7 @@
   "confirmation": {
     "accept_edits_enabled": "✓ Accept-edits mode enabled: file edits will be auto-allowed for this session",
     "planned_command": "Planned command:\n{command}",
+    "planned_command_inline": "Planned command: {command}",
     "panel_title": "【Security Warning】Command execution requested",
     "file_panel_title": "【File Edit Confirmation】Agent requests file change",
     "planned_file_edit": "Planned file change:\n{command}",
@@ -156,7 +157,7 @@
     "prompt_accept_edits_async": " (Shift+Tab: Accept-edits)",
     "prompt_ack_accept_edits": " (Shift+Tab: Acknowledge & continue auto-edits)",
     "session_file_approved": "✓ Auto-approved edits to this file for current taint epoch: {command}",
-    "permission_scope_line": "Permission rule (a / A): {rule}",
+    "permission_scope_line": "  • Permission rule (a / A): {rule}",
     "invalid_choice_retry": "ℹ Invalid choice \"{choice}\". Please try again (enter 'c' for a custom instruction).",
     "session_mcp_approved": "✓ Auto-approved this MCP tool for this session (same external source): {rule}",
     "permission_rule_added": "✓ Added permission rule to permissions.json: {rule}",

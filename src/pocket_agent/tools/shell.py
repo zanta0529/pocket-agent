@@ -643,7 +643,7 @@ def call_shell_tool(
         display_command = t(banner_key, reason=localized_reason, command=command)
     confirm_prompt = ShellConfirmationContext(
         command,
-        f"{context}\n{display_command}",
+        f"{display_command}\n{context}",
         cwd_outside_workspace=cwd_outside_ws,
     )
 

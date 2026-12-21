@@ -782,7 +782,14 @@ class ConfirmationBridge(ShellConfirmationHandler):
             body_style = ""
         else:
             title = t("confirmation.panel_title")
-            planned = t("confirmation.planned_command", command=command)
+            use_inline_header = (
+                request is not None
+                and request.raw_command is not None
+                and "\n" not in request.raw_command
+                and not command.startswith("[")
+            )
+            planned_key = "confirmation.planned_command_inline" if use_inline_header else "confirmation.planned_command"
+            planned = t(planned_key, command=command)
             border_style = "bold red"
             body_style = "yellow"
 
