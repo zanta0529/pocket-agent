@@ -371,7 +371,7 @@ class StandardChatCompletionsEngine(BaseEngine):
             resp_headers = getattr(getattr(e, "response", None), "headers", None)
             if resp_headers is not None:
                 self.record_rate_limit_headers(resp_headers)
-            log.info(f"Standard chat completion failed: {e}")
+            log.info("Standard chat completion failed: %s", self.format_error_summary(e))
             raise
 
         tool_calls_buffer = {}

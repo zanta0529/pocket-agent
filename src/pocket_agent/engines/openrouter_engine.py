@@ -1,4 +1,6 @@
+import json
 import logging
+import re
 from typing import Any
 
 from pocket_agent.engines.base import QuotaInfo
@@ -105,6 +107,113 @@ class OpenRouterEngine(StandardChatCompletionsEngine):
         except Exception as e:
             log.error(f"Failed to fetch OpenRouter quota: {e}")
             return QuotaInfo(is_supported=False, message=t("quota.openrouter_fetch_failed", error=e))
+
+    @staticmethod
+    def _extract_upstream_raw_detail(
+        error_dict: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, str | None, str | None]:
+        """從 OpenRouter 錯誤的 metadata.raw / provider_name 解包上游錯誤細節。"""
+        metadata = error_dict.get("metadata")
+        if not isinstance(metadata, dict):
+            return None, None, None
+
+        raw_provider = metadata.get("provider_name")
+        provider_name = raw_provider.strip() if isinstance(raw_provider, str) and raw_provider.strip() else None
+
+        def _extract_from_dict(obj: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+            inner_err = obj.get("error")
+            inner_dict = inner_err if isinstance(inner_err, dict) else obj
+            for candidate in (
+                inner_dict.get("message"),
+                inner_dict.get("detail"),
+                obj.get("message"),
+                obj.get("detail"),
+                inner_err if isinstance(inner_err, str) else None,
+            ):
+                if isinstance(candidate, str) and candidate.strip():
+                    return inner_dict, candidate.strip()
+            return inner_dict, None
+
+        upstream_dict: dict[str, Any] | None = None
+        raw_text: str | None = None
+        raw = metadata.get("raw")
+
+        if isinstance(raw, dict):
+            upstream_dict, raw_text = _extract_from_dict(raw)
+            if not raw_text:
+                raw_text = json.dumps(raw, ensure_ascii=False)
+        elif isinstance(raw, str) and raw.strip():
+            raw_stripped = raw.strip()
+            parsed: Any = None
+            if "{" in raw_stripped:
+                try:
+                    parsed = json.loads(raw_stripped)
+                except Exception:
+                    match = re.search(r"\{.*\}", raw_stripped, re.DOTALL)
+                    if match:
+                        try:
+                            parsed = json.loads(match.group())
+                        except Exception:
+                            parsed = None
+            if isinstance(parsed, dict):
+                upstream_dict, raw_text = _extract_from_dict(parsed)
+                if not raw_text:
+                    raw_text = raw_stripped
+            else:
+                raw_text = raw_stripped
+        else:
+            reasons = metadata.get("reasons")
+            if isinstance(reasons, list):
+                cleaned_reasons = [str(r).strip() for r in reasons if isinstance(r, str) and r.strip()]
+                if cleaned_reasons:
+                    raw_text = ", ".join(cleaned_reasons)
+            if not raw_text:
+                for key in ("detail", "message"):
+                    val = metadata.get(key)
+                    if isinstance(val, str) and val.strip():
+                        raw_text = val.strip()
+                        break
+
+        return upstream_dict, provider_name, raw_text
+
+    @classmethod
+    def extract_error_payload(cls, exc: Exception) -> tuple[dict[str, Any] | None, str]:
+        """擴充基底錯誤解析，展開 OpenRouter metadata.provider_name 與 metadata.raw。"""
+        merged, err_msg = super().extract_error_payload(exc)
+        if not isinstance(merged, dict):
+            return merged, err_msg
+
+        upstream_dict, provider_name, raw_text = cls._extract_upstream_raw_detail(merged)
+        if isinstance(upstream_dict, dict):
+            up_param = upstream_dict.get("param")
+            if not merged.get("param") and isinstance(up_param, str) and up_param.strip():
+                merged["param"] = up_param.strip()
+            up_code = upstream_dict.get("code")
+            if up_code is not None and str(up_code).strip():
+                cur_code = str(merged.get("code") or "").strip()
+                if not cur_code or cur_code.isdigit():
+                    merged["code"] = str(up_code).strip()
+
+        if raw_text and raw_text not in err_msg:
+            if provider_name and provider_name.lower() not in err_msg.lower():
+                err_msg = f"{err_msg} [{provider_name}]: {raw_text}" if err_msg else f"[{provider_name}] {raw_text}"
+            else:
+                err_msg = f"{err_msg}: {raw_text}" if err_msg else raw_text
+        elif provider_name and provider_name.lower() not in err_msg.lower():
+            err_msg = f"{err_msg} [{provider_name}]" if err_msg else f"[{provider_name}]"
+
+        return merged, err_msg
+
+    def format_error_summary(self, exc: Exception) -> str:
+        """回傳包含 HTTP 狀態碼與 OpenRouter 上游供應商細節的精簡錯誤摘要。"""
+        error_dict, clean_msg = self.extract_error_payload(exc)
+        raw_str = str(exc)
+        if isinstance(error_dict, dict) and clean_msg and clean_msg not in raw_str:
+            status_code = getattr(exc, "status_code", None)
+            if status_code is not None and str(status_code) not in clean_msg:
+                return f"Error code: {status_code} - {clean_msg}"
+            return clean_msg
+        return raw_str
 
     def parse_api_error(self, exc: Exception) -> str | None:
         """Parse OpenRouter APIStatusError for reset time or remedy hint."""

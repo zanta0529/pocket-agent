@@ -681,3 +681,214 @@ def test_chat_engine_reports_unhandled_delta_keys_once_and_filters_progress():
         assert hanging_stream.closed is True
 
     asyncio.run(_run())
+
+
+def test_extract_error_payload_and_summary_for_openrouter_upstream_metadata():
+    """OpenRouterEngine 應解包 metadata.provider_name 與 metadata.raw，且不外洩至 BaseEngine。"""
+    from pocket_agent.engines.base import BaseEngine
+    from pocket_agent.engines.openrouter_engine import OpenRouterEngine
+
+    engine = OpenRouterEngine(client=MagicMock(), model="nvidia/nemotron-3-ultra-550b-a55b:free")
+
+    # 1. metadata.raw 為 JSON 字串（含巢狀 error.message / param / code）
+    exc_json_raw = Exception("Error code: 400 - Provider returned error")
+    exc_json_raw.status_code = 400
+    exc_json_raw.code = "400"
+    exc_json_raw.body = {
+        "message": "Provider returned error",
+        "code": 400,
+        "metadata": {
+            "provider_name": "NVIDIA",
+            "raw": (
+                '{"error": {"message": "Unknown parameter: stream_options", '
+                '"param": "stream_options", "code": "unknown_parameter"}}'
+            ),
+        },
+    }
+    parsed, clean = engine.extract_error_payload(exc_json_raw)
+    assert isinstance(parsed, dict)
+    assert parsed["param"] == "stream_options"
+    assert parsed["code"] == "unknown_parameter"
+    assert clean == "Provider returned error [NVIDIA]: Unknown parameter: stream_options"
+    summary = engine.format_error_summary(exc_json_raw)
+    assert summary == "Error code: 400 - Provider returned error [NVIDIA]: Unknown parameter: stream_options"
+
+    # 隔離對照：BaseEngine 與 StandardChatCompletionsEngine 不應解包 OpenRouter metadata.raw
+    for other_engine in (
+        BaseEngine(client=MagicMock(), model="generic-model"),
+        StandardChatCompletionsEngine(client=MagicMock(), model="generic-model"),
+    ):
+        assert other_engine.extract_error_payload(exc_json_raw)[1] == "Provider returned error"
+        assert other_engine.format_error_summary(exc_json_raw) == str(exc_json_raw)
+
+    # 2. metadata.raw 為純文字
+    exc_text_raw = Exception("Error code: 400 - Provider returned error")
+    exc_text_raw.status_code = 400
+    exc_text_raw.body = {
+        "message": "Provider returned error",
+        "code": 400,
+        "metadata": {"provider_name": "DeepInfra", "raw": "Backend overloaded"},
+    }
+    assert engine.format_error_summary(exc_text_raw) == (
+        "Error code: 400 - Provider returned error [DeepInfra]: Backend overloaded"
+    )
+
+    # 3. metadata.raw 為 dict 與僅含 metadata.reasons
+    exc_dict_raw = Exception("Error code: 400 - Provider returned error")
+    exc_dict_raw.status_code = 400
+    exc_dict_raw.body = {
+        "message": "Provider returned error",
+        "metadata": {"provider_name": "Google", "raw": {"error": {"message": "Bad schema"}}},
+    }
+    assert "Google" in engine.format_error_summary(exc_dict_raw)
+    assert "Bad schema" in engine.format_error_summary(exc_dict_raw)
+
+    exc_reasons = Exception("Error code: 400 - Provider returned error")
+    exc_reasons.status_code = 400
+    exc_reasons.body = {
+        "message": "Provider returned error",
+        "metadata": {"provider_name": "OpenRouter", "reasons": ["no_endpoints", "data_policy"]},
+    }
+    assert "no_endpoints, data_policy" in engine.format_error_summary(exc_reasons)
+
+    # 4. 一般無 metadata 錯誤維持原樣
+    plain_exc = Exception("Error code: 400 - Bad request payload")
+    plain_exc.status_code = 400
+    plain_exc.body = {"message": "Bad request payload"}
+    assert engine.extract_error_payload(plain_exc)[1] == "Bad request payload"
+    assert engine.format_error_summary(plain_exc) == "Error code: 400 - Bad request payload"
+
+    # 5. 包裝於 metadata.raw 的 context overflow 與 tool call 錯誤仍可正確偵測
+    ctx_exc = Exception("Error code: 400 - Provider returned error")
+    ctx_exc.status_code = 400
+    ctx_exc.body = {
+        "message": "Provider returned error",
+        "metadata": {"provider_name": "NVIDIA", "raw": "maximum context length exceeded"},
+    }
+    assert engine.is_context_overflow(ctx_exc) is True
+
+    tc_exc = Exception("Error code: 400 - Provider returned error")
+    tc_exc.status_code = 400
+    tc_exc.body = {
+        "message": "Provider returned error",
+        "metadata": {"provider_name": "NVIDIA", "raw": "Invalid tool_call_id mapping"},
+    }
+    assert engine.is_invalid_tool_call_error(tc_exc) is True
+
+
+def test_openrouter_stream_chat_logs_upstream_error_detail(caplog):
+    """OpenRouterEngine.stream_chat 遭遇 400 時，日誌應包含上游供應商與 metadata.raw 細節。"""
+    import logging
+
+    from pocket_agent.engines.openrouter_engine import OpenRouterEngine
+
+    async def _run():
+        err = Exception("Error code: 400 - Provider returned error")
+        err.status_code = 400
+        err.body = {
+            "message": "Provider returned error",
+            "code": 400,
+            "metadata": {
+                "provider_name": "NVIDIA",
+                "raw": '{"error": {"message": "invalid tool schema"}}',
+            },
+        }
+        client = MagicMock()
+        client.base_url = "https://openrouter.ai/api/v1"
+        client.chat.completions.with_raw_response.create = AsyncMock(side_effect=err)
+        engine = OpenRouterEngine(client=client, model="nvidia/nemotron-3-ultra-550b-a55b:free")
+
+        with caplog.at_level(logging.INFO, logger="pocket-agent"):
+            with pytest.raises(Exception, match="Provider returned error"):
+                async for _ in engine.stream_chat(
+                    input_items=[{"role": "user", "content": "hi"}],
+                    instructions="",
+                    tools=[],
+                    reasoning_param=None,
+                ):
+                    pass
+
+        assert "NVIDIA" in caplog.text
+        assert "invalid tool schema" in caplog.text
+
+    asyncio.run(_run())
+
+
+def test_turn_loop_abort_message_includes_format_error_summary():
+    """turn_loop 連續錯誤熔斷時，回傳的最後一次錯誤應顯示上游供應商與 metadata.raw 細節。"""
+    from pocket_agent.core.agent import Agent
+    from pocket_agent.core.routing import LoopRunOptions
+    from pocket_agent.engines.openrouter_engine import OpenRouterEngine
+
+    async def _run():
+        err = Exception("Error code: 400 - Provider returned error")
+        err.status_code = 400
+        err.body = {
+            "message": "Provider returned error",
+            "code": 400,
+            "metadata": {
+                "provider_name": "NVIDIA",
+                "raw": "unsupported field foo",
+            },
+        }
+
+        class _FailingOpenRouter(OpenRouterEngine):
+            async def stream_chat(self, *args, **kwargs):
+                raise err
+                yield  # pragma: no cover
+
+        engine = _FailingOpenRouter(
+            client=MagicMock(base_url="https://openrouter.ai/api/v1"),
+            model="nvidia/nemotron-3-ultra-550b-a55b:free",
+        )
+        agent = Agent.__new__(Agent)
+        agent.model = engine.model
+        agent.provider = "openrouter"
+        agent.reasoning_effort = "auto"
+        agent.max_tool_rounds = 3
+        agent.max_stream_retries = 1
+        agent.stream_retry_base_sec = 0.0
+        agent.history = []
+        agent.workspace_dirs = []
+        agent.allowed_tools = None
+        agent.cancel_requested = False
+        agent.total_tokens = 0
+        agent.last_images = []
+        agent._is_subagent = False
+        agent._last_loop_hit_round_limit = False
+        agent._turn_committed_steps = False
+        agent._turn_aborted_by_budget = False
+        agent._phase_signal = None
+        agent._safe_read_tools = set()
+        agent._auto_route_config = None
+        agent.is_sensitive_session = False
+        agent.scratch_note_paths = []
+        agent.web_research_soft_limit = 6
+        agent.web_research_hard_limit = 12
+        agent.activity = SimpleNamespace(
+            record_file_change=lambda *a, **kw: None,
+            record_tool_result=lambda *a, **kw: None,
+        )
+        agent.on_stream = None
+        agent._emit = lambda *a, **kw: None
+        agent._build_tools = lambda **kw: []
+        agent.get_engine_for_model = lambda model_name=None: engine
+        fake_budget = SimpleNamespace(
+            effective_input_budget=100_000,
+            compact_threshold=80_000,
+            compact_and_estimate=lambda *a, **kw: (0, 100),
+            estimate_items=lambda *a, **kw: 100,
+            snapshot=lambda *a, **kw: SimpleNamespace(used_tokens=100, window=100_000),
+        )
+        agent._budget = fake_budget
+        agent._resolve_budget = lambda engine_override=None: fake_budget
+        agent._instructions = lambda *a, **kw: "sys"
+        agent._stopped_reply = lambda text="": text
+
+        _, reply = await agent._run_loop(
+            options=LoopRunOptions(working_items=[{"role": "user", "content": "hi"}], commit_to_history=False)
+        )
+        assert "NVIDIA" in reply
+        assert "unsupported field foo" in reply
+
+    asyncio.run(_run())
