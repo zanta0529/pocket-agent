@@ -172,7 +172,15 @@
     "rl_bucket_limit_only": "{label}: limit {limit:,}{reset_suffix}",
     "rl_reset_in": ", resets {time} (in ~{countdown})",
     "rl_reset_passed": ", should have reset at {time}",
-    "rl_captured_at": "(Snapshot from last API response headers: {time})"
+    "rl_captured_at": "(Snapshot from last API response headers: {time})",
+    "copilot_unavailable": "Unable to fetch GitHub Copilot quota details. Check your sign-in status and network connection.",
+    "copilot_metric_premium": "Premium interactions",
+    "copilot_metric_chat": "Chat quota",
+    "copilot_metric_completions": "Completions quota",
+    "copilot_quota_unlimited": "{label}: unlimited",
+    "copilot_quota_line": "{label}: {remaining} / {limit} remaining (used {used}, {pct}% left)",
+    "copilot_quota_pct_only": "{label}: {pct}% remaining",
+    "copilot_reset_date": "Quota reset date: {date}"
   },
   "context_usage": {
     "kind_estimate": "estimated",

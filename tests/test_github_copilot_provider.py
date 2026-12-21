@@ -9,31 +9,44 @@ from openai import AsyncOpenAI
 from rich.console import Console
 
 from pocket_agent.engines import GitHubCopilotEngine
+from pocket_agent.engines.base import BaseEngine
 from pocket_agent.engines.chat_engine import StandardChatCompletionsEngine
 from pocket_agent.engines.factory import ENGINE_MAP, EngineFactory
 from pocket_agent.engines.github_copilot_engine import should_use_responses_api
 from pocket_agent.engines.openai_engine import OpenAIResponsesEngine
 from pocket_agent.system import auth as auth_module
 from pocket_agent.system import github_copilot_auth, github_copilot_catalog
+from pocket_agent.system.config import AuthException
 from pocket_agent.system.constants import (
     GITHUB_COPILOT_ACCESS_TOKEN_URL,
     GITHUB_COPILOT_BASE_URL,
     GITHUB_COPILOT_CLIENT_ID,
     GITHUB_COPILOT_DEVICE_CODE_URL,
+    GITHUB_COPILOT_EDITOR_PLUGIN_VERSION,
+    GITHUB_COPILOT_EDITOR_VERSION,
+    GITHUB_COPILOT_INTEGRATION_ID,
     GITHUB_COPILOT_TOKEN_URL,
+    GITHUB_COPILOT_USER_AGENT,
+    GITHUB_COPILOT_USER_URL,
     PROVIDER_GITHUB_COPILOT,
 )
 from pocket_agent.system.providers import PROVIDER_STRATEGIES, SUPPORTED_PROVIDERS
 from pocket_agent.system.providers.github_copilot_provider import GitHubCopilotProvider
 
 
+def _clear_copilot_context_window_cache() -> None:
+    for key in list(BaseEngine._context_window_cache):
+        if key[0] == PROVIDER_GITHUB_COPILOT:
+            BaseEngine._context_window_cache.pop(key, None)
+
+
 @pytest.fixture(autouse=True)
 def clear_copilot_token_cache():
-    github_copilot_auth._TOKEN_CACHE.clear()
-    github_copilot_catalog.clear_copilot_model_endpoints()
+    github_copilot_catalog.clear_all_copilot_caches()
+    _clear_copilot_context_window_cache()
     yield
-    github_copilot_auth._TOKEN_CACHE.clear()
-    github_copilot_catalog.clear_copilot_model_endpoints()
+    github_copilot_catalog.clear_all_copilot_caches()
+    _clear_copilot_context_window_cache()
 
 
 def _response(payload: dict, status_code: int = 200, url: str = "https://example.test") -> httpx.Response:
@@ -56,6 +69,10 @@ def test_copilot_api_version_header_reads_runtime_config():
         headers = github_copilot_auth.copilot_request_headers()
 
     assert headers["X-GitHub-Api-Version"] == "2027-01-15"
+    assert headers["User-Agent"] == GITHUB_COPILOT_USER_AGENT
+    assert headers["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
+    assert headers["Editor-Plugin-Version"] == GITHUB_COPILOT_EDITOR_PLUGIN_VERSION
+    assert headers["Copilot-Integration-Id"] == GITHUB_COPILOT_INTEGRATION_ID
 
 
 @pytest.mark.parametrize(
@@ -258,6 +275,9 @@ def test_copilot_token_exchange_is_cached_and_uses_securely_stored_github_token(
     assert credentials == ("copilot-session-secret", GITHUB_COPILOT_BASE_URL)
     assert mock_get.call_count == 1
     assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer github-oauth-secret"
+    assert mock_get.call_args.kwargs["headers"]["User-Agent"] == GITHUB_COPILOT_USER_AGENT
+    assert mock_get.call_args.kwargs["headers"]["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
+    assert mock_get.call_args.kwargs["headers"]["Editor-Plugin-Version"] == GITHUB_COPILOT_EDITOR_PLUGIN_VERSION
     assert "X-GitHub-Api-Version" not in mock_get.call_args.kwargs["headers"]
     assert "github-oauth-secret" not in repr(github_copilot_auth._TOKEN_CACHE)
 
@@ -340,6 +360,9 @@ def test_fetch_models_uses_copilot_bearer_token(monkeypatch):
     assert mock_get.call_args.args[0] == f"{GITHUB_COPILOT_BASE_URL}/models"
     assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer copilot-session-secret"
     assert mock_get.call_args.kwargs["headers"]["X-GitHub-Api-Version"] == "2026-08-01"
+    assert mock_get.call_args.kwargs["headers"]["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
+    assert mock_get.call_args.kwargs["headers"]["Editor-Plugin-Version"] == GITHUB_COPILOT_EDITOR_PLUGIN_VERSION
+    assert mock_get.call_args.kwargs["headers"]["Copilot-Integration-Id"] == GITHUB_COPILOT_INTEGRATION_ID
     assert (
         should_use_responses_api(
             "grok-4.6",
@@ -348,3 +371,193 @@ def test_fetch_models_uses_copilot_bearer_token(monkeypatch):
         )
         is True
     )
+
+
+def test_fetch_models_filters_non_chat_and_hidden_models_and_propagates_auth_error(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.github_copilot_auth.get_copilot_api_credentials",
+        lambda: ("copilot-session-secret", GITHUB_COPILOT_BASE_URL),
+    )
+    response = _response(
+        {
+            "data": [
+                {"id": "gpt-4.1", "capabilities": {"type": "chat"}, "model_picker_enabled": True},
+                {"id": "text-embedding-3-small", "capabilities": {"type": "embeddings"}},
+                {"id": "internal-hidden", "capabilities": {"type": "chat"}, "model_picker_enabled": False},
+                {"id": "claude-sonnet-5", "supported_endpoints": ["/v1/messages"]},
+            ]
+        }
+    )
+    with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=response):
+        models = GitHubCopilotProvider().fetch_models()
+
+    assert models == ["gpt-4.1"]
+
+    with patch(
+        "pocket_agent.system.providers.github_copilot_provider.fetch_copilot_model_catalog",
+        side_effect=AuthException("vault locked"),
+    ):
+        with pytest.raises(AuthException):
+            GitHubCopilotProvider().fetch_models()
+
+
+def test_catalog_cache_stays_valid_after_short_lived_token_refresh(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.auth._load_token",
+        lambda provider: {"access_token": "github-oauth-secret"} if provider == PROVIDER_GITHUB_COPILOT else None,
+    )
+    first_resp = _response(
+        {
+            "token": "copilot-session-v1",
+            "expires_at": time.time() + 600,
+            "endpoints": {"api": GITHUB_COPILOT_BASE_URL},
+        },
+        url=GITHUB_COPILOT_TOKEN_URL,
+    )
+    second_resp = _response(
+        {
+            "token": "copilot-session-v2",
+            "expires_at": time.time() + 600,
+            "endpoints": {"api": GITHUB_COPILOT_BASE_URL},
+        },
+        url=GITHUB_COPILOT_TOKEN_URL,
+    )
+    with patch("pocket_agent.system.github_copilot_auth.httpx.get", side_effect=[first_resp, second_resp]):
+        token_v1, base_url = github_copilot_auth.get_copilot_api_credentials()
+        github_copilot_auth._TOKEN_CACHE["expires_at"] = 0
+        token_v2, _ = github_copilot_auth.get_copilot_api_credentials()
+
+    assert token_v1 == "copilot-session-v1"
+    assert token_v2 == "copilot-session-v2"
+
+    github_copilot_catalog.cache_copilot_model_endpoints(
+        [
+            {
+                "id": "gpt-5.3-codex",
+                "supported_endpoints": ["/chat/completions"],
+                "capabilities": {"limits": {"max_context_window_tokens": 200000}},
+            }
+        ],
+        base_url=base_url,
+        api_key=token_v2,
+    )
+
+    assert should_use_responses_api("gpt-5.3-codex", base_url=base_url, api_key=token_v1) is False
+    assert (
+        github_copilot_catalog.get_cached_copilot_model_context_window(
+            "gpt-5.3-codex", base_url=base_url, api_key=token_v1
+        )
+        == 200000
+    )
+    assert should_use_responses_api("gpt-5.3-codex", base_url=base_url, api_key="other-account-token") is True
+
+
+def test_copilot_engine_reuses_responses_delegate_and_enables_stream_usage():
+    assert GitHubCopilotEngine.supports_stream_usage is True
+    engine = GitHubCopilotEngine(client=object(), model="gpt-5.3-codex")
+    first_delegate = engine._responses_engine
+    assert isinstance(first_delegate, OpenAIResponsesEngine)
+
+    param = engine.format_reasoning_param("high")
+    assert param == {"effort": "high", "summary": "auto"}
+    assert engine._responses_engine is first_delegate
+
+
+def test_copilot_engine_fetches_context_window_from_catalog(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.github_copilot_auth.get_copilot_api_credentials",
+        lambda: ("copilot-session-secret", GITHUB_COPILOT_BASE_URL),
+    )
+    response = _response(
+        {
+            "data": [
+                {
+                    "id": "gpt-4.1",
+                    "capabilities": {"type": "chat", "limits": {"max_context_window_tokens": 128000}},
+                }
+            ]
+        }
+    )
+    client = type("Client", (), {"base_url": GITHUB_COPILOT_BASE_URL, "api_key": "copilot-session-secret"})()
+    engine = GitHubCopilotEngine(client=client, model="gpt-4.1")
+
+    with patch("pocket_agent.system.github_copilot_catalog.httpx.get", return_value=response) as mock_get:
+        window = asyncio.run(engine.fetch_context_window())
+
+    assert window == 128000
+    assert engine.context_window() == 128000
+    assert mock_get.call_count == 1
+
+
+def test_copilot_engine_get_quota_formats_snapshots_and_caches(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.auth._load_token",
+        lambda provider: {"access_token": "github-oauth-secret"} if provider == PROVIDER_GITHUB_COPILOT else None,
+    )
+    response = _response(
+        {
+            "copilot_plan": "individual_pro",
+            "quota_reset_date": "2027-01-01",
+            "quota_snapshots": {
+                "premium_interactions": {
+                    "entitlement": 300,
+                    "remaining": 225,
+                    "percent_remaining": 75.0,
+                    "unlimited": False,
+                },
+                "chat": {"unlimited": True},
+            },
+        },
+        url=GITHUB_COPILOT_USER_URL,
+    )
+    engine = GitHubCopilotEngine(client=object(), model="gpt-4.1")
+
+    with patch("pocket_agent.system.github_copilot_auth.httpx.get", return_value=response) as mock_get:
+        quota = asyncio.run(engine.get_quota())
+        quota_cached = asyncio.run(engine.get_quota())
+
+    assert mock_get.call_count == 1
+    assert mock_get.call_args.args[0] == GITHUB_COPILOT_USER_URL
+    assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer github-oauth-secret"
+    assert mock_get.call_args.kwargs["headers"]["Editor-Version"] == GITHUB_COPILOT_EDITOR_VERSION
+    assert quota.is_supported is True
+    assert quota.plan_type == "Pro"
+    assert quota_cached == quota
+    lines = quota.get_display_lines()
+    assert any("Pro" in line for line in lines)
+    assert any("225" in line and "300" in line and "75.0%" in line for line in lines)
+    assert any("無限制" in line for line in lines)
+    assert any("2027-01-01" in line for line in lines)
+
+
+def test_copilot_engine_get_quota_supports_legacy_free_payload_and_graceful_failure(monkeypatch):
+    monkeypatch.setattr(
+        "pocket_agent.system.auth._load_token",
+        lambda provider: {"access_token": "github-oauth-secret"} if provider == PROVIDER_GITHUB_COPILOT else None,
+    )
+    legacy_resp = _response(
+        {
+            "copilot_plan": "free_limited_copilot",
+            "monthly_quotas": {"chat": 50, "completions": 2000},
+            "limited_user_quotas": {"chat": 40, "completions": 1500},
+            "limited_user_reset_date": "2027-01-01",
+        },
+        url=GITHUB_COPILOT_USER_URL,
+    )
+    engine = GitHubCopilotEngine(client=object(), model="gpt-4.1")
+
+    with patch("pocket_agent.system.github_copilot_auth.httpx.get", return_value=legacy_resp):
+        quota = asyncio.run(engine.get_quota())
+
+    assert quota.is_supported is True
+    assert quota.plan_type == "Free"
+    lines = quota.get_display_lines()
+    assert any("40" in line and "50" in line for line in lines)
+    assert any("1,500" in line and "2,000" in line for line in lines)
+
+    github_copilot_auth.clear_copilot_cache()
+    with patch("pocket_agent.system.github_copilot_auth.httpx.get", side_effect=RuntimeError("offline")):
+        fallback = asyncio.run(engine.get_quota())
+
+    assert fallback.is_supported is False
+    assert fallback.message

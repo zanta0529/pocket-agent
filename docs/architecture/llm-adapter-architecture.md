@@ -98,6 +98,8 @@ classDiagram
 
     class GitHubCopilotEngine {
         +stream_chat()
+        +context_window() int?
+        +get_quota() QuotaInfo
         -優先依 /models supported_endpoints 選擇端點
         -中繼資料缺漏或多端點時才使用名稱後備規則
     }

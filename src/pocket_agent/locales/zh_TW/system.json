@@ -172,7 +172,15 @@
     "rl_bucket_limit_only": "{label}：上限 {limit:,}{reset_suffix}",
     "rl_reset_in": "，重置：{time}（約 {countdown}）",
     "rl_reset_passed": "，應已於 {time} 重置",
-    "rl_captured_at": "（以上為最近一次 API 回應標頭快照：{time}）"
+    "rl_captured_at": "（以上為最近一次 API 回應標頭快照：{time}）",
+    "copilot_unavailable": "無法取得 GitHub Copilot 配額資訊，請確認登入狀態與網路連線。",
+    "copilot_metric_premium": "Premium 互動額度",
+    "copilot_metric_chat": "Chat 額度",
+    "copilot_metric_completions": "程式碼補全額度",
+    "copilot_quota_unlimited": "{label}：無限制",
+    "copilot_quota_line": "{label}：剩餘 {remaining} / 上限 {limit}（已用 {used}，剩餘 {pct}%）",
+    "copilot_quota_pct_only": "{label}：剩餘 {pct}%",
+    "copilot_reset_date": "配額重置日期：{date}"
   },
   "context_usage": {
     "kind_estimate": "估算",

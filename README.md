@@ -12,7 +12,7 @@
 
 **PocketAgent** is a local-first Python AI agent with enterprise-grade extensibility and security, offering a minimal, fast, developer-focused CLI experience.
 
-Its key advantage is **OAuth PKCE authentication directly integrated with the ChatGPT backend (Codex API)** — if you have a ChatGPT Plus or Pro subscription, you can leverage advanced models and deep reasoning without needing or consuming an OpenAI API Key billing balance. It also seamlessly supports **OpenRouter API**, **Gemini (Google AI Studio)** (both API Key and Google OAuth), cloud inference platforms with free developer tiers (**Cerebras Cloud**, **Groq Cloud**, **SambaNova Cloud**, **Mistral AI**), as well as local **Ollama** and **Ollama Cloud** for privacy-sensitive offline or hybrid workflows.
+Its key advantage is **OAuth PKCE authentication directly integrated with the ChatGPT backend (Codex API)** — if you have a ChatGPT Plus or Pro subscription, you can leverage advanced models and deep reasoning without needing or consuming an OpenAI API Key billing balance. It also seamlessly supports **OpenRouter API**, **Gemini (Google AI Studio)** (both API Key and Google OAuth), **GitHub Copilot OAuth Device Flow**, cloud inference platforms with free developer tiers (**Cerebras Cloud**, **Groq Cloud**, **SambaNova Cloud**, **Mistral AI**), as well as local **Ollama** and **Ollama Cloud** for privacy-sensitive offline or hybrid workflows.
 
 > ⚠️ **Important Disclaimer**: This tool (including the core agent and all built-in/external MCP servers) can execute local shell commands, read/write files, and interact with remote hosts and browsers, while LLM outputs are non-deterministic. Users must review every operation and assume all risks; any unintended behavior or resulting damage has no relation to the original author(s). Please read the full [Disclaimer](#️-disclaimer) section before use.
 
@@ -136,7 +136,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
 2. **Select Service Provider & Login**:
    - **ChatGPT Plus/Pro (OpenAI OAuth PKCE)**: _No API key needed_ — opens your browser to authorize and automatically returns the token to `http://localhost:1455`.
    - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**: Uses OpenAI's official Sign in with ChatGPT preview flow (dynamic public client + PKCE); inference counts against your ChatGPT plan (image generation not supported).
-    - **GitHub Copilot (`github-copilot`)**: Sign in without an API key using GitHub OAuth Device Flow. This integration relies on an undocumented service interface that may change; see the [configuration guide](docs/guides/configuration-specification.md#12-github-copilot-github-copilot).
+   - **GitHub Copilot (`github-copilot`)**: Sign in without an API key using GitHub OAuth Device Flow. This integration relies on an undocumented service interface that may change; see the [configuration guide](docs/guides/configuration-specification.md#12-github-copilot-github-copilot).
    - **Gemini (Google AI Studio)**: Supports Google OAuth browser login or `GEMINI_API_KEY`.
    - **Cloud Inference (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**: Enter your API Key (protected via OS Keyring or JWE encrypted vault; Cerebras also allows customizing its Base URL).
    - **Local Models (Ollama)**: Connects to `http://localhost:11434` by default, supporting offline execution.

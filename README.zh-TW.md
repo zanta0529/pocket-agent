@@ -136,7 +136,7 @@ pocket setup
 2. **選擇服務供應商 (Provider) 與登入設定**：
    - **ChatGPT Plus/Pro (OpenAI OAuth PKCE)**：【免 API Key】系統將引導開啟瀏覽器，於官方登入頁授權後自動將 Token 回傳至本機 `http://localhost:1455`，直接調用進階模型。
    - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**：使用 OpenAI 官方 Sign in with ChatGPT 預覽流程（動態公開客戶端 ＋ PKCE），推論計入 ChatGPT 方案額度（不支援生圖）。
-    - **GitHub Copilot (`github-copilot`)**：使用 GitHub OAuth Device Flow 免 API Key 登入；此整合依賴非公開服務介面，端點及政策可能變更，詳見[設定規格](docs/guides/configuration-specification.md#12-github-copilot-github-copilot)。
+   - **GitHub Copilot (`github-copilot`)**：使用 GitHub OAuth Device Flow 免 API Key 登入；此整合依賴非公開服務介面，端點及政策可能變更，詳見[設定規格](docs/guides/configuration-specification.md#12-github-copilot-github-copilot)。
    - **Gemini (Google AI Studio)**：支援 Google OAuth 瀏覽器登入或直接輸入 `GEMINI_API_KEY`。
    - **雲端推理平台 (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**：直接輸入對應的 API Key（敏感資訊將自動透過作業系統 Keyring 加密保護；Cerebras 亦可自訂 Base URL）。
    - **本機端開源模型 (Ollama)**：預設連線 `http://localhost:11434`，離線亦可運行。

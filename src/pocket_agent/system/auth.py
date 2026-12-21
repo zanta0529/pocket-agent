@@ -825,9 +825,9 @@ def logout(provider: str | None = None) -> None:
     if legacy_failure:
         failures.append(legacy_failure)
     if norm_provider == PROVIDER_GITHUB_COPILOT:
-        from pocket_agent.system.github_copilot_auth import clear_copilot_cache
+        from pocket_agent.system.github_copilot_catalog import clear_all_copilot_caches
 
-        clear_copilot_cache()
+        clear_all_copilot_caches()
 
     if failures:
         print(t("auth.logout_incomplete", detail="; ".join(failures)))

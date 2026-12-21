@@ -23,9 +23,15 @@ from pocket_agent.system.constants import (
     GITHUB_COPILOT_DEVICE_CODE_DEFAULT_INTERVAL_SEC,
     GITHUB_COPILOT_DEVICE_CODE_SLOW_DOWN_SEC,
     GITHUB_COPILOT_DEVICE_CODE_URL,
+    GITHUB_COPILOT_EDITOR_PLUGIN_VERSION,
+    GITHUB_COPILOT_EDITOR_VERSION,
+    GITHUB_COPILOT_INTEGRATION_ID,
+    GITHUB_COPILOT_QUOTA_CACHE_TTL_SEC,
     GITHUB_COPILOT_REQUEST_TIMEOUT_SEC,
     GITHUB_COPILOT_TOKEN_REFRESH_MARGIN_SEC,
     GITHUB_COPILOT_TOKEN_URL,
+    GITHUB_COPILOT_USER_AGENT,
+    GITHUB_COPILOT_USER_URL,
     PROVIDER_GITHUB_COPILOT,
 )
 from pocket_agent.system.i18n import t
@@ -34,15 +40,28 @@ log = logging.getLogger("pocket-agent")
 
 _TOKEN_CACHE: dict[str, Any] = {}
 _TOKEN_CACHE_LOCK = threading.Lock()
+_QUOTA_CACHE: dict[str, Any] = {}
+_QUOTA_CACHE_LOCK = threading.Lock()
+_MAX_KNOWN_TOKEN_HASHES = 8
 
 
 def clear_copilot_cache() -> None:
-    """清除短效 Token 與模型端點快取，供重新登入及登出共用。"""
+    """清除短效 Token 與額度快取。"""
     with _TOKEN_CACHE_LOCK:
         _TOKEN_CACHE.clear()
-    from pocket_agent.system.github_copilot_catalog import clear_copilot_model_endpoints
+    with _QUOTA_CACHE_LOCK:
+        _QUOTA_CACHE.clear()
 
-    clear_copilot_model_endpoints()
+
+def copilot_internal_headers(github_token: str) -> dict[str, str]:
+    """回傳 api.github.com/copilot_internal/* 請求標頭（不含 X-GitHub-Api-Version）。"""
+    return {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {github_token}",
+        "User-Agent": GITHUB_COPILOT_USER_AGENT,
+        "Editor-Version": GITHUB_COPILOT_EDITOR_VERSION,
+        "Editor-Plugin-Version": GITHUB_COPILOT_EDITOR_PLUGIN_VERSION,
+    }
 
 
 def copilot_request_headers() -> dict[str, str]:
@@ -54,7 +73,10 @@ def copilot_request_headers() -> dict[str, str]:
         api_version = DEFAULT_GITHUB_COPILOT_API_VERSION
     return {
         "Accept": "application/json",
-        "User-Agent": "PocketAgent",
+        "User-Agent": GITHUB_COPILOT_USER_AGENT,
+        "Editor-Version": GITHUB_COPILOT_EDITOR_VERSION,
+        "Editor-Plugin-Version": GITHUB_COPILOT_EDITOR_PLUGIN_VERSION,
+        "Copilot-Integration-Id": GITHUB_COPILOT_INTEGRATION_ID,
         "X-GitHub-Api-Version": api_version.strip(),
     }
 
@@ -109,7 +131,7 @@ def request_github_access_token(
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "User-Agent": "PocketAgent",
+        "User-Agent": GITHUB_COPILOT_USER_AGENT,
     }
     try:
         response = httpx.post(
@@ -134,7 +156,11 @@ def request_github_access_token(
         raise RuntimeError(t("auth.github_copilot_device_failed"))
 
     parsed_uri = urlparse(verification_uri)
-    if parsed_uri.scheme != "https" or parsed_uri.hostname != "github.com" or parsed_uri.path != "/login/device":
+    if (
+        parsed_uri.scheme != "https"
+        or parsed_uri.hostname != "github.com"
+        or parsed_uri.path.rstrip("/") != "/login/device"
+    ):
         raise RuntimeError(t("auth.github_copilot_device_failed"))
 
     output.print(
@@ -247,9 +273,9 @@ def _validated_api_base_url(value: Any) -> str:
     return value.strip().rstrip("/")
 
 
-def get_copilot_api_credentials() -> tuple[str, str]:
-    """使用已安全儲存的 GitHub Token 換取／快取短效 Copilot API Token。"""
-    from pocket_agent.system.auth import _SSL_VERIFY, _load_token
+def load_github_copilot_token() -> tuple[str, str]:
+    """讀取已安全儲存的 GitHub OAuth Token 與其 SHA-256 指紋。"""
+    from pocket_agent.system.auth import _load_token
 
     github_token_data = _load_token(PROVIDER_GITHUB_COPILOT)
     github_token = github_token_data.get("access_token") if github_token_data else None
@@ -258,6 +284,32 @@ def get_copilot_api_credentials() -> tuple[str, str]:
         raise RuntimeError(t("auth.github_copilot_login_required"))
     github_token = github_token.strip()
     credential_fingerprint = hashlib.sha256(github_token.encode("utf-8")).hexdigest()
+    return github_token, credential_fingerprint
+
+
+def resolve_credential_identity(api_key: str) -> str:
+    """將短效 Copilot Token 映射至穩定的帳號憑證指紋，避免換發後目錄快取失效。"""
+    if not api_key:
+        return ""
+    token_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    with _TOKEN_CACHE_LOCK:
+        known_hashes = _TOKEN_CACHE.get("known_token_hashes")
+        credential_fingerprint = _TOKEN_CACHE.get("credential_fingerprint")
+        if (
+            isinstance(known_hashes, list)
+            and token_hash in known_hashes
+            and isinstance(credential_fingerprint, str)
+            and credential_fingerprint
+        ):
+            return credential_fingerprint
+    return token_hash
+
+
+def get_copilot_api_credentials() -> tuple[str, str]:
+    """使用已安全儲存的 GitHub Token 換取／快取短效 Copilot API Token。"""
+    from pocket_agent.system.auth import _SSL_VERIFY
+
+    github_token, credential_fingerprint = load_github_copilot_token()
 
     with _TOKEN_CACHE_LOCK:
         if (
@@ -266,11 +318,7 @@ def get_copilot_api_credentials() -> tuple[str, str]:
         ):
             return _TOKEN_CACHE["access_token"], _TOKEN_CACHE["base_url"]
 
-        headers = {
-            "Accept": "application/json",
-            "Authorization": f"Bearer {github_token}",
-            "User-Agent": "PocketAgent",
-        }
+        headers = copilot_internal_headers(github_token)
         response: httpx.Response | None = None
         try:
             response = httpx.get(
@@ -288,18 +336,66 @@ def get_copilot_api_credentials() -> tuple[str, str]:
 
         if not isinstance(payload, dict) or not isinstance(payload.get("token"), str) or not payload["token"]:
             raise RuntimeError(t("auth.github_copilot_token_failed"))
+        token = payload["token"]
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         endpoints = payload.get("endpoints")
         api_url = endpoints.get("api") if isinstance(endpoints, dict) else None
         base_url = _validated_api_base_url(api_url)
+        if _TOKEN_CACHE.get("credential_fingerprint") == credential_fingerprint:
+            prev_hashes = _TOKEN_CACHE.get("known_token_hashes")
+            known_hashes = list(prev_hashes) if isinstance(prev_hashes, list) else []
+            if token_hash in known_hashes:
+                known_hashes.remove(token_hash)
+            known_hashes.append(token_hash)
+            if len(known_hashes) > _MAX_KNOWN_TOKEN_HASHES:
+                known_hashes = known_hashes[-_MAX_KNOWN_TOKEN_HASHES:]
+        else:
+            known_hashes = [token_hash]
         _TOKEN_CACHE.update(
             {
                 "credential_fingerprint": credential_fingerprint,
-                "access_token": payload["token"],
+                "access_token": token,
                 "expires_at": _parse_expiry(payload.get("expires_at"), payload.get("refresh_in")),
                 "base_url": base_url,
+                "known_token_hashes": known_hashes,
             }
         )
-        return payload["token"], base_url
+        return token, base_url
+
+
+def fetch_copilot_user_quota(*, use_cache: bool = True) -> dict[str, Any]:
+    """查詢並短期快取 GitHub Copilot 帳戶方案與配額資訊。"""
+    from pocket_agent.system.auth import _SSL_VERIFY
+
+    github_token, fingerprint = load_github_copilot_token()
+    with _QUOTA_CACHE_LOCK:
+        if (
+            use_cache
+            and _QUOTA_CACHE.get("credential_fingerprint") == fingerprint
+            and _QUOTA_CACHE.get("expires_at", 0.0) > time.monotonic()
+            and isinstance(_QUOTA_CACHE.get("payload"), dict)
+        ):
+            return dict(_QUOTA_CACHE["payload"])
+
+        response = httpx.get(
+            GITHUB_COPILOT_USER_URL,
+            headers=copilot_internal_headers(github_token),
+            timeout=GITHUB_COPILOT_REQUEST_TIMEOUT_SEC,
+            verify=_SSL_VERIFY,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("GitHub Copilot returned an invalid quota payload")
+        _QUOTA_CACHE.clear()
+        _QUOTA_CACHE.update(
+            {
+                "credential_fingerprint": fingerprint,
+                "expires_at": time.monotonic() + GITHUB_COPILOT_QUOTA_CACHE_TTL_SEC,
+                "payload": dict(payload),
+            }
+        )
+        return dict(payload)
 
 
 async def attach_copilot_token(request: httpx.Request) -> None:

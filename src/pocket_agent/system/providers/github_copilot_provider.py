@@ -21,8 +21,9 @@ from pocket_agent.system.github_copilot_auth import (
     get_copilot_api_credentials,
 )
 from pocket_agent.system.github_copilot_catalog import (
+    clear_all_copilot_caches,
     fetch_copilot_model_catalog,
-    has_supported_copilot_http_endpoint,
+    is_selectable_copilot_chat_model,
 )
 from pocket_agent.system.i18n import t
 from pocket_agent.system.providers.base import BaseProvider
@@ -49,10 +50,11 @@ class GitHubCopilotProvider(BaseProvider):
                 cls.unlock_vault_interactive(config, console)
 
         if current and current.get("access_token"):
+            console.print(f"[green]{t('provider_setup.oauth_logged_in', provider=cls.display_name)}[/green]")
             if not Confirm.ask(t("provider_setup.oauth_relogin"), default=False):
                 return
 
-        from pocket_agent.system.github_copilot_auth import clear_copilot_cache, request_github_access_token
+        from pocket_agent.system.github_copilot_auth import request_github_access_token
 
         github_token = request_github_access_token(console=console)
         token_data = {"access_token": github_token}
@@ -64,7 +66,7 @@ class GitHubCopilotProvider(BaseProvider):
                 cls.unlock_vault_interactive(config, console)
             except RequireMasterPasswordException:
                 cls.create_vault_interactive(config, console)
-        clear_copilot_cache()
+        clear_all_copilot_caches()
         console.print(t("provider_setup.github_copilot_connected"))
 
     def get_client(self) -> Any:
@@ -98,15 +100,9 @@ class GitHubCopilotProvider(BaseProvider):
     def fetch_models(self) -> List[str]:
         try:
             items = fetch_copilot_model_catalog()
-            models = []
-            for item in items:
-                if not isinstance(item.get("id"), str):
-                    continue
-                endpoints = item.get("supported_endpoints")
-                if isinstance(endpoints, list) and endpoints and not has_supported_copilot_http_endpoint(endpoints):
-                    continue
-                models.append(item["id"])
-            return models
+            return [item["id"] for item in items if is_selectable_copilot_chat_model(item)]
+        except AuthException:
+            raise
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             reason = f"HTTP {status}" if status else type(exc).__name__
