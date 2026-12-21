@@ -879,3 +879,28 @@ def test_welcome_omits_mcp_tool_count_in_single_and_auto_route_modes():
         out_auto = stream_auto.getvalue()
         assert expected_auto in out_auto
         assert "MCP" not in out_auto
+
+
+def test_welcome_and_toolbar_display_sandbox_status(monkeypatch):
+    """啟動歡迎畫面與底部狀態列應即時反映目前沙盒模式（含跨平台不支援與無效設定）。"""
+    state = CliState("openai", "gpt-6.2-astra")
+
+    cases = [
+        ("none", "win32", "zh_TW", "沙盒：none（本機未隔離）", "SB: NONE"),
+        ("win-low-il", "win32", "zh_TW", "沙盒：win-low-il（Windows 核心唯讀隔離）", "SB: LOW-IL"),
+        ("win-low-il", "darwin", "zh_TW", "run_command 將拒絕執行", "SB: LOW-IL!"),
+        ("docker", "win32", "zh_TW", "沙盒：docker（權限：workspace-write · 網路：bridge）", "SB: DOCKER"),
+        ("wsl", "win32", "en_US", "Sandbox: wsl (compatibility mode, not a security sandbox)", "SB: WSL"),
+        ("typo", "win32", "en_US", "Sandbox: typo (invalid setting; run_command will fail closed)", "SB: ERR"),
+    ]
+    for mode, fake_platform, loc, expected_welcome, expected_badge in cases:
+        set_locale(loc)
+        monkeypatch.setattr("pocket_agent.frontend.cli.render.sys.platform", fake_platform)
+        monkeypatch.setenv("USE_SANDBOX", mode)
+        monkeypatch.setenv("SANDBOX_ACCESS", "workspace-write")
+        monkeypatch.setenv("SANDBOX_NETWORK", "bridge")
+
+        stream, renderer = _make_renderer(width=160)
+        renderer.welcome(state)
+        assert expected_welcome in stream.getvalue()
+        assert expected_badge in fragment_list_to_text(toolbar(state, 160))

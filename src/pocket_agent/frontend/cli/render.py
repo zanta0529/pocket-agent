@@ -1,6 +1,7 @@
 """Safe, scrollback-friendly CLI presentation."""
 
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from time import monotonic, time
@@ -337,6 +338,39 @@ def _format_compact_tokens(count: int) -> str:
     return str(count)
 
 
+def _resolve_sandbox_status(state: CliState | None = None) -> tuple[str, str, str]:
+    """回傳目前沙盒狀態的 (歡迎畫面文字, Rich 樣式, 狀態列徽章)。"""
+    from pocket_agent.system.config import config
+    from pocket_agent.system.i18n import t
+
+    raw_mode = getattr(state, "sandbox_mode", None) if state is not None else None
+    if raw_mode is None or (isinstance(raw_mode, str) and not raw_mode.strip()):
+        raw_mode = config.get("system.use_sandbox", "none")
+
+    mode = str(raw_mode or "").strip().lower()
+    if mode == "none":
+        return t("cli.welcome_sandbox_none"), "dim", t("cli.toolbar_sandbox_none")
+    if mode == "win-low-il":
+        if sys.platform == "win32":
+            return t("cli.welcome_sandbox_win_low_il"), "green", t("cli.toolbar_sandbox_win_low_il")
+        return (
+            t("cli.welcome_sandbox_win_low_il_unsupported"),
+            "red",
+            t("cli.toolbar_sandbox_win_low_il_unsupported"),
+        )
+    if mode == "docker":
+        access = str(config.get("system.sandbox_access", "read-only") or "read-only").strip().lower()
+        network = str(config.get("system.sandbox_network", "none") or "none").strip().lower()
+        return (
+            t("cli.welcome_sandbox_docker", access=access, network=network),
+            "green",
+            t("cli.toolbar_sandbox_docker"),
+        )
+    if mode == "wsl":
+        return t("cli.welcome_sandbox_wsl"), "yellow", t("cli.toolbar_sandbox_wsl")
+    return t("cli.welcome_sandbox_invalid", mode=mode or "<empty>"), "red", t("cli.toolbar_sandbox_invalid")
+
+
 def _toolbar_display_width(text: str) -> int:
     """估算工具列在 Windows CJK 終端機的實際顯示寬度（含 East Asian Ambiguous 字元）。"""
     base = max(cell_len(text), get_cwidth(text))
@@ -401,6 +435,10 @@ def toolbar(state: CliState, width: int) -> FormattedText:
         status_parts.append(t("cli.toolbar_edit_auto"))
     else:
         status_parts.append(t("cli.toolbar_edit_ask"))
+
+    _, _, sandbox_badge = _resolve_sandbox_status(state)
+    if sandbox_badge:
+        status_parts.append(sandbox_badge)
 
     if getattr(state, "staged_update_version", None):
         status_parts.append(t("cli.toolbar_update_ready", version=state.staged_update_version))
@@ -810,6 +848,8 @@ class CliRenderer:
                     model=state.model,
                 )
             )
+        sandbox_line, sandbox_style, _ = _resolve_sandbox_status(state)
+        self.message(sandbox_line, sandbox_style)
         self.message(t("cli.welcome_shortcuts"))
 
     def user(self, raw: str) -> None:

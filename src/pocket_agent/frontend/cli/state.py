@@ -31,6 +31,7 @@ class CliState:
     session_approved_shell_rules: set[str] = field(default_factory=set)  # 本次對話中允許的 shell(...) 規則
     edit_policy: str = DEFAULT_EDIT_POLICY  # 檔案編輯確認策略：auto / ask / strict
     accept_edits: bool = DEFAULT_EDIT_POLICY == "auto"  # Accept-edits mode：當次會話自動核准工作區內一般檔案編輯
+    sandbox_mode: str | None = None  # 顯式覆寫顯示用沙盒模式（None 時由 config 即時讀取）
     reasoning_effort: str = "auto"  # 推理強度：auto / high / medium / low / none
     quota_supported: bool = False
     quota_limit: float | None = None
