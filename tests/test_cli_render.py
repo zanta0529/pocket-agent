@@ -185,35 +185,135 @@ def test_tool_done_ok_and_error_output(event_data, expect_empty, expected_parts)
             assert part in output
 
 
-# ── F3: thinking 縮排顯示 ─────────────────────────────
+# ── F3: thinking 標題萃取、獨立計時與歸檔 ──────────────
 
 
-def test_thinking_event_buffers_and_updates_spinner():
-    """thinking 不再逐行印出，而是動態更新至 spinner。"""
+def test_format_elapsed_seconds():
+    """經過秒數格式化：未滿 1 秒不顯示，60 秒以上顯示分秒。"""
+    from pocket_agent.frontend.cli.render import format_elapsed_seconds
+
+    assert format_elapsed_seconds(0.0) == ""
+    assert format_elapsed_seconds(0.9) == ""
+    assert format_elapsed_seconds(1.0) == "1s"
+    assert format_elapsed_seconds(59.9) == "59s"
+    assert format_elapsed_seconds(60.0) == "1m 00s"
+    assert format_elapsed_seconds(125.4) == "2m 05s"
+
+
+def test_extract_thinking_heading_strict_standalone_line():
+    """僅萃取獨立成行且已閉合的合理長度粗體標題，忽略句中強調、未閉合與超長段落。"""
+    from pocket_agent.frontend.cli.render import extract_thinking_heading
+
+    assert extract_thinking_heading("") == ""
+    assert extract_thinking_heading("We must check **all** files first.\n") == ""
+    assert extract_thinking_heading("**Half finished heading") == ""
+    assert extract_thinking_heading(f"**{'A' * 81}**\n") == ""
+    assert extract_thinking_heading("**Checking PR status**\nSome details...\n") == "Checking PR status"
+    multi = "**First step**\nDetails\n\n  **Drafting   response**  \nMore details"
+    assert extract_thinking_heading(multi) == "Drafting response"
+
+
+def test_thinking_event_ignores_unstructured_prose_and_updates_on_heading():
+    """無結構純文字獨白不應推送至 spinner；出現獨立粗體標題時才更新。"""
     from unittest.mock import Mock, patch
 
     renderer = CliRenderer(Console(file=StringIO(), force_terminal=False, no_color=True, width=120))
     renderer._active_status = Mock()
-    with patch("pocket_agent.frontend.cli.render.monotonic", side_effect=[1.0, 1.2]):
-        renderer.event("thinking", " Line one\n")
-        renderer.event("thinking", "Line two ")
+    long_prose = "We need to inspect all files carefully. " * 4
+    with patch("pocket_agent.frontend.cli.render.monotonic", side_effect=[1.0, 1.2, 1.4, 1.6, 1.8, 2.0]):
+        renderer.event("thinking", long_prose)
+        renderer.event("thinking", "Inline **bold** word.\n")
+        renderer.event("thinking", "**Unclosed")
+        renderer._active_status.update.assert_not_called()
 
-    assert renderer._thinking_buffer == " Line one\nLine two "
-    renderer._active_status.update.assert_called_with("思考中… Line one Line two")
+        renderer.event("thinking", "\n**Checking PR status**\n")
+        renderer._active_status.update.assert_called_with("思考中… · Checking PR status")
+
+        # 同一標題重複事件不重複更新
+        renderer._active_status.update.reset_mock()
+        renderer.event("thinking", "More details after heading\n")
+        renderer._active_status.update.assert_not_called()
+
+        # 出現新標題才切換
+        renderer.event("thinking", "\n**Drafting response**\n")
+        renderer._active_status.update.assert_called_with("思考中… · Drafting response")
 
 
-def test_thinking_event_truncates_long_line():
-    """thinking buffer 超過 60 字元時截斷前方，保留最後。"""
+def test_thinking_event_preserves_auto_route_phase_label():
+    """Auto-Route 模式下收到思考標題時，應保留目前階段標籤而不覆寫為「思考中…」。"""
     from unittest.mock import Mock
 
-    renderer = CliRenderer(Console(file=StringIO(), force_terminal=False, no_color=True, width=120))
-    renderer._active_status = Mock()
-    long_line = "A" * 100
-    renderer.event("thinking", long_line)
+    from pocket_agent.frontend.cli.render import TimedStatus
 
-    # "..." (3) + A*57 (57) = 60
-    expected = "..." + ("A" * 57)
-    renderer._active_status.update.assert_called_with(f"思考中… {expected}")
+    state = CliState("openai", "gpt-6.2-astra")
+    state.active_phase = "planner"
+    renderer = CliRenderer(Console(file=StringIO(), force_terminal=False, no_color=True, width=120))
+    renderer._state = state
+    renderer._active_status = TimedStatus("Planner 規劃中…", console=renderer.console)
+    renderer.event("thinking", "**Analyzing architecture**\n")
+    assert renderer._active_status.status_text == "Planner 規劃中…"
+    assert renderer._active_status._heading == "Analyzing architecture"
+
+    mock_status = Mock()
+    renderer._active_status = mock_status
+    renderer._last_thinking_update = 0.0
+    renderer._last_thinking_heading = ""
+    renderer.event("thinking", "**Reviewing plan**\n")
+    mock_status.update.assert_called_with("Planner 規劃中… · Reviewing plan")
+
+
+def test_timed_status_timer_heading_truncation_and_clear():
+    """TimedStatus 應支援計時遞增、寬度不足時自動降級、update() 清除標題與 transient=True。"""
+    from unittest.mock import patch
+
+    from pocket_agent.frontend.cli.render import TimedStatus
+
+    clock = [10.0]
+    with patch("pocket_agent.frontend.cli.render.monotonic", side_effect=lambda: clock[0]):
+        status = TimedStatus("思考中…", console=Console(file=StringIO(), width=40))
+        assert status._live.transient is True
+        clock[0] = 10.5
+        assert status.build_text().plain == "思考中…"
+
+        status.set_heading("A very long structured reasoning heading that exceeds width")
+        clock[0] = 22.2
+        text_12s = status.build_text().plain
+        assert "思考中…" in text_12s
+        assert "·" in text_12s
+        assert "(12s)" in text_12s
+        assert cell_len(text_12s) <= 40
+
+        status.update("執行工具中…")
+        clock[0] = 75.0
+        text_65s = status.build_text().plain
+        assert text_65s == "執行工具中… (1m 05s)"
+
+
+def test_renderer_archives_multi_round_thoughts_and_clears_on_empty_turn():
+    """多輪與 Auto-Route 思考內容應完整歸檔並同步至 CliState；空思考輪次會清空舊紀錄。"""
+    state = CliState("openai", "gpt-6.2-astra")
+    renderer = CliRenderer(Console(file=StringIO(), force_terminal=False, no_color=True, width=100))
+    renderer._state = state
+
+    renderer.begin_turn()
+    renderer._active_phase_label = "Planner"
+    renderer.event("thinking", "First thought")
+    renderer.event("round_start", "")
+    renderer._active_phase_label = "Executor"
+    renderer.event("thinking", "Second thought")
+    renderer.reply("Done", seconds=1.0, tokens=10, streamed=False)
+
+    assert state.last_turn_thoughts == [
+        ("Planner", "First thought"),
+        ("Executor", "Second thought"),
+    ]
+    assert renderer.last_turn_thoughts == state.last_turn_thoughts
+
+    # 下一輪沒有任何 thinking 事件時，應清空上一輪紀錄
+    renderer.begin_turn()
+    renderer.finalize_turn_thoughts()
+    assert state.last_turn_thoughts == []
+    assert renderer.last_turn_thoughts == []
 
 
 def test_thinking_empty_does_not_print():

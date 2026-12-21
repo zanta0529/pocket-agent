@@ -1,6 +1,7 @@
 """Safe, scrollback-friendly CLI presentation."""
 
 import json
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -115,6 +116,75 @@ _PLAN_STEP_STYLES: dict[str, tuple[str, str, str]] = {
 }
 
 
+class TimedStatus:
+    """帶獨立經過時間計時器與選配粗體標題的單行暫態 Live Spinner。"""
+
+    def __init__(
+        self,
+        status_text: str,
+        console: Console,
+        *,
+        heading: str = "",
+    ) -> None:
+        from rich.live import Live
+
+        self.console = console
+        self.status_text = status_text
+        self._heading: str = plain(heading).strip()
+        self._started_at: float = monotonic()
+        self._live = Live(
+            None,
+            get_renderable=self._build_renderable,
+            console=console,
+            refresh_per_second=10,
+            transient=True,
+        )
+        self.is_running = False
+
+    def build_text(self) -> Text:
+        """組裝單行狀態文字：無標題時僅顯示狀態與經過時間，有標題時依終端寬度優雅裁切。"""
+        elapsed_str = format_elapsed_seconds(monotonic() - self._started_at)
+        timer_suffix = f" ({elapsed_str})" if elapsed_str else ""
+        base = plain(self.status_text).strip()
+        term_w = getattr(self.console, "width", 80) or 80
+        avail = term_w - 4 - cell_len(base) - cell_len(timer_suffix)
+        if self._heading and avail >= 13:
+            clipped_heading = clip(self._heading, avail - 3)
+            return Text.assemble(
+                (base, "default"),
+                (" · ", "dim"),
+                (clipped_heading, "dim"),
+                (timer_suffix, "dim"),
+            )
+        max_base = max(10, term_w - 4 - cell_len(timer_suffix))
+        return Text.assemble((clip(base, max_base), "default"), (timer_suffix, "dim"))
+
+    def _build_renderable(self) -> Any:
+        from rich.spinner import Spinner
+
+        return Spinner("dots", text=self.build_text())
+
+    def start(self) -> None:
+        self._live.start()
+        self.is_running = True
+
+    def stop(self) -> None:
+        if self.is_running:
+            self._live.stop()
+            self.is_running = False
+
+    def update(self, status_text: str, **_kwargs: Any) -> None:
+        self.status_text = status_text
+        self._heading = ""
+        if self.is_running:
+            self._live.refresh()
+
+    def set_heading(self, heading: str) -> None:
+        self._heading = plain(heading).strip()
+        if self.is_running:
+            self._live.refresh()
+
+
 class PlanStepStatus:
     """Auto-Route Executor 執行期間的即時步驟進度樹 Live Spinner（協作者模式）。"""
 
@@ -131,11 +201,14 @@ class PlanStepStatus:
 
         self.console = console
         self.status_text = status_text
+        self._heading: str = ""
+        self._started_at: float = monotonic()
         self._steps: list[dict[str, Any]] = [dict(s) for s in steps]
         self.completed = completed
         self.total = total if total is not None else len(self._steps)
         self._live = Live(
-            self._build_renderable(),
+            None,
+            get_renderable=self._build_renderable,
             console=console,
             refresh_per_second=10,
             transient=True,
@@ -150,13 +223,27 @@ class PlanStepStatus:
 
         term_w = getattr(self.console, "width", 80) or 80
         title_budget = max(24, term_w - 8)
+        elapsed_str = format_elapsed_seconds(monotonic() - self._started_at)
+        timer_suffix = f" ({elapsed_str})" if elapsed_str else ""
         header_msg = t(
             "cli.plan_steps_progress",
             completed=self.completed,
             total=self.total,
             status=plain(self.status_text),
         )
-        items: list[Any] = [Spinner("dots", text=Text(clip(header_msg, max(20, term_w - 4))))]
+        avail = term_w - 4 - cell_len(header_msg) - cell_len(timer_suffix)
+        if self._heading and avail >= 13:
+            clipped_heading = clip(self._heading, avail - 3)
+            header_text = Text.assemble(
+                (header_msg, "default"),
+                (" · ", "dim"),
+                (clipped_heading, "dim"),
+                (timer_suffix, "dim"),
+            )
+        else:
+            max_header = max(20, term_w - 4 - cell_len(timer_suffix))
+            header_text = Text.assemble((clip(header_msg, max_header), "default"), (timer_suffix, "dim"))
+        items: list[Any] = [Spinner("dots", text=header_text)]
         visible = self._steps[:AUTO_ROUTE_MAX_DISPLAY_STEPS]
         for idx, step in enumerate(visible):
             status = str(step.get("status") or "pending").strip().lower()
@@ -180,15 +267,21 @@ class PlanStepStatus:
 
     def update(self, status_text: str, **_kwargs: Any) -> None:
         self.status_text = status_text
+        self._heading = ""
         if self.is_running:
-            self._live.update(self._build_renderable())
+            self._live.refresh()
+
+    def set_heading(self, heading: str) -> None:
+        self._heading = plain(heading).strip()
+        if self.is_running:
+            self._live.refresh()
 
     def update_steps(self, steps: list[dict[str, Any]], completed: int, total: int) -> None:
         self._steps = [dict(s) for s in steps]
         self.completed = completed
         self.total = total
         if self.is_running:
-            self._live.update(self._build_renderable())
+            self._live.refresh()
 
 
 def plain(value: object) -> str:
@@ -238,6 +331,32 @@ def clip(value: str, width: int) -> str:
     text = Text(plain(value))
     text.truncate(width, overflow="ellipsis")
     return text.plain
+
+
+_THINKING_HEADING_RE = re.compile(r"(?m)^[ \t]*\*\*([^*\r\n]+?)\*\*[ \t]*\r?\n")
+_THINKING_HEADING_MAX_CHARS = 80
+
+
+def format_elapsed_seconds(seconds: float) -> str:
+    """將經過秒數格式化為精簡計時文字；未滿 1 秒時回傳空字串。"""
+    secs = int(max(0.0, seconds))
+    if secs < 1:
+        return ""
+    if secs < 60:
+        return f"{secs}s"
+    return f"{secs // 60}m {secs % 60:02d}s"
+
+
+def extract_thinking_heading(text: str) -> str:
+    """僅從思考內容萃取最後一個獨立成行且已閉合的 Markdown 粗體段落標題。"""
+    if not text:
+        return ""
+    matches = list(_THINKING_HEADING_RE.finditer(text))
+    for match in reversed(matches):
+        candidate = " ".join(match.group(1).split())
+        if candidate and len(candidate) <= _THINKING_HEADING_MAX_CHARS:
+            return candidate
+    return ""
 
 
 _BG_SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -658,6 +777,10 @@ class CliRenderer:
         # 當前 CLI 狀態引用（啟動後由 cli.py 設定），用於標頭顯示 model 名稱
         self._state: CliState | None = None
         self._thinking_buffer: str = ""
+        self._current_turn_thoughts: list[tuple[str, str]] = []
+        self._last_turn_thoughts: list[tuple[str, str]] = []
+        self._last_thinking_heading: str = ""
+        self._turn_thoughts_finalized: bool = False
         self._pending_tools: dict[str, dict] = {}
         self._text_strategy: StreamTextStrategy = text_strategy or create_stream_text_strategy(
             render_markdown=render_markdown,
@@ -670,6 +793,46 @@ class CliRenderer:
         self._plan_steps: list[dict[str, Any]] = []
         self._plan_steps_completed: int = 0
         self._plan_steps_total: int = 0
+
+    @property
+    def last_turn_thoughts(self) -> list[tuple[str, str]]:
+        """回傳上一輪保存之各階段思考內容複本。"""
+        return list(self._last_turn_thoughts)
+
+    def _archive_thinking_segment(self) -> None:
+        """將目前累積的思考段落歸檔至本輪清單並重置暫存狀態。"""
+        content = self._thinking_buffer.strip()
+        if content:
+            self._current_turn_thoughts.append((self._active_phase_label or "", content))
+        self._thinking_buffer = ""
+        self._last_thinking_heading = ""
+
+    def begin_turn(self) -> None:
+        """於新對話輪次開始前重置本輪思考緩衝，並啟動暫態計時 Spinner。"""
+        self._current_turn_thoughts = []
+        self._thinking_buffer = ""
+        self._last_thinking_heading = ""
+        self._turn_thoughts_finalized = False
+        if self.console.is_terminal:
+            self._start_phase_status(self._phase_spinner_message())
+
+    def finalize_turn_thoughts(self) -> None:
+        """定案本輪思考紀錄並同步至 CliState，供 /thought 按需檢視。"""
+        if self._turn_thoughts_finalized and not self._thinking_buffer.strip():
+            return
+        self._archive_thinking_segment()
+        self._last_turn_thoughts = list(self._current_turn_thoughts)
+        self._turn_thoughts_finalized = True
+        if self._state is not None and isinstance(getattr(self._state, "last_turn_thoughts", None), list):
+            self._state.last_turn_thoughts = list(self._last_turn_thoughts)
+
+    def clear_last_thoughts(self) -> None:
+        """清空本輪與上一輪暫存之所有思考紀錄。"""
+        self._current_turn_thoughts = []
+        self._last_turn_thoughts = []
+        self._thinking_buffer = ""
+        self._last_thinking_heading = ""
+        self._turn_thoughts_finalized = False
 
     def _stop_status(self) -> None:
         """停止思考中 spinner（若仍在執行），確保不與串流輸出衝突。"""
@@ -871,12 +1034,12 @@ class CliRenderer:
             if self._stream_has_content and self._text_strategy.needs_trailing_newline:
                 self.console.print()
 
-        # 重置串流狀態
+        # 定案思考紀錄後重置串流狀態
+        self.finalize_turn_thoughts()
         self._text_strategy.reset()
         self._stream_header_printed = False
         self._round_text_printed = False
         self._stream_has_content = False
-        self._thinking_buffer = ""
         self._active_phase_label = None
         self._active_phase_model = None
         self._suppress_next_planner_banner = False
@@ -968,7 +1131,7 @@ class CliRenderer:
         # 不重置 self._stream_header_printed，讓主標頭保留
         self._round_text_printed = False
         self._stream_has_content = False
-        self._thinking_buffer = ""
+        self._archive_thinking_segment()
 
     def _on_text(self, data: object) -> None:
         # 判斷是否為「非首次」的後續輪次文字（例如工具執行完畢後的延續或最終回覆）
@@ -1024,26 +1187,28 @@ class CliRenderer:
                 self._active_status.update(line)
             return
         self._thinking_buffer += str(data)
+        self._turn_thoughts_finalized = False
         if not self._active_status:
             return
         now = monotonic()
         if (now - self._last_thinking_update) < 0.1:
             return
         self._last_thinking_update = now
-        snippet = self._thinking_buffer.replace("\n", " ").strip()
-        if len(snippet) > 60:
-            snippet = "..." + snippet[-57:]
+        heading = extract_thinking_heading(self._thinking_buffer)
+        if not heading or heading == self._last_thinking_heading:
+            return
+        self._last_thinking_heading = heading
+        if isinstance(self._active_status, (TimedStatus, PlanStepStatus)):
+            self._active_status.set_heading(heading)
+            return
         if type(self._active_status).__name__ in (
             "Status",
             "MultiStatus",
-            "PlanStepStatus",
             "Mock",
             "MagicMock",
             "AsyncMock",
         ):
-            from pocket_agent.system.i18n import t
-
-            self._active_status.update(f"{t('cli.status_thinking')} {snippet}")
+            self._active_status.update(f"{self._phase_spinner_message()} · {clip(heading, 60)}")
 
     def _on_read(self, data: object) -> None:
         self._ensure_newline()
@@ -1059,9 +1224,9 @@ class CliRenderer:
         if self._active_status:
             self._active_status.update(msg)
             return
-        from rich.status import Status
-
-        status = Status(msg, spinner="dots", console=self.console)
+        if not self.console.is_terminal:
+            return
+        status = TimedStatus(msg, console=self.console)
         self._active_status = status
         status.start()
 
@@ -1074,7 +1239,7 @@ class CliRenderer:
         if not is_multi:
             self._stop_status()
         self._ensure_newline()
-        self._thinking_buffer = ""
+        self._archive_thinking_segment()
 
         if isinstance(data, dict):
             name = data.get("name", str(data))
@@ -1307,9 +1472,7 @@ class CliRenderer:
             self._active_status = status_obj
             status_obj.start()
             return
-        from rich.status import Status
-
-        self._active_status = Status(message, spinner="dots", console=self.console)
+        self._active_status = TimedStatus(message, console=self.console)
         self._active_status.start()
 
     def _on_plan_steps_update(self, data: object) -> None:
@@ -1351,7 +1514,7 @@ class CliRenderer:
         self._stream_header_printed = False
         self._round_text_printed = False
         self._stream_has_content = False
-        self._thinking_buffer = ""
+        self._archive_thinking_segment()
 
         info = data if isinstance(data, dict) else {}
         phase = str(info.get("phase") or "").strip().lower()

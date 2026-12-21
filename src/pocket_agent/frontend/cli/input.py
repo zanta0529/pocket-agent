@@ -59,6 +59,7 @@ BUILTIN_COMMAND_NAMES = (
     "share",
     "skills",
     "subagent",
+    "thought",
     "tune",
     "undo",
     "usage",

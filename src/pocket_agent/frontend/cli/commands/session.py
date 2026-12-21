@@ -427,6 +427,10 @@ class NewCommand(CliCommand):
         if hasattr(ctx.state, "reset_role_usage"):
             ctx.state.reset_role_usage()
         ctx.state.context_used_tokens = 0
+        if isinstance(getattr(ctx.state, "last_turn_thoughts", None), list):
+            ctx.state.last_turn_thoughts.clear()
+        if callable(getattr(ctx.renderer, "clear_last_thoughts", None)):
+            ctx.renderer.clear_last_thoughts()
         clear_session_approvals(ctx.state)
         ctx.state.edit_policy = getattr(ctx.agent, "edit_policy", default_policy)
         ctx.state.accept_edits = bool(getattr(ctx.agent, "accept_edits", default_policy == "auto"))

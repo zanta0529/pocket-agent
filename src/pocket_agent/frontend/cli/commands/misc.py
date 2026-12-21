@@ -152,6 +152,11 @@ class ClearCommand(CliCommand):
         approved_shell = getattr(ctx.state, "session_approved_shell_rules", None)
         if isinstance(approved_shell, set):
             approved_shell.clear()
+        thoughts = getattr(ctx.state, "last_turn_thoughts", None)
+        if isinstance(thoughts, list):
+            thoughts.clear()
+        if callable(getattr(ctx.renderer, "clear_last_thoughts", None)):
+            ctx.renderer.clear_last_thoughts()
         ctx.renderer.message(t("misc_cmd.clear_done"))
         return CommandResult()
 
@@ -795,6 +800,59 @@ class GoalCommand(CliCommand):
             raise ValueError(t("misc_cmd.goal_usage"))
         goal_prompt = build_goal_prompt(goal_text)
         return CommandResult("chat", goal_prompt, display_text=f"/goal {goal_text}")
+
+
+class ThoughtCommand(CliCommand):
+    """按需檢視上一輪模型的完整思考過程（/thought）。"""
+
+    async def execute(self, ctx: CommandContext, args: str) -> CommandResult:
+        if args.strip():
+            raise ValueError(t("misc_cmd.thought_no_args"))
+
+        raw_thoughts = getattr(ctx.state, "last_turn_thoughts", None)
+        if not (isinstance(raw_thoughts, list) and raw_thoughts):
+            fallback = getattr(ctx.renderer, "last_turn_thoughts", None)
+            raw_thoughts = fallback if isinstance(fallback, list) else []
+
+        thoughts = [
+            (str(phase), str(content))
+            for item in raw_thoughts
+            if isinstance(item, tuple) and len(item) == 2
+            for phase, content in (item,)
+            if str(content).strip()
+        ]
+        if not thoughts:
+            ctx.renderer.message(t("misc_cmd.thought_empty"), "dim")
+            return CommandResult()
+
+        if len(thoughts) == 1 and not thoughts[0][0]:
+            body = thoughts[0][1]
+        else:
+            sections: list[str] = []
+            for idx, (phase, content) in enumerate(thoughts, start=1):
+                if phase:
+                    hdr = t("misc_cmd.thought_phase_round_header", phase=phase, index=idx)
+                else:
+                    hdr = t("misc_cmd.thought_round_header", index=idx)
+                sections.append(f"### {hdr}\n\n{content}")
+            body = "\n\n".join(sections)
+
+        from rich.panel import Panel
+
+        from pocket_agent.frontend.cli.markdown_stream import create_cli_renderable
+
+        ctx.renderer.console.print()
+        ctx.renderer.console.print(
+            Panel(
+                create_cli_renderable(body),
+                title=t("misc_cmd.thought_title"),
+                title_align="left",
+                border_style="dim",
+                expand=False,
+            )
+        )
+        ctx.renderer.console.print()
+        return CommandResult()
 
 
 class ImageCommand(CliCommand):
