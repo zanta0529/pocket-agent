@@ -708,3 +708,17 @@ def test_win_low_il_real_kernel_blocks_workspace_write_and_allows_temp(tmp_path)
     assert "PYC=1" in res, res
     assert "PYTEST_CACHE=True" in res, res
     assert not target_blocked.exists()
+
+
+def test_win_low_il_module_has_no_unconditional_wintypes_import():
+    """防止 win_low_il.py 在模組頂層無條件匯入 ctypes.wintypes 導致 macOS/Linux 啟動失敗。"""
+    import ast
+    from pathlib import Path
+
+    mod_path = Path(__file__).resolve().parent.parent / "src" / "pocket_agent" / "system" / "win_low_il.py"
+    tree = ast.parse(mod_path.read_text(encoding="utf-8"), filename=str(mod_path))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "ctypes":
+            assert all(alias.name != "wintypes" for alias in node.names)
+        if isinstance(node, ast.Import):
+            assert all(alias.name != "ctypes.wintypes" for alias in node.names)
