@@ -16,7 +16,9 @@ from pocket_agent.system.constants import (
     GIT_SNAPSHOT_TIMEOUT_SEC,
     GOAL_PROMPT_PREFIX,
     GOAL_TARGET_HEADER,
+    SAFE_READONLY_GIT_CONFIG_ARGS,
 )
+from pocket_agent.system.env_guard import scrub_subprocess_env
 
 log = logging.getLogger("pocket-agent")
 
@@ -181,9 +183,10 @@ def _has_git_marker(start_dir: Path) -> bool:
 
 
 def _run_git_readonly(args: list[str], cwd: Path, timeout: float) -> str | None:
-    """執行單一唯讀本機 git 指令（絕不執行 fetch），逾時或失敗時回傳 None。"""
+    """執行單一唯讀本機 git 指令（絕不執行 fetch，並套用安全 -c 覆寫），逾時或失敗時回傳 None。"""
     kwargs: dict[str, Any] = {
         "cwd": str(cwd),
+        "env": scrub_subprocess_env(),
         "capture_output": True,
         "text": True,
         "encoding": "utf-8",
@@ -193,7 +196,7 @@ def _run_git_readonly(args: list[str], cwd: Path, timeout: float) -> str | None:
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
-        proc = subprocess.run(["git", *args], **kwargs)
+        proc = subprocess.run(["git", *SAFE_READONLY_GIT_CONFIG_ARGS, *args], **kwargs)
     except Exception:
         return None
     if proc.returncode != 0:

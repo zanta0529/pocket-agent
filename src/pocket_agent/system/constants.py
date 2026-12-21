@@ -516,6 +516,83 @@ SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
     "POCKET_AGENT_TOKEN_",
 )
 
+SENSITIVE_ENV_SUFFIXES: tuple[str, ...] = (
+    "_API_KEY",
+    "_SECRET",
+    "_SECRET_KEY",
+    "_TOKEN",
+    "_PASSWORD",
+    "_PASSWD",
+    "_PRIVATE_KEY",
+    "_ACCESS_KEY",
+    "_CREDENTIAL",
+    "_CREDENTIALS",
+)
+
+URL_CREDENTIAL_ENV_SUFFIXES: tuple[str, ...] = (
+    "_PROXY",
+    "_URL",
+    "_URI",
+    "_DSN",
+)
+
+SUBPROCESS_ENV_MODES: tuple[str, ...] = ("scrub", "allowlist")
+DEFAULT_SUBPROCESS_ENV_MODE = "scrub"
+
+MINIMAL_SAFE_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "COMMONPROGRAMFILES",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "OS",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "COLORTERM",
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "TZ",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+    }
+)
+
+# 本機 Windows Job Object 圍堵可調預設值（0 表示停用該項上限）
+DEFAULT_LOCAL_JOB_MEMORY_MB = 2048
+DEFAULT_LOCAL_JOB_ACTIVE_PROCESSES = 128
+DEFAULT_LOCAL_JOB_UI_RESTRICTIONS = True
+
+# 啟動自動唯讀 Git 快照安全覆寫參數（防範惡意 .git/config 執行外部指令）
+SAFE_READONLY_GIT_CONFIG_ARGS: tuple[str, ...] = (
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "protocol.ext.allow=never",
+)
+
 DEFAULT_UNTRUSTED_CONTENT_ESCALATE = True  # 讀入不可信外部內容後強制升級為人工確認
 UNTRUSTED_CONTENT_MAX_SOURCES = 5  # 單一會話保留之不可信外部內容來源標籤上限
 VALID_EDIT_POLICIES: tuple[str, ...] = ("auto", "ask", "strict")  # 檔案編輯確認策略模式

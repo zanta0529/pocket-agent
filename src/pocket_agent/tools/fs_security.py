@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -29,6 +30,63 @@ _AGENT_CONTROL_FILENAMES = frozenset(
         "mcp_config.yml",
     }
 )
+_WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+_WINDOWS_RESERVED_DEVICE_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+
+
+def is_unc_or_device_path(raw_path: str) -> bool:
+    """檢查路徑字串是否為 UNC 或 Windows 裝置路徑（避免觸發 SMB/NTLM 連線）。"""
+    cleaned = str(raw_path or "").strip()
+    return cleaned.startswith(("\\\\", "//"))
+
+
+def _split_raw_path_parts(raw_path: str) -> list[str]:
+    stripped = _WINDOWS_DRIVE_PREFIX_RE.sub("", str(raw_path or "").strip())
+    return [part for part in re.split(r"[\\/]+", stripped) if part]
+
+
+def has_windows_ads(raw_path: str, *, is_windows: bool | None = None) -> bool:
+    """檢查 Windows 路徑是否包含 NTFS Alternate Data Stream 冒號。"""
+    active = (os.name == "nt") if is_windows is None else is_windows
+    if not active:
+        return False
+    without_drive = _WINDOWS_DRIVE_PREFIX_RE.sub("", str(raw_path or "").strip())
+    return ":" in without_drive
+
+
+def has_windows_reserved_device_name(raw_path: str, *, is_windows: bool | None = None) -> bool:
+    """檢查 Windows 路徑區段是否命中保留裝置名稱（CON、NUL、COM1..9 等）。"""
+    active = (os.name == "nt") if is_windows is None else is_windows
+    if not active:
+        return False
+    for part in _split_raw_path_parts(raw_path):
+        base = part.split(":", 1)[0].rstrip(" .").split(".", 1)[0].lower()
+        if base in _WINDOWS_RESERVED_DEVICE_NAMES:
+            return True
+    return False
+
+
+def has_windows_trailing_dot_or_space(raw_path: str, *, is_windows: bool | None = None) -> bool:
+    """檢查 Windows 路徑區段是否以句點或空白結尾（排除 '.' 與 '..'）。"""
+    active = (os.name == "nt") if is_windows is None else is_windows
+    if not active:
+        return False
+    stripped = _WINDOWS_DRIVE_PREFIX_RE.sub("", str(raw_path or ""))
+    for part in re.split(r"[\\/]+", stripped):
+        if not part or part in (".", ".."):
+            continue
+        if part.endswith((".", " ")):
+            return True
+    return False
 
 
 def is_sensitive_part(part: str) -> bool:
@@ -76,10 +134,21 @@ def validate_safe_path(
     *,
     is_write: bool = False,
 ) -> Path:
-    """解析路徑並驗證是否在安全的工作區內，同時阻擋敏感檔案。"""
+    """解析路徑並驗證是否在安全的工作區內，同時阻擋敏感檔案與 Windows 危險路徑。"""
+    raw_orig = str(requested_path or "")
+    raw = raw_orig.strip()
+    if is_unc_or_device_path(raw):
+        raise ValueError(t("fs_tool.unc_path_blocked", path=raw))
+    if has_windows_ads(raw):
+        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="NTFS ADS", path=raw))
+    if has_windows_reserved_device_name(raw):
+        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="reserved device name", path=raw))
+    if has_windows_trailing_dot_or_space(raw_orig):
+        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="trailing dot or space", path=raw))
+
     try:
         # 使用 strict=False 允許解析尚不存在的檔案路徑
-        target = Path(requested_path).expanduser().resolve(strict=False)
+        target = Path(raw).expanduser().resolve(strict=False)
     except Exception as e:
         raise ValueError(f"無效的路徑格式: {e}")
 
@@ -174,7 +243,8 @@ def classify_fs_write_risk(target: Path, *, cwd: Path | None = None) -> tuple[st
     if len(rel_parts) >= 2 and any(part.startswith(".") for part in rel_parts[:-1]):
         return "elevated", "confirmation.fs_risk_sensitive_file"
 
-    if resolved.name.lower() in _AGENT_CONTROL_FILENAMES:
+    clean_name = resolved.name.split(":", 1)[0].rstrip(" .").lower()
+    if clean_name in _AGENT_CONTROL_FILENAMES:
         return "elevated", "confirmation.fs_risk_sensitive_file"
 
     return "normal", ""

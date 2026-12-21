@@ -535,3 +535,29 @@ def test_rewind_fork_and_share_commands(tmp_path: Path, monkeypatch):
     # 5. /rewind 無快照時溫和提示
     asyncio.run(RewindCommand().execute(ctx, ""))
     assert renderer.message.called
+
+
+def test_hooks_env_scrubs_secrets_and_git_readonly_applies_safe_flags(tmp_path: Path, monkeypatch):
+    """驗證 Hook 子行程剝除敏感環境變數，且唯讀 Git 快照套用安全 -c 覆寫與清理後環境。"""
+    from pocket_agent.core.instructions import _run_git_readonly
+    from pocket_agent.system.constants import SAFE_READONLY_GIT_CONFIG_ARGS
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-hook")
+    monkeypatch.setenv("NPM_TOKEN", "npm-secret-hook")
+    hook_env = hooks_mod._build_hook_env("before_tool", {"tool_name": "read_file"})
+    assert "OPENAI_API_KEY" not in hook_env
+    assert "NPM_TOKEN" not in hook_env
+
+    captured: dict = {}
+
+    def _fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env")
+        return SimpleNamespace(returncode=0, stdout="true\n")
+
+    monkeypatch.setattr("pocket_agent.core.instructions.subprocess.run", _fake_run)
+    res = _run_git_readonly(["rev-parse", "--is-inside-work-tree"], tmp_path, timeout=1.5)
+    assert res == "true"
+    assert captured["cmd"] == ["git", *SAFE_READONLY_GIT_CONFIG_ARGS, "rev-parse", "--is-inside-work-tree"]
+    assert "OPENAI_API_KEY" not in captured["env"]
+    assert "NPM_TOKEN" not in captured["env"]

@@ -621,3 +621,60 @@ def test_list_dir_hides_global_sensitive_clamps_depth_and_guards_symlink_loop(tm
 
         res_bool = call_fs_tool("list_dir", {"path": str(proj), "depth": True}, None, [str(fake_home)])
         assert "[DIR] project/" in res_bool
+
+
+def test_windows_path_guards_ads_reserved_unc_and_control_file_risk(tmp_path: Path):
+    """驗證 UNC、NTFS ADS、保留裝置名、尾端句點防護，且非 Windows 不誤擋合法冒號檔名。"""
+    from pocket_agent.tools.fs_security import (
+        classify_fs_write_risk,
+        has_windows_ads,
+        has_windows_reserved_device_name,
+        has_windows_trailing_dot_or_space,
+        is_unc_or_device_path,
+    )
+
+    assert is_unc_or_device_path(r"\\server\share\file.txt") is True
+    assert is_unc_or_device_path("//server/share/file.txt") is True
+    assert is_unc_or_device_path(r"\\?\C:\temp\a.txt") is True
+
+    assert has_windows_ads(r"C:\proj\AGENTS.md::$DATA", is_windows=True) is True
+    assert has_windows_ads(r"C:\proj\readme.txt:stream", is_windows=True) is True
+    assert has_windows_ads(r"C:\proj\normal.txt", is_windows=True) is False
+    assert has_windows_ads("/tmp/file:with:colon.txt", is_windows=False) is False
+
+    assert has_windows_reserved_device_name(r"C:\proj\CON", is_windows=True) is True
+    assert has_windows_reserved_device_name(r"C:\proj\nul.txt", is_windows=True) is True
+    assert has_windows_reserved_device_name(r"C:\proj\console.py", is_windows=True) is False
+
+    assert has_windows_trailing_dot_or_space(r"C:\proj\AGENTS.md.", is_windows=True) is True
+    assert has_windows_trailing_dot_or_space(r"C:\proj\file ", is_windows=True) is True
+    assert has_windows_trailing_dot_or_space(r"C:\proj\..\a.txt", is_windows=True) is False
+
+    with pytest.raises(ValueError, match="UNC"):
+        _validate_safe_path(r"\\attacker\share\evil.txt", workspace_dirs=[str(tmp_path)])
+
+    # L2 代理控制檔正規化後仍須回傳 elevated
+    assert classify_fs_write_risk(tmp_path / "AGENTS.md::$DATA", cwd=tmp_path)[0] == "elevated"
+    assert classify_fs_write_risk(tmp_path / "AGENTS.md.", cwd=tmp_path)[0] == "elevated"
+
+
+def test_restore_turn_files_skips_symlink_target(tmp_path: Path):
+    """驗證 /rewind 還原時遇目標為符號連結會安全略過。"""
+    from pocket_agent.tools.fs_backup import TurnFileRecord, restore_turn_files
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("original", encoding="utf-8")
+    backup = tmp_path / "backup.txt"
+    backup.write_text("replaced", encoding="utf-8")
+    link = tmp_path / "target_link.txt"
+    try:
+        link.symlink_to(victim)
+    except OSError:
+        pytest.skip("Current OS environment does not allow symlink creation")
+
+    restored, deleted = restore_turn_files(
+        [TurnFileRecord(path=str(link), existed_before=True, backup_path=str(backup))]
+    )
+    assert restored == []
+    assert deleted == []
+    assert victim.read_text(encoding="utf-8") == "original"

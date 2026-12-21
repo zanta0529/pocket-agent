@@ -652,7 +652,10 @@ class ShellToolHandler(ToolHandler):
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
         before_snap = await run_sync(agent.activity.take_workspace_snapshot, agent.workspace_dirs)
         fn = _resolve_callable("call_shell_tool", call_shell_tool)
-        result = await run_sync(fn, name, args, agent.on_confirm)
+        if _callable_accepts_kwarg(fn, "workspace_dirs"):
+            result = await run_sync(fn, name, args, agent.on_confirm, agent.workspace_dirs)
+        else:
+            result = await run_sync(fn, name, args, agent.on_confirm)
         if not isinstance(result, str) or not result.startswith(("[使用者拒絕", "[操作已由使用者取消", "[ERROR]")):
             await run_sync(agent.activity.apply_workspace_diff, before_snap, agent.workspace_dirs)
             dedup = getattr(agent, "_read_dedup", None)

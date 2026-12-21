@@ -10,13 +10,13 @@ import pytest
 from pocket_agent.extensions.mcp import MCPManager
 from pocket_agent.frontend.cli.confirmation import ConfirmationBridge
 from pocket_agent.system.constants import DEFAULT_CLI_TIMEOUT_SEC, MAX_CLI_TIMEOUT_SEC
+from pocket_agent.system.process_containment import JobContainmentConfig, WindowsJobContainment
 from pocket_agent.tools.shell import (
     ShellTerminationStatus,
     _active_sandbox_containers,
     _resolve_timeout_sec,
     _sandbox_cleanup_results,
     _terminate_process_tree,
-    _WindowsJobContainment,
     call_shell_tool,
     interrupt_active_shell_processes,
     scrub_subprocess_env,
@@ -316,8 +316,8 @@ def test_shell_timeout_clamping_and_external_tag_escaping():
 
 
 def test_windows_job_containment_cleanup_is_idempotent_and_thread_safe():
-    """驗證 _WindowsJobContainment.cleanup 在多執行緒並發呼叫時僅關閉一次 Handle。"""
-    containment = _WindowsJobContainment()
+    """驗證 WindowsJobContainment.cleanup 在多執行緒並發呼叫時僅關閉一次 Handle。"""
+    containment = WindowsJobContainment()
     containment._job_handle = 98765
     containment._attached = True
 
@@ -414,3 +414,139 @@ def test_shell_interrupt_during_confirm_prevents_spawn():
         res = call_shell_tool("run_command", {"command": "echo test"}, confirm=fake_confirm)
         assert "指令未建立與執行" in res
         mock_popen.assert_not_called()
+
+
+def test_shell_rejects_unc_and_sensitive_agent_cwd_before_confirm(tmp_path):
+    """驗證 UNC cwd 在確認前且不呼叫 os.path.isdir 的情況下即被拒絕，且封鎖敏感設定目錄。"""
+    called: list[str] = []
+    with (
+        patch("pocket_agent.tools.shell.os.path.isdir", wraps=os.path.isdir) as spy_isdir,
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+    ):
+        res_unc = call_shell_tool(
+            "run_command",
+            {"command": "echo hi", "cwd": r"\\evil-host\share"},
+            confirm=lambda c: called.append(c) or True,
+        )
+        assert not any("evil-host" in str(call) for call in spy_isdir.call_args_list)
+        mock_popen.assert_not_called()
+        assert called == []
+        assert "UNC" in res_unc
+
+    fake_user = tmp_path / ".pocket-agent"
+    fake_sessions = fake_user / "sessions"
+    fake_sessions.mkdir(parents=True)
+    with (
+        patch("pocket_agent.system.paths.user_dir", return_value=fake_user),
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+    ):
+        res_sens = call_shell_tool(
+            "run_command",
+            {"command": "echo hi", "cwd": str(fake_sessions)},
+            confirm=lambda c: called.append(c) or True,
+        )
+        mock_popen.assert_not_called()
+        assert "敏感設定目錄" in res_sens
+
+
+def test_shell_outside_workspace_cwd_forces_single_confirmation(tmp_path):
+    """驗證 cwd 在工作區外時，ConfirmationBridge.confirm_shell(..., force_confirm=True) 禁用自動放行。"""
+    bridge = object.__new__(ConfirmationBridge)
+    captured = []
+    with patch.object(ConfirmationBridge, "__call__", lambda _self, req: captured.append(req) or True):
+        bridge.confirm_shell("git status", "ctx\ngit status", force_confirm=True)
+    assert captured[0].policy.allow_auto_approve is False
+    assert captured[0].policy.allow_allowlist is False
+    assert captured[0].permission_rule is None
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    flags: list[bool] = []
+
+    class ForceRecorder:
+        def __call__(self, _prompt: str) -> bool:
+            return False
+
+        def confirm_shell(self, _command: str, _display_text: str, *, force_confirm: bool = False) -> bool:
+            flags.append(force_confirm)
+            return False
+
+    with patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen:
+        res = call_shell_tool(
+            "run_command",
+            {"command": "git status", "cwd": str(outside_dir)},
+            confirm=ForceRecorder(),
+            workspace_dirs=[str(ws_dir)],
+        )
+        mock_popen.assert_not_called()
+    assert flags == [True]
+    assert "拒絕" in res
+
+
+def test_scrub_subprocess_env_suffixes_url_creds_and_allowlist_mode():
+    """驗證增強黑名單（後綴與 URL 內嵌帳密）、allowlist 最小白名單與無效模式 fail-closed。"""
+    env = {
+        "PATH": "/usr/bin",
+        "NPM_TOKEN": "npm-secret",
+        "DB_PASSWORD": "pw-secret",
+        "CUSTOM_PRIVATE_KEY": "priv-key",
+        "HTTP_PROXY": "http://user:pass@proxy.corp:8080",
+        "HTTPS_PROXY": "http://proxy.corp:8080",
+        "JAVA_HOME": "/opt/jdk",
+        "CUSTOM_ALLOWED": "keep",
+    }
+    scrubbed = scrub_subprocess_env(env, mode="scrub")
+    for blocked in ("NPM_TOKEN", "DB_PASSWORD", "CUSTOM_PRIVATE_KEY", "HTTP_PROXY"):
+        assert blocked not in scrubbed
+    assert scrubbed["HTTPS_PROXY"] == "http://proxy.corp:8080"
+    assert scrubbed["JAVA_HOME"] == "/opt/jdk"
+
+    allowlisted = scrub_subprocess_env(env, extra_allowlist=["CUSTOM_ALLOWED"], mode="allowlist")
+    assert set(allowlisted.keys()) == {"PATH", "CUSTOM_ALLOWED"}
+
+    fallback = scrub_subprocess_env(env, mode="invalid-mode")
+    assert set(fallback.keys()) == {"PATH"}
+
+
+def test_windows_job_containment_applies_limits_and_ui_restrictions():
+    """驗證 WindowsJobContainment 依設定套用記憶體／程序上限與 UI 隔離。"""
+    calls: list[tuple[int, object]] = []
+    fake_win32job = SimpleNamespace(
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=0x2000,
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS=0x0008,
+        JOB_OBJECT_LIMIT_JOB_MEMORY=0x0200,
+        JobObjectExtendedLimitInformation=9,
+        JobObjectBasicUIRestrictions=4,
+        CreateJobObject=lambda *_a: 111,
+        QueryInformationJobObject=lambda *_a: {"BasicLimitInformation": {"LimitFlags": 0}},
+        SetInformationJobObject=lambda _job, cls, info: calls.append((cls, info)),
+        AssignProcessToJobObject=lambda *_a: None,
+    )
+    fake_proc = SimpleNamespace(_handle=222)
+    containment = WindowsJobContainment(
+        config=JobContainmentConfig(memory_limit_bytes=512 * 1024 * 1024, active_process_limit=64, ui_restrictions=True)
+    )
+    with patch.dict(sys.modules, {"win32job": fake_win32job}):
+        containment.attach(fake_proc)  # type: ignore[arg-type]
+
+    assert containment._attached is True
+    ext_info = dict(calls[0][1])  # type: ignore[arg-type]
+    assert ext_info["BasicLimitInformation"]["LimitFlags"] & 0x2000
+    assert ext_info["BasicLimitInformation"]["LimitFlags"] & 0x0008
+    assert ext_info["BasicLimitInformation"]["LimitFlags"] & 0x0200
+    assert ext_info["BasicLimitInformation"]["ActiveProcessLimit"] == 64
+    assert ext_info["JobMemoryLimit"] == 512 * 1024 * 1024
+    assert calls[1][0] == 4
+    assert isinstance(calls[1][1], int) and calls[1][1] > 0
+
+    # 關閉上限與 UI 隔離時僅保留 KILL_ON_JOB_CLOSE
+    calls.clear()
+    minimal = WindowsJobContainment(
+        config=JobContainmentConfig(memory_limit_bytes=None, active_process_limit=None, ui_restrictions=False)
+    )
+    with patch.dict(sys.modules, {"win32job": fake_win32job}):
+        minimal.attach(fake_proc)  # type: ignore[arg-type]
+    assert len(calls) == 1
+    assert calls[0][1]["BasicLimitInformation"]["LimitFlags"] == 0x2000  # type: ignore[index]

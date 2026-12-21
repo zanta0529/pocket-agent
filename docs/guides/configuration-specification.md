@@ -42,6 +42,11 @@ Pocket Agent 採用階層式配置（Layered Configuration），載入優先順�
     "sandbox_image": "pocket-agent-sandbox:python314",
     "sandbox_access": "read-only",
     "sandbox_network": "none",
+    "subprocess_env_mode": "scrub",
+    "subprocess_env_allowlist": [],
+    "local_job_memory_mb": 2048,
+    "local_job_active_processes": 128,
+    "local_job_ui_restrictions": true,
     "auto_learn": false,
     "tool_profile": "auto",
     "edit_policy": "auto",
@@ -91,6 +96,11 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
 | `system.sandbox_image`     | `string`  | `"pocket-agent-sandbox:python314"` | `SANDBOX_IMAGE` | Docker 沙盒映像名稱；需先由使用者建置或提供映像，不存在時拒絕執行，不會回退至本機。 |
 | `system.sandbox_access`    | `string`  | `"read-only"`                  | `SANDBOX_ACCESS`   | Docker 工作區掛載權限：`read-only` 或 `workspace-write`；容器根檔案系統一律唯讀。 |
 | `system.sandbox_network`   | `string`  | `"none"`                       | `SANDBOX_NETWORK`  | Docker 網路：`none` 預設停用網路；`bridge` 明確啟用容器網路。 |
+| `system.subprocess_env_mode` | `string` | `"scrub"` | `POCKET_AGENT_SUBPROCESS_ENV_MODE` | 子行程環境變數清理模式：`scrub`（增強版黑名單，含敏感後綴與 URL 內嵌帳密剝除）或 `allowlist`（最小白名單模式）；無效值採 fail-closed 退回 `allowlist`。詳見 [企業受限環境沙盒強化與第 3 階段擴充藍圖](../architecture/enterprise-sandbox-roadmap.md)。 |
+| `system.subprocess_env_allowlist` | `array` | `[]` | — | 顯式允許傳遞至子行程之環境變數名稱清單（不分大小寫）。 |
+| `system.local_job_memory_mb` | `integer` | `2048` | `POCKET_AGENT_LOCAL_JOB_MEMORY_MB` | Windows 本機 Job Object 記憶體上限（MB）；設為 `0` 表示停用上限。 |
+| `system.local_job_active_processes` | `integer` | `128` | `POCKET_AGENT_LOCAL_JOB_ACTIVE_PROCESSES` | Windows 本機 Job Object 同時活躍程序數上限；設為 `0` 表示停用上限。 |
+| `system.local_job_ui_restrictions` | `boolean` | `true` | `POCKET_AGENT_LOCAL_JOB_UI_RESTRICTIONS` | Windows 本機 Job Object 是否啟用 UI／剪貼簿／桌面隔離限制。 |
 | `system.auto_learn`        | `boolean` | `false`            | `POCKET_AGENT_AUTO_LEARN`       | 是否在對話結束後自動分析萃取共用技能。                                                                    |
 | `system.tool_profile`      | `string`  | `"auto"`           | `POCKET_AGENT_TOOL_PROFILE`     | 工具表面與上下文精簡配置檔（`auto`、`full`、`minimal`、`nano`），亦可用 `/tune` 即時切換。               |
 | `system.edit_policy`       | `string`  | `"auto"`           | `POCKET_AGENT_EDIT_POLICY`      | 檔案編輯確認策略（`auto`、`ask`、`strict`），預設自動放行工作區內一般檔案，亦可用 `/edit-policy` 或 `Shift+Tab` 即時切換。 |

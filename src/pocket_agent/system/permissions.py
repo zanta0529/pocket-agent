@@ -132,11 +132,60 @@ _CAUTION_GIT_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
 )
 
 
-def _normalize_floor_variants(command: str) -> tuple[str, str]:
-    """回傳 (空白正規化字串, 去引號並空白正規化字串)，防止引號拆字繞過底線檢查。"""
+_CAUTION_WINDOWS_LOLBIN_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(r"\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-decode|-encode|-split)", re.IGNORECASE),
+        "certutil download or encoding operation may trigger EDR",
+        "confirmation.lolbin_caution_certutil",
+    ),
+    (
+        re.compile(r"\bbitsadmin(?:\.exe)?\b", re.IGNORECASE),
+        "bitsadmin transfer utility may trigger EDR",
+        "confirmation.lolbin_caution_bitsadmin",
+    ),
+    (
+        re.compile(r"\b(?:mshta|rundll32|regsvr32)(?:\.exe)?\b", re.IGNORECASE),
+        "Windows proxy execution binary (mshta/rundll32/regsvr32) may trigger EDR",
+        "confirmation.lolbin_caution_exec_proxy",
+    ),
+    (
+        re.compile(r"\bschtasks(?:\.exe)?\b|\bsc(?:\.exe)?\s+(?:create|config|delete)\b", re.IGNORECASE),
+        "scheduled task or service modification may trigger EDR",
+        "confirmation.lolbin_caution_persistence",
+    ),
+    (
+        re.compile(r"\breg(?:\.exe)?\s+(?:add|delete|save|export)\b", re.IGNORECASE),
+        "Windows registry modification or export may trigger EDR",
+        "confirmation.lolbin_caution_registry",
+    ),
+    (
+        re.compile(r"\b(?:icacls|takeown)(?:\.exe)?\b", re.IGNORECASE),
+        "Windows ACL or ownership modification may trigger EDR",
+        "confirmation.lolbin_caution_acl",
+    ),
+    (
+        re.compile(r"\b(?:wmic|vssadmin)(?:\.exe)?\b", re.IGNORECASE),
+        "high-risk Windows admin utility (wmic/vssadmin) may trigger EDR",
+        "confirmation.lolbin_caution_admin_tool",
+    ),
+    (
+        re.compile(
+            r"\bnltest(?:\.exe)?\b|\bnet(?:\.exe)?\s+(?:user|localgroup|group)\b"
+            r"|\bwhoami(?:\.exe)?\s+/(?:priv|all)\b",
+            re.IGNORECASE,
+        ),
+        "Windows account or domain reconnaissance command may trigger EDR",
+        "confirmation.lolbin_caution_recon",
+    ),
+)
+
+
+def _normalize_floor_variants(command: str) -> tuple[str, ...]:
+    """回傳多種正規化字串（原空白折疊、去引號、去 cmd.exe '^' 跳脫），防範拆字繞過。"""
     collapsed = " ".join(command.split())
     quote_stripped = " ".join(command.replace('"', "").replace("'", "").split())
-    return collapsed, quote_stripped
+    caret_stripped = " ".join(command.replace('"', "").replace("'", "").replace("^", "").split())
+    return collapsed, quote_stripped, caret_stripped
 
 
 def _match_hard_block(command: str) -> str | None:
@@ -150,6 +199,18 @@ def _match_hard_block(command: str) -> str | None:
 def _match_caution_git(command: str) -> tuple[str, str] | None:
     for variant in _normalize_floor_variants(command):
         for pattern, reason, reason_key in _CAUTION_GIT_PATTERNS:
+            if pattern.search(variant):
+                return reason, reason_key
+    return None
+
+
+def _match_caution_command(command: str) -> tuple[str, str] | None:
+    """比對高風險 Git 或企業 Windows LOLBin 警示指令（皆歸類為 CAUTION）。"""
+    git_match = _match_caution_git(command)
+    if git_match is not None:
+        return git_match
+    for variant in _normalize_floor_variants(command):
+        for pattern, reason, reason_key in _CAUTION_WINDOWS_LOLBIN_PATTERNS:
             if pattern.search(variant):
                 return reason, reason_key
     return None
@@ -332,7 +393,7 @@ def parse_permission_rule(raw: str) -> PermissionRule | None:
 
 def suggest_shell_prefix_rule(command: str) -> str | None:
     """將安全的開發指令泛化為 shell(<prefix> *) 規則，不安全或含重導向字元則回傳精確規則或 None。"""
-    if _match_hard_block(command) or _match_caution_git(command):
+    if _match_hard_block(command) or _match_caution_command(command):
         return None
     if any(ch in command for ch in _DANGEROUS_SHELL_CHARS):
         return None
@@ -543,7 +604,7 @@ def evaluate_shell_permission(
     active_rules = rules if rules is not None else load_permission_rules()
     if any(matches_shell_rule(r, command, allow_unsafe_chars=True) for r in active_rules.get("deny", [])):
         return PermissionDecision.DENY
-    if _match_caution_git(command):
+    if _match_caution_command(command):
         return PermissionDecision.ASK
     if any(matches_shell_rule(r, command, allow_unsafe_chars=True) for r in active_rules.get("ask", [])):
         return PermissionDecision.ASK
@@ -565,7 +626,7 @@ def classify_command_safety(command: str) -> CommandSafetyResult:
     if any(matches_shell_rule(r, command, allow_unsafe_chars=True) for r in rules.get("deny", [])):
         return CommandSafetyResult(CommandVerdict.BLOCKED, "blocked by permissions.json deny rule")
 
-    caution_match = _match_caution_git(command)
+    caution_match = _match_caution_command(command)
     if caution_match:
         reason, reason_key = caution_match
         return CommandSafetyResult(CommandVerdict.CAUTION, reason, reason_key)
@@ -585,7 +646,7 @@ def classify_command_safety(command: str) -> CommandSafetyResult:
 
 def is_command_allowed(command: str) -> bool:
     """檢查指令是否符合白名單（包含嚴格內建與自訂完整比對）"""
-    if _match_hard_block(command) or _match_caution_git(command):
+    if _match_hard_block(command) or _match_caution_command(command):
         return False
 
     if any(char in command for char in _DANGEROUS_SHELL_CHARS):

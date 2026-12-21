@@ -84,10 +84,13 @@ def restore_turn_files(records: list[TurnFileRecord]) -> tuple[list[str], list[s
     deleted: list[str] = []
     for rec in records:
         target = Path(rec.path)
+        if target.is_symlink():
+            log.warning("Time Machine: 目標已為符號連結，基於安全考量略過還原: %s", target)
+            continue
         if rec.existed_before:
             if rec.backup_path:
                 bk = Path(rec.backup_path)
-                if bk.is_file():
+                if bk.is_file() and not bk.is_symlink():
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(bk, target)
                     restored.append(rec.path)

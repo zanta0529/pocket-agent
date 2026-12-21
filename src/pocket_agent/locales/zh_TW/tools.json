@@ -2,6 +2,8 @@
   "fs_tool": {
     "sensitive_path_blocked": "安全限制：禁止存取敏感目錄或檔案 ({part})",
     "sensitive_path_skill_hint": "安全限制：禁止存取敏感目錄或檔案 ({part})。若要讀取技能附屬檔案，請勿將工作區路徑與技能目錄拼接，請直接傳入相對路徑（如 <skill_name>/<subpath>）給 read_file 或 list_dir。",
+    "unc_path_blocked": "安全限制：禁止存取 UNC 或 Windows 裝置路徑 ({path})",
+    "windows_unsafe_path_blocked": "安全限制：偵測到不安全的 Windows 路徑特徵（{reason}）：{path}",
     "dir_not_found": "目錄不存在：{path}",
     "file_not_found": "檔案不存在：{path}",
     "path_not_found": "檔案或目錄不存在：{path}",
@@ -21,6 +23,9 @@
     "empty_command": "沒有提供指令。",
     "security_floor_blocked": "觸發安全底線限制（{reason}），拒絕執行該高風險指令：{command}",
     "invalid_cwd": "工作目錄不存在或不是目錄：{cwd}",
+    "invalid_cwd_unc": "安全限制：禁止將 UNC 或 Windows 裝置路徑作為工作目錄 ({cwd})",
+    "sensitive_cwd_blocked": "安全限制：禁止將 Proxy／Agent 敏感設定目錄作為工作目錄 ({cwd})",
+    "cwd_outside_workspace_notice": "⚠ 工作目錄位於目前授權工作區之外（{cwd}），已強制升級為單次人工確認且禁止自動放行。",
     "invalid_sandbox_mode": "無效或不支援的命令執行模式（{mode}），拒絕執行。",
     "invalid_sandbox_access": "無效的 Docker 沙盒檔案權限（{access}），僅支援 read-only 或 workspace-write。",
     "invalid_sandbox_network": "無效的 Docker 沙盒網路設定（{network}），僅支援 none 或 bridge。",

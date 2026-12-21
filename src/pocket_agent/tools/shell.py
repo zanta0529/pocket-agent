@@ -7,20 +7,21 @@
 """
 
 import functools
+import inspect
 import locale
 import logging
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
 import time
 import uuid
-from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, cast
 
+from pocket_agent.system import paths
 from pocket_agent.system.constants import (
     DEFAULT_CLI_TIMEOUT_SEC,
     DEFAULT_PROCESS_BUFFER_BYTES,
@@ -31,12 +32,29 @@ from pocket_agent.system.constants import (
     DEFAULT_SANDBOX_TMPFS_BYTES,
     DEFAULT_TOOL_OUTPUT_CHARS,
     MAX_CLI_TIMEOUT_SEC,
-    SENSITIVE_ENV_EXACT_KEYS,
-    SENSITIVE_ENV_PREFIXES,
 )
+from pocket_agent.system.env_guard import scrub_subprocess_env as scrub_subprocess_env
 from pocket_agent.system.i18n import t
 from pocket_agent.system.permissions import CommandVerdict, classify_command_safety
-from pocket_agent.tools.fs_security import escape_external_content_tags, extract_refusal_instruction
+from pocket_agent.system.process_containment import (
+    FallbackTreeContainment as _FallbackTreeContainment,
+)
+from pocket_agent.system.process_containment import (
+    ProcessContainmentStrategy as _ProcessContainmentStrategy,
+)
+from pocket_agent.system.process_containment import (
+    ShellTerminationStatus as ShellTerminationStatus,
+)
+from pocket_agent.system.process_containment import (
+    create_containment_strategy as _create_containment_strategy,
+)
+from pocket_agent.tools.fs_security import (
+    _ALLOWED_GLOBAL_SUBDIRS,
+    escape_external_content_tags,
+    extract_refusal_instruction,
+    has_windows_ads,
+    is_unc_or_device_path,
+)
 
 log = logging.getLogger("pocket-agent")
 
@@ -145,38 +163,13 @@ def is_shell_tool(name: str) -> bool:
     return name == "run_command"
 
 
-def scrub_subprocess_env(
-    base_env: dict[str, str] | None = None,
-    *,
-    extra_allowlist: list[str] | tuple[str, ...] | None = None,
-) -> dict[str, str]:
-    """複製環境變數並剝除主程序之敏感 API Key／憑證（不分大小寫），避免子行程無意繼承洩漏。"""
-    env = dict(base_env if base_env is not None else os.environ)
-    allow_upper: set[str] = {str(k).strip().upper() for k in (extra_allowlist or ()) if str(k).strip()}
-    try:
-        from pocket_agent.system.config import config
-
-        cfg_allow = config.get("system.subprocess_env_allowlist", [])
-        if isinstance(cfg_allow, (list, tuple)):
-            allow_upper.update(str(k).strip().upper() for k in cfg_allow if str(k).strip())
-    except Exception:
-        pass
-
-    for key in list(env.keys()):
-        key_upper = key.upper()
-        if key_upper in allow_upper:
-            continue
-        if key_upper in SENSITIVE_ENV_EXACT_KEYS or key_upper.startswith(SENSITIVE_ENV_PREFIXES):
-            env.pop(key, None)
-    return env
-
-
 @dataclass(frozen=True)
 class ShellConfirmationContext:
     """Shell 確認資料：原始命令供權限評估，顯示文字供使用者審閱。"""
 
     raw_command: str
     display_text: str
+    cwd_outside_workspace: bool = False
 
 
 class ShellConfirmationHandler(Protocol):
@@ -188,222 +181,6 @@ class ShellConfirmationHandler(Protocol):
 
 
 _ShellConfirmCallback = Callable[[str], Any] | ShellConfirmationHandler
-
-
-@dataclass(frozen=True)
-class ShellTerminationStatus:
-    """子行程終止與程序樹清理結果契約。"""
-
-    exited: bool
-    tree_cleanup_confirmed: bool
-    output_complete: bool
-    backend: str
-    detail: str = ""
-
-
-class _ProcessContainmentStrategy(ABC):
-    """子行程生命週期圍堵與樹狀終止策略介面。"""
-
-    @abstractmethod
-    def attach(self, proc: subprocess.Popen) -> None:
-        """將已啟動的子行程綁定至圍堵機制。"""
-
-    @abstractmethod
-    def terminate(
-        self,
-        proc: subprocess.Popen,
-        timeout: float = 0.5,
-        *,
-        output_complete: bool = False,
-    ) -> ShellTerminationStatus:
-        """終止子行程與其後代，並回傳可驗證的清理狀態。"""
-
-    def cleanup(self) -> None:
-        """釋放策略持有的作業系統資源控制代碼。"""
-
-
-class _FallbackTreeContainment(_ProcessContainmentStrategy):
-    """預設跨平台行程樹終止策略（Windows taskkill / POSIX process group）。"""
-
-    def attach(self, proc: subprocess.Popen) -> None:
-        return None
-
-    def terminate(
-        self,
-        proc: subprocess.Popen,
-        timeout: float = 0.5,
-        *,
-        output_complete: bool = False,
-    ) -> ShellTerminationStatus:
-        if sys.platform == "win32":
-            try:
-                res = subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=timeout,
-                )
-                exited = proc.poll() is not None
-                if res.returncode == 0 and exited:
-                    return ShellTerminationStatus(
-                        exited=True,
-                        tree_cleanup_confirmed=True,
-                        output_complete=output_complete,
-                        backend="taskkill",
-                    )
-                if not exited:
-                    proc.kill()
-                    exited = proc.poll() is not None
-                return ShellTerminationStatus(
-                    exited=exited,
-                    tree_cleanup_confirmed=False,
-                    output_complete=output_complete,
-                    backend="taskkill_fallback",
-                    detail=f"taskkill rc={res.returncode}",
-                )
-            except Exception as e:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                return ShellTerminationStatus(
-                    exited=proc.poll() is not None,
-                    tree_cleanup_confirmed=False,
-                    output_complete=output_complete,
-                    backend="proc_kill_fallback",
-                    detail=str(e),
-                )
-
-        try:
-            pgid = os.getpgid(proc.pid)
-            os.killpg(pgid, signal.SIGTERM)
-            t0 = time.monotonic()
-            while time.monotonic() - t0 < timeout:
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.05)
-            if proc.poll() is None:
-                os.killpg(pgid, signal.SIGKILL)
-            exited = proc.poll() is not None
-            return ShellTerminationStatus(
-                exited=exited,
-                tree_cleanup_confirmed=exited,
-                output_complete=output_complete,
-                backend="posix_pgid",
-            )
-        except ProcessLookupError:
-            return ShellTerminationStatus(
-                exited=True,
-                tree_cleanup_confirmed=True,
-                output_complete=output_complete,
-                backend="posix_pgid",
-            )
-        except Exception as e:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-            return ShellTerminationStatus(
-                exited=proc.poll() is not None,
-                tree_cleanup_confirmed=False,
-                output_complete=output_complete,
-                backend="proc_kill_fallback",
-                detail=str(e),
-            )
-
-
-class _WindowsJobContainment(_ProcessContainmentStrategy):
-    """Windows Job Object 行程生命週期管理（僅負責行程樹清理，非檔案或網路沙盒）。"""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._job_handle: Any = None
-        self._attached = False
-        self._fallback = _FallbackTreeContainment()
-
-    def attach(self, proc: subprocess.Popen) -> None:
-        raw_handle = getattr(proc, "_handle", None)
-        if not isinstance(raw_handle, int) or raw_handle <= 0:
-            return
-        try:
-            import win32job
-
-            job = win32job.CreateJobObject(None, "")
-            info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
-            win32job.AssignProcessToJobObject(job, raw_handle)
-            with self._lock:
-                self._job_handle = job
-                self._attached = True
-        except Exception as e:
-            log.debug("Windows Job Object 綁定失敗，將降級至 taskkill：%s", e)
-            self.cleanup()
-
-    def terminate(
-        self,
-        proc: subprocess.Popen,
-        timeout: float = 0.5,
-        *,
-        output_complete: bool = False,
-    ) -> ShellTerminationStatus:
-        with self._lock:
-            job_handle = self._job_handle
-            attached = self._attached
-        if not attached or job_handle is None:
-            return self._fallback.terminate(proc, timeout=timeout, output_complete=output_complete)
-        try:
-            import win32job
-
-            win32job.TerminateJobObject(job_handle, 1)
-            t0 = time.monotonic()
-            while time.monotonic() - t0 < timeout:
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.02)
-            exited = proc.poll() is not None
-            return ShellTerminationStatus(
-                exited=exited,
-                tree_cleanup_confirmed=exited,
-                output_complete=output_complete,
-                backend="win32_job",
-            )
-        except Exception as e:
-            fb = self._fallback.terminate(proc, timeout=timeout, output_complete=output_complete)
-            return ShellTerminationStatus(
-                exited=fb.exited,
-                tree_cleanup_confirmed=fb.tree_cleanup_confirmed,
-                output_complete=output_complete,
-                backend=f"win32_job->{fb.backend}",
-                detail=str(e),
-            )
-        finally:
-            self.cleanup()
-
-    def cleanup(self) -> None:
-        with self._lock:
-            handle = self._job_handle
-            self._job_handle = None
-            self._attached = False
-        if handle is not None:
-            try:
-                import win32api
-
-                win32api.CloseHandle(handle)
-            except Exception:
-                pass
-
-
-def _create_containment_strategy() -> _ProcessContainmentStrategy:
-    """依作業系統與 pywin32 可用性建立行程圍堵策略（Factory）。"""
-    if sys.platform == "win32":
-        try:
-            import win32job  # noqa: F401
-
-            return _WindowsJobContainment()
-        except ImportError:
-            pass
-    return _FallbackTreeContainment()
 
 
 _active_shell_procs: set[subprocess.Popen] = set()
@@ -520,6 +297,14 @@ def interrupt_active_shell_processes() -> int:
     return count
 
 
+def _method_accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except TypeError, ValueError:
+        return False
+    return kwarg_name in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
 def _evaluate_shell_confirmation(
     confirm: _ShellConfirmCallback | None,
     confirm_prompt: str | ShellConfirmationContext,
@@ -532,10 +317,20 @@ def _evaluate_shell_confirmation(
                 confirm_shell = getattr(type(confirm), "confirm_shell", None)
                 if callable(confirm_shell):
                     contextual_confirm = cast(ShellConfirmationHandler, confirm)
-                    allowed = contextual_confirm.confirm_shell(
-                        confirm_prompt.raw_command,
-                        confirm_prompt.display_text,
-                    )
+                    if confirm_prompt.cwd_outside_workspace and _method_accepts_kwarg(
+                        contextual_confirm.confirm_shell,
+                        "force_confirm",
+                    ):
+                        allowed = contextual_confirm.confirm_shell(  # type: ignore[call-arg]
+                            confirm_prompt.raw_command,
+                            confirm_prompt.display_text,
+                            force_confirm=True,
+                        )
+                    else:
+                        allowed = contextual_confirm.confirm_shell(
+                            confirm_prompt.raw_command,
+                            confirm_prompt.display_text,
+                        )
                 else:
                     allowed = confirm(confirm_prompt.raw_command)
             else:
@@ -711,7 +506,46 @@ def _create_execution_plan(command: str, cwd: str | None) -> ShellExecutionPlan:
     return builder(command, cwd, config)
 
 
-def call_shell_tool(name: str, args: dict, confirm: _ShellConfirmCallback | None = None) -> str:
+def _is_sensitive_agent_cwd(target_dir: Path) -> bool:
+    """檢查目標工作目錄是否位於 ~/.pocket-agent 敏感保護區域內。"""
+    try:
+        global_user_dir = paths.user_dir().resolve()
+    except Exception:
+        return False
+    if not target_dir.is_relative_to(global_user_dir):
+        return False
+    rel = target_dir.relative_to(global_user_dir)
+    if not rel.parts:
+        return True
+    return rel.parts[0].lower() not in _ALLOWED_GLOBAL_SUBDIRS
+
+
+def _is_cwd_within_workspaces(target_dir: Path, workspace_dirs: list[str] | None = None) -> bool:
+    """檢查目標工作目錄是否位於目前 CWD、授權之 /add-dir 或會話暫存區內。"""
+    roots: list[Path] = []
+    try:
+        roots.append(Path.cwd().resolve())
+    except Exception:
+        pass
+    try:
+        roots.append(paths.scratch_dir().resolve(strict=False))
+    except Exception:
+        pass
+    if workspace_dirs:
+        for wd in workspace_dirs:
+            try:
+                roots.append(Path(wd).expanduser().resolve())
+            except Exception:
+                continue
+    return any(target_dir.is_relative_to(root) for root in roots)
+
+
+def call_shell_tool(
+    name: str,
+    args: dict,
+    confirm: _ShellConfirmCallback | None = None,
+    workspace_dirs: list[str] | None = None,
+) -> str:
     """執行指令並回傳結果字串。confirm(command) 回傳 False 時拒絕執行。
 
     這是阻塞呼叫，core 端請用 asyncio.to_thread 包起來跑。
@@ -726,9 +560,21 @@ def call_shell_tool(name: str, args: dict, confirm: _ShellConfirmCallback | None
         return f"[ERROR] {t('shell_tool.security_floor_blocked', reason=safety.reason, command=command)}"
 
     cwd = args.get("cwd") or None
-    if cwd and not os.path.isdir(cwd):
-        return f"[ERROR] {t('shell_tool.invalid_cwd', cwd=cwd)}"
+    if cwd:
+        raw_cwd = str(cwd).strip()
+        if is_unc_or_device_path(raw_cwd):
+            return f"[ERROR] {t('shell_tool.invalid_cwd_unc', cwd=cwd)}"
+        if has_windows_ads(raw_cwd):
+            return f"[ERROR] {t('shell_tool.invalid_cwd', cwd=cwd)}"
+        if not os.path.isdir(raw_cwd):
+            return f"[ERROR] {t('shell_tool.invalid_cwd', cwd=cwd)}"
+        cwd = raw_cwd
+
     host_cwd = os.path.realpath(cwd or os.getcwd())
+    host_cwd_path = Path(host_cwd).resolve(strict=False)
+    if _is_sensitive_agent_cwd(host_cwd_path):
+        return f"[ERROR] {t('shell_tool.sensitive_cwd_blocked', cwd=host_cwd)}"
+    cwd_outside_ws = not _is_cwd_within_workspaces(host_cwd_path, workspace_dirs)
 
     try:
         execution_plan = _create_execution_plan(command, cwd)
@@ -759,11 +605,22 @@ def call_shell_tool(name: str, args: dict, confirm: _ShellConfirmCallback | None
         access=t(access_key),
         network=t(network_key),
     )
+    if cwd_outside_ws:
+        context += f"\n{t('shell_tool.cwd_outside_workspace_notice', cwd=host_cwd)}"
     display_command = command
     if safety.verdict == CommandVerdict.CAUTION:
         localized_reason = t(safety.reason_key) if safety.reason_key else safety.reason
-        display_command = t("confirmation.git_caution_banner", reason=localized_reason, command=command)
-    confirm_prompt = ShellConfirmationContext(command, f"{context}\n{display_command}")
+        banner_key = (
+            "confirmation.lolbin_caution_banner"
+            if safety.reason_key.startswith("confirmation.lolbin_")
+            else "confirmation.git_caution_banner"
+        )
+        display_command = t(banner_key, reason=localized_reason, command=command)
+    confirm_prompt = ShellConfirmationContext(
+        command,
+        f"{context}\n{display_command}",
+        cwd_outside_workspace=cwd_outside_ws,
+    )
 
     start_generation = _shell_cancel_generation
     refusal = _evaluate_shell_confirmation(confirm, confirm_prompt, start_generation)

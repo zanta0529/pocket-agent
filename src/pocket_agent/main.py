@@ -10,18 +10,39 @@ import click
 
 from pocket_agent.system.compat import setup_asyncio_policy
 from pocket_agent.system.env_guard import load_safe_dotenv
-from pocket_agent.system.paths import env_path
+from pocket_agent.system.paths import bundle_dir, env_path
+
+
+def _resolve_allowed_internal_mcp_script(raw_script: str) -> Path | None:
+    """僅允許執行隨附於 bundle_dir()/mcp_servers 內的 Python MCP 腳本（防範 LOLBin）。"""
+    if not raw_script or not str(raw_script).lower().endswith(".py"):
+        return None
+    try:
+        mcp_root = (bundle_dir() / "mcp_servers").resolve(strict=False)
+        target = Path(raw_script).resolve(strict=False)
+        if not target.is_relative_to(mcp_root) or not target.is_file():
+            return None
+        return target
+    except Exception:
+        return None
+
 
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "--internal-mcp-server":
-        _script = sys.argv[2]
-        sys.argv = [_script, *sys.argv[3:]]
-        runpy.run_path(_script, run_name="__main__")
+        _allowed = _resolve_allowed_internal_mcp_script(sys.argv[2])
+        if _allowed is None:
+            print(f"[ERROR] Refused to execute unauthorized internal MCP script: {sys.argv[2]}", file=sys.stderr)
+            raise SystemExit(1)
+        sys.argv = [str(_allowed), *sys.argv[3:]]
+        runpy.run_path(str(_allowed), run_name="__main__")
         raise SystemExit(0)
     elif len(sys.argv) >= 2 and sys.argv[1].endswith(".py") and Path(sys.argv[1]).is_file():
-        _script = str(Path(sys.argv[1]).resolve())
-        sys.argv = [_script, *sys.argv[2:]]
-        runpy.run_path(_script, run_name="__main__")
+        _allowed = _resolve_allowed_internal_mcp_script(sys.argv[1])
+        if _allowed is None:
+            print(f"[ERROR] Refused to execute unauthorized script: {sys.argv[1]}", file=sys.stderr)
+            raise SystemExit(1)
+        sys.argv = [str(_allowed), *sys.argv[2:]]
+        runpy.run_path(str(_allowed), run_name="__main__")
         raise SystemExit(0)
 
 setup_asyncio_policy()
