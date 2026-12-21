@@ -550,3 +550,161 @@ def test_windows_job_containment_applies_limits_and_ui_restrictions():
         minimal.attach(fake_proc)  # type: ignore[arg-type]
     assert len(calls) == 1
     assert calls[0][1]["BasicLimitInformation"]["LimitFlags"] == 0x2000  # type: ignore[index]
+
+
+def test_win_low_il_env_and_cmd_line_redirection(tmp_path):
+    """驗證 build_low_il_env 與 build_cmd_command_line 正確重導向暫存與 pytest 快取。"""
+    from pocket_agent.system.win_low_il import build_cmd_command_line, build_low_il_env
+
+    sandbox_tmp = tmp_path / "sandbox with spaces"
+    env = build_low_il_env({"PATH": "C:\\Windows", "PYTEST_ADDOPTS": "-q"}, sandbox_tmp)
+    assert env["TEMP"] == str(sandbox_tmp)
+    assert env["TMP"] == str(sandbox_tmp)
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert env["RUFF_CACHE_DIR"] == str(sandbox_tmp / "ruff_cache")
+    assert env["MYPY_CACHE_DIR"] == str(sandbox_tmp / "mypy_cache")
+    assert env["PYTEST_ADDOPTS"].startswith("-q -o ")
+    assert f"cache_dir={(sandbox_tmp / 'pytest_cache').as_posix()}" in env["PYTEST_ADDOPTS"]
+    assert f"--basetemp={(sandbox_tmp / 'basetemp').as_posix()}" in env["PYTEST_ADDOPTS"]
+
+    exe, cmdline = build_cmd_command_line('echo "hello"', comspec=r"C:\Windows\System32\cmd.exe")
+    assert exe == r"C:\Windows\System32\cmd.exe"
+    assert cmdline == r'"C:\Windows\System32\cmd.exe" /d /s /c "echo "hello""'
+
+
+def test_win_low_il_fails_closed_on_non_windows(monkeypatch):
+    """驗證非 Windows 平台啟用 win-low-il 會於確認前拒絕且不執行子行程。"""
+    monkeypatch.setattr("pocket_agent.tools.shell.sys.platform", "linux")
+    called: list[str] = []
+    with (
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+        patch.dict(os.environ, {"USE_SANDBOX": "win-low-il"}),
+    ):
+        res = call_shell_tool("run_command", {"command": "echo hi"}, confirm=lambda c: called.append(c) or True)
+        mock_popen.assert_not_called()
+    assert called == []
+    assert res.startswith("[ERROR]")
+
+
+def test_win_low_il_confirm_context_and_fail_closed_no_fallback(tmp_path, monkeypatch):
+    """驗證 win-low-il 確認文字誠實、啟動失敗不退回本機、且 attach 先於 resume。"""
+    if sys.platform != "win32":
+        pytest.skip("win-low-il execution plan requires Windows")
+
+    fake_tmp = tmp_path / "sb_tmp"
+    fake_tmp.mkdir()
+    cleaned: list[object] = []
+    confirmations: list[str] = []
+
+    class _Recorder:
+        def __call__(self, prompt: str) -> bool:
+            confirmations.append(prompt)
+            return True
+
+        def confirm_shell(self, _cmd: str, display_text: str, *, force_confirm: bool = False) -> bool:
+            assert force_confirm is False
+            confirmations.append(display_text)
+            return True
+
+    # 1. spawn 失敗絕不退回 subprocess.Popen，且會清理 sandbox_tmp
+    with (
+        patch.dict(os.environ, {"USE_SANDBOX": "win-low-il"}),
+        patch("pocket_agent.tools.shell.prepare_low_il_sandbox_tmp", return_value=fake_tmp),
+        patch("pocket_agent.tools.shell.cleanup_low_il_sandbox_tmp", side_effect=cleaned.append),
+        patch("pocket_agent.tools.shell.spawn_low_il_process", side_effect=OSError("token failed")),
+        patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
+    ):
+        res_err = call_shell_tool("run_command", {"command": "echo hi"}, confirm=_Recorder())
+        mock_popen.assert_not_called()
+    assert res_err.startswith("[ERROR]")
+    assert "Windows Low-IL" in confirmations[0]
+    assert "核心唯讀" in confirmations[0]
+    assert "宿主網路" in confirmations[0]
+    assert cleaned == [fake_tmp]
+
+    # 2. 成功路徑：attach 必須先於 resume，結束後清理 sandbox_tmp
+    order: list[str] = []
+
+    class _FakeLowProc:
+        def __init__(self):
+            self.pid = 4321
+            self._handle = 99
+            self.stdout = io.BytesIO(b"low-il ok\n")
+            self.returncode = 0
+
+        def resume(self):
+            order.append("resume")
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+        def kill(self):
+            pass
+
+        def close(self):
+            order.append("close")
+
+    class _FakeStrategy:
+        def attach(self, _proc):
+            order.append("attach")
+
+        def terminate(self, _proc, timeout=0.5, *, output_complete=False):
+            return ShellTerminationStatus(True, True, output_complete, "fake")
+
+        def cleanup(self):
+            order.append("strat_cleanup")
+
+    cleaned.clear()
+    with (
+        patch.dict(os.environ, {"USE_SANDBOX": "win-low-il"}),
+        patch("pocket_agent.tools.shell.prepare_low_il_sandbox_tmp", return_value=fake_tmp),
+        patch("pocket_agent.tools.shell.cleanup_low_il_sandbox_tmp", side_effect=cleaned.append),
+        patch("pocket_agent.tools.shell.spawn_low_il_process", return_value=_FakeLowProc()),
+        patch("pocket_agent.tools.shell._create_containment_strategy", return_value=_FakeStrategy()),
+    ):
+        res_ok = call_shell_tool("run_command", {"command": "echo hi"}, confirm=lambda _: True)
+    assert "low-il ok" in res_ok
+    assert order.index("attach") < order.index("resume")
+    assert cleaned == [fake_tmp]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Low-IL kernel test")
+def test_win_low_il_real_kernel_blocks_workspace_write_and_allows_temp(tmp_path):
+    """實機驗證 Windows Low-IL 核心強制阻擋寫入工作區，同時允許寫入隔離 TEMP 與 pytest 重導向。"""
+    target_blocked = tmp_path / "should_fail.txt"
+    code = (
+        "import os, pathlib; "
+        "p = pathlib.Path(os.environ['TARGET_BLOCKED']); "
+        "blocked = False\n"
+        "try:\n"
+        "    p.write_text('x', encoding='utf-8')\n"
+        "except PermissionError:\n"
+        "    blocked = True\n"
+        "tp = pathlib.Path(os.environ['TEMP']) / 'ok.txt'\n"
+        "tp.write_text('ok', encoding='utf-8')\n"
+        "print('BLOCKED=' + str(blocked))\n"
+        "print('TEMP_OK=' + str(tp.is_file()))\n"
+        "print('PYC=' + os.environ.get('PYTHONDONTWRITEBYTECODE', ''))\n"
+        "print('PYTEST_CACHE=' + str('cache_dir=' in os.environ.get('PYTEST_ADDOPTS', '')))\n"
+    )
+    script = tmp_path / "probe.py"
+    script.write_text(code, encoding="utf-8")
+    with patch.dict(
+        os.environ,
+        {"USE_SANDBOX": "win-low-il", "TARGET_BLOCKED": str(target_blocked)},
+    ):
+        res = call_shell_tool(
+            "run_command",
+            {"command": f'"{sys.executable}" "{script}"', "cwd": str(tmp_path)},
+            confirm=lambda _: True,
+            workspace_dirs=[str(tmp_path)],
+        )
+    assert "exit code: 0" in res, res
+    assert "BLOCKED=True" in res, res
+    assert "TEMP_OK=True" in res, res
+    assert "PYC=1" in res, res
+    assert "PYTEST_CACHE=True" in res, res
+    assert not target_blocked.exists()
