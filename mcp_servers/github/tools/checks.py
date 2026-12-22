@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 import httpx
 
-from mcp_servers._shared import validate_positive_int
+from mcp_servers._shared import t, validate_positive_int
 from mcp_servers.github import client as gh_client
 from mcp_servers.github import helpers, security
 
@@ -551,12 +551,11 @@ async def github_get_workflow_job_logs(
             "無法取得 Workflow Job 日誌",
             active_token=active_token,
         )
-        if (
-            isinstance(exc, httpx.HTTPStatusError)
-            and exc.response.status_code == 403
-            and "Rate Limit Exceeded" not in err_msg
-        ):
-            err_msg += " 請確認 Token 具備 Actions: Read 權限。"
+        if isinstance(exc, httpx.HTTPStatusError):
+            if exc.response.status_code == 403 and "Rate Limit Exceeded" not in err_msg:
+                err_msg += " 請確認 Token 具備 Actions: Read 權限。"
+            elif exc.response.status_code == 404:
+                err_msg += " " + t("github_mcp.job_logs_404_hint")
         return err_msg
 
 

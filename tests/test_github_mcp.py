@@ -1761,6 +1761,27 @@ def test_github_get_workflow_job_logs_http_errors_and_sas_redaction(monkeypatch,
     assert "[CONN_AUTH]" in out_401
     assert gh_client.CREDS_CACHE.get("GITHUB_TOKEN") == ""
 
+    from pocket_agent.system.i18n import set_locale
+
+    cm_404_zh, _ = _mock_http_client(json_data={"message": "Not Found"}, status_code=404)
+    set_locale("zh_TW")
+    with patch("mcp_servers.github.client.create_http_client", return_value=cm_404_zh):
+        out_404_zh = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 85))
+    assert out_404_zh.startswith("[ERROR]")
+    assert "in_progress／queued" in out_404_zh
+    assert "github_get_workflow_run_jobs" in out_404_zh
+
+    cm_404_en, _ = _mock_http_client(json_data={"message": "Not Found"}, status_code=404)
+    set_locale("en_US")
+    try:
+        with patch("mcp_servers.github.client.create_http_client", return_value=cm_404_en):
+            out_404_en = asyncio.run(github_mcp.github_get_workflow_job_logs("octocat", "hello", 86))
+    finally:
+        set_locale("zh_TW")
+    assert out_404_en.startswith("[ERROR]")
+    assert "in_progress/queued" in out_404_en
+    assert "github_get_workflow_run_jobs" in out_404_en
+
     def sas_error_handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.github.com":
             return httpx.Response(

@@ -785,3 +785,47 @@ def test_notion_default_description_and_example_yaml():
     assert isinstance(parsed, dict)
     assert "https://mcp.notion.com/mcp" in raw_text
     assert "mcp__notion__notion-search" in raw_text
+
+
+def test_resolve_canonical_tool_name_unique_and_ambiguous_fail_closed():
+    """唯一符合 original_name 的短名正規化為標準全名；多伺服器撞名維持原狀（fail-closed）。"""
+    mgr = MCPManager()
+    gh_session = MagicMock()
+    gh_session.list_tools = AsyncMock(
+        return_value=SimpleNamespace(
+            tools=[
+                SimpleNamespace(
+                    name="github_get_repo",
+                    description="Get repo",
+                    inputSchema={"type": "object", "properties": {}},
+                ),
+                SimpleNamespace(
+                    name="shared_ping",
+                    description="Ping",
+                    inputSchema={"type": "object", "properties": {}},
+                ),
+            ]
+        )
+    )
+    other_session = MagicMock()
+    other_session.list_tools = AsyncMock(
+        return_value=SimpleNamespace(
+            tools=[
+                SimpleNamespace(
+                    name="shared_ping",
+                    description="Ping 2",
+                    inputSchema={"type": "object", "properties": {}},
+                ),
+            ]
+        )
+    )
+    asyncio.run(mgr._register_tools("my.github", gh_session, inject={}))
+    asyncio.run(mgr._register_tools("other", other_session, inject={}))
+
+    assert mgr.resolve_canonical_tool_name("mcp__my_github__github_get_repo") == "mcp__my_github__github_get_repo"
+    assert mgr.resolve_canonical_tool_name("mcp__my.github__github_get_repo") == "mcp__my_github__github_get_repo"
+    assert mgr.resolve_canonical_tool_name("github_get_repo") == "mcp__my_github__github_get_repo"
+    # 多伺服器同名衝突 -> fail-closed，原樣回傳短名
+    assert mgr.resolve_canonical_tool_name("shared_ping") == "shared_ping"
+    assert mgr.resolve_canonical_tool_name("unknown_tool") == "unknown_tool"
+    assert mgr.resolve_canonical_tool_name("") == ""

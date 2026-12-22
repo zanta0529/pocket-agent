@@ -65,11 +65,12 @@ from pocket_agent.core.tool_catalog import (
     is_readonly_subagent,
     needs_mcp_confirm,
     readonly_safe_tool_set,
+    resolve_mcp_tool_name,
     resolve_planner_subagent_tools,
     resolve_readonly_subagent_tools,
 )
 from pocket_agent.core.tool_profiles import ToolProfileSpec, normalize_tool_profile, resolve_tool_profile
-from pocket_agent.core.tool_registry import default_tool_registry
+from pocket_agent.core.tool_registry import McpToolHandler, default_tool_registry
 from pocket_agent.core.turn_loop import TurnLoopRunner
 from pocket_agent.engines.base import (
     BaseEngine,
@@ -1239,11 +1240,12 @@ class Agent:
     def _is_parallel_safe_tool(self, name: str, args: dict) -> bool:
         """判斷工具呼叫是否為無副作用且免互動確認的唯讀操作，可安全並行執行。"""
         handler = default_tool_registry.resolve(name)
-        if name not in getattr(self, "_safe_read_tools", set()) and not getattr(
+        lookup_name = resolve_mcp_tool_name(self, name) if isinstance(handler, McpToolHandler) else name
+        if lookup_name not in getattr(self, "_safe_read_tools", set()) and not getattr(
             handler, "allows_dynamic_parallel_safe", False
         ):
             return False
-        return handler.is_parallel_safe(name, args, self)
+        return handler.is_parallel_safe(lookup_name, args, self)
 
     async def _execute_safe_read_io(self, name: str, args: dict) -> str:
         """執行單一唯讀工具的實際 I/O，供平行派發批次呼叫。"""

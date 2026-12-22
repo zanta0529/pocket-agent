@@ -953,6 +953,29 @@ class MCPManager:
             conn_args["ssh_password"] = resolved.get("RHEL_SSH_KEY_PASSPHRASE", "")
         return conn_args, pending_saves
 
+    def resolve_canonical_tool_name(self, tool_name: str) -> str:
+        """將 MCP 工具名稱正規化為已註冊的唯一標準全名（mcp__<server>__<tool>）。
+
+        若為已註冊全名直接回傳；若為無前綴短名，僅於恰好唯一對應單一已掛載 MCP 工具時
+        解析為標準全名，避免多伺服器同名衝突時放寬確認或權限邊界（fail-closed）。
+        """
+        if not isinstance(tool_name, str) or not tool_name:
+            return ""
+        if tool_name in self._tools:
+            return tool_name
+        s_name, t_name = parse_mcp_tool_name(tool_name)
+        if s_name is not None:
+            for e in self._tools.values():
+                if (e.original_name == t_name or e.name == t_name) and (
+                    e.server_name == s_name or normalize_mcp_server_name(e.server_name) == s_name
+                ):
+                    return e.name
+            return tool_name
+        matches = [e.name for e in self._tools.values() if e.original_name == tool_name]
+        if len(matches) == 1:
+            return matches[0]
+        return tool_name
+
     def find_entry(self, tool_name: str) -> ToolEntry | None:
         """尋找工具 entry，支援前綴名稱（mcp__<server>__<tool>）與原始名稱。"""
         entry = self._tools.get(tool_name)

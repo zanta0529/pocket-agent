@@ -22,7 +22,7 @@ from pocket_agent.core.subagents import (
     is_background_subagent_tool,
     is_subagent_tool,
 )
-from pocket_agent.core.tool_catalog import format_mcp_tool_preview
+from pocket_agent.core.tool_catalog import format_mcp_tool_preview, resolve_mcp_tool_name
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.extensions.skills import call_skill_tool, is_skill_tool
 from pocket_agent.system.constants import (
@@ -889,22 +889,24 @@ class McpToolHandler(ToolHandler):
         return not agent._needs_mcp_confirm(name, args)
 
     def is_sensitive(self, name: str, agent: Any) -> bool:
+        canonical_name = resolve_mcp_tool_name(agent, name)
         if hasattr(agent, "mcp") and hasattr(agent.mcp, "is_sensitive_tool"):
-            return bool(agent.mcp.is_sensitive_tool(name))
-        _, raw_name = parse_mcp_tool_name(name)
+            return bool(agent.mcp.is_sensitive_tool(canonical_name))
+        _, raw_name = parse_mcp_tool_name(canonical_name)
         return raw_name.startswith(("rhel_", "win_", "mysql_", "mssql_"))
 
     async def execute(self, name: str, args: dict, call_id: str, agent: Any) -> ToolExecutionResult:
-        server_name, raw_name = parse_mcp_tool_name(name)
+        canonical_name = resolve_mcp_tool_name(agent, name)
+        server_name, raw_name = parse_mcp_tool_name(canonical_name)
         if evaluate_mcp_permission(server_name, raw_name) == PermissionDecision.DENY:
             return ToolExecutionResult(
-                output=f"[ERROR] 權限規則已拒絕執行 MCP 工具 {name}（符合 permissions.json deny 規則）。",
+                output=f"[ERROR] 權限規則已拒絕執行 MCP 工具 {canonical_name}（符合 permissions.json deny 規則）。",
                 short_circuit=True,
             )
-        if agent._needs_mcp_confirm(name, args):
+        if agent._needs_mcp_confirm(canonical_name, args):
             if agent.on_confirm is None:
-                raise RuntimeError(f"缺乏使用者確認機制，拒絕執行 MCP 工具 {name}")
-            ok = await run_sync(agent.on_confirm, name, args)
+                raise RuntimeError(f"缺乏使用者確認機制，拒絕執行 MCP 工具 {canonical_name}")
+            ok = await run_sync(agent.on_confirm, canonical_name, args)
             if isinstance(ok, str) and ok.strip():
                 result = (
                     f"[使用者拒絕執行此工具，並提供後續指示：\n"
@@ -913,21 +915,20 @@ class McpToolHandler(ToolHandler):
                 )
                 return ToolExecutionResult(output=result, short_circuit=True, ok_override=True)
             if ok is not True:
-                raise Exception(f"使用者拒絕執行 MCP 工具 {name}")
+                raise Exception(f"使用者拒絕執行 MCP 工具 {canonical_name}")
 
         if agent.cancel_requested:
             return ToolExecutionResult(output="", short_circuit=True)
 
         if hasattr(agent, "mcp") and hasattr(agent.mcp, "is_sensitive_tool"):
-            if agent.mcp.is_sensitive_tool(name):
+            if agent.mcp.is_sensitive_tool(canonical_name):
                 agent.is_sensitive_session = True
 
-        result = await agent.mcp.call(name, args)
+        result = await agent.mcp.call(canonical_name, args)
         is_trusted_fn = getattr(agent.mcp, "is_trusted_tool", None) if hasattr(agent, "mcp") else None
-        if not (callable(is_trusted_fn) and is_trusted_fn(name) is True):
+        if not (callable(is_trusted_fn) and is_trusted_fn(canonical_name) is True):
             marker = getattr(agent, "mark_untrusted_content", None)
             if callable(marker):
-                server_name, raw_name = parse_mcp_tool_name(name)
                 marker(f"mcp:{server_name or raw_name}")
         return ToolExecutionResult(output=result)
 

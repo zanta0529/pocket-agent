@@ -4,6 +4,7 @@
     "pr_title_empty": "PR 標題 (title) 不可為空白。",
     "pr_title_invalid_chars": "PR 標題 (title) 包含無效的換行或控制字元。",
     "pr_outbound_blocked": "[ERROR] 安全攔截：PR 內容疑似包含機密（{reason}），已阻斷外發以防外洩。",
-    "pr_create_failed": "無法建立 Pull Request"
+    "pr_create_failed": "無法建立 Pull Request",
+    "job_logs_404_hint": "若該 Job 仍在執行中（in_progress／queued）或日誌尚未封存／已過期，GitHub API 亦會回傳 404（並非缺少 Token）；請先以 github_get_workflow_run_jobs 確認狀態是否已 completed。"
   }
 }

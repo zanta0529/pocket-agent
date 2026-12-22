@@ -644,8 +644,9 @@ def test_builtin_pr_command_macro_and_packaging_sync():
 
     expanded = expand_command("/pr passed ruff and pytest")
     assert expanded is not None
-    assert "github_create_pr" in expanded
-    assert "github_list_branches" in expanded
+    assert "mcp__github__github_create_pr" in expanded
+    assert "mcp__github__github_list_branches" in expanded
+    assert "mcp__memory__memory_search" in expanded
     assert "ask_question" in expanded
     assert "pyproject.toml" in expanded
     assert "passed ruff and pytest" in expanded
@@ -666,10 +667,13 @@ def test_builtin_ci_and_issue_command_macros():
 
     ci_expanded = expand_command("/ci #42")
     assert ci_expanded is not None
-    assert "github_get_pr_checks" in ci_expanded
-    assert "github_get_check_annotations" in ci_expanded
-    assert "github_list_workflow_runs" in ci_expanded
-    assert "github_get_workflow_job_logs" in ci_expanded
+    assert "mcp__github__github_get_pr_checks" in ci_expanded
+    assert "mcp__github__github_get_check_annotations" in ci_expanded
+    assert "mcp__github__github_list_workflow_runs" in ci_expanded
+    assert "mcp__github__github_get_workflow_job_logs" in ci_expanded
+    assert "mcp__memory__memory_search" in ci_expanded
+    assert "in_progress" in ci_expanded
+    assert "queued" in ci_expanded
     assert "pyproject.toml" in ci_expanded
     assert "ask_question" in ci_expanded
     assert "#42" in ci_expanded
@@ -681,10 +685,11 @@ def test_builtin_ci_and_issue_command_macros():
 
     issue_expanded = expand_command("/issue #15")
     assert issue_expanded is not None
-    assert "github_read_issue" in issue_expanded
-    assert "github_read_comments" in issue_expanded
-    assert "github_list_issues" in issue_expanded
-    assert "github_create_issue" in issue_expanded
+    assert "mcp__github__github_read_issue" in issue_expanded
+    assert "mcp__github__github_read_comments" in issue_expanded
+    assert "mcp__github__github_list_issues" in issue_expanded
+    assert "mcp__github__github_create_issue" in issue_expanded
+    assert "mcp__memory__memory_search" in issue_expanded
     assert "pyproject.toml" in issue_expanded
     assert "ask_question" in issue_expanded
     assert "#15" in issue_expanded

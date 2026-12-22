@@ -79,20 +79,34 @@ CONTROL_AND_META_TOOLS: frozenset[str] = (
 )
 
 
+def resolve_mcp_tool_name(agent: Any, name: str) -> str:
+    """透過 Agent 的 MCPManager 安全解析唯一對應的標準 MCP 工具全名（相容 MagicMock 與精簡替身）。"""
+    if not isinstance(name, str) or not name:
+        return ""
+    mcp_mgr = getattr(agent, "mcp", None) if agent is not None else None
+    resolver = getattr(mcp_mgr, "resolve_canonical_tool_name", None) if mcp_mgr is not None else None
+    if callable(resolver):
+        resolved = resolver(name)
+        if isinstance(resolved, str) and resolved:
+            return resolved
+    return name
+
+
 def needs_mcp_confirm(agent: Any, name: str, args: dict[str, Any]) -> bool:
     """判斷 MCP 工具是否需要人工確認；強制確認工具不可豁免，路徑型工具僅工作區內免確認。
 
     通過工作區檢查時，會就地將路徑參數正規化為絕對路徑，避免 MCP 子行程以不同 CWD 解析。
     """
-    server_name, raw_name = parse_mcp_tool_name(name)
-    if name in ALWAYS_CONFIRM_MCP_TOOLS or raw_name in ALWAYS_CONFIRM_MCP_TOOLS:
+    canonical_name = resolve_mcp_tool_name(agent, name)
+    server_name, raw_name = parse_mcp_tool_name(canonical_name)
+    if canonical_name in ALWAYS_CONFIRM_MCP_TOOLS or raw_name in ALWAYS_CONFIRM_MCP_TOOLS:
         return True
     perm_decision = evaluate_mcp_permission(server_name, raw_name)
     if perm_decision in (PermissionDecision.DENY, PermissionDecision.ASK):
         return True
-    if name not in getattr(agent, "_safe_read_tools", set()):
+    if canonical_name not in getattr(agent, "_safe_read_tools", set()):
         return True
-    arg_key = PATH_GATED_SAFE_TOOLS.get(name) or PATH_GATED_SAFE_TOOLS.get(raw_name)
+    arg_key = PATH_GATED_SAFE_TOOLS.get(canonical_name) or PATH_GATED_SAFE_TOOLS.get(raw_name)
     if arg_key is None:
         return False
     raw = str(args.get(arg_key) or "").strip().strip("'\"")
@@ -180,7 +194,8 @@ def is_mutating_tool(agent: Any, name: str) -> bool:
         return True
     if name in CONTROL_AND_META_TOOLS or name == "write_scratch_note":
         return False
-    return name not in getattr(agent, "_safe_read_tools", set())
+    canonical_name = resolve_mcp_tool_name(agent, name)
+    return canonical_name not in getattr(agent, "_safe_read_tools", set())
 
 
 def format_mcp_tool_preview(
