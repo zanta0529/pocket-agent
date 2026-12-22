@@ -400,7 +400,8 @@ def _bench_b04_rag(
         )
 
     orig_read = rag.read_text_file_safe
-    orig_score = getattr(rag, "_score_and_build_snippet", None)
+    snippet_attr = "_build_snippet" if hasattr(rag, "_build_snippet") else "_score_and_build_snippet"
+    orig_score = getattr(rag, snippet_attr, None)
     read_calls = 0
     snippet_calls = 0
 
@@ -424,7 +425,7 @@ def _bench_b04_rag(
     try:
         rag.read_text_file_safe = _counting_read
         if orig_score is not None:
-            rag._score_and_build_snippet = _counting_score
+            setattr(rag, snippet_attr, _counting_score)
 
         for label, query, allow_disk in scenarios:
             last_reads = 0
@@ -449,7 +450,7 @@ def _bench_b04_rag(
     finally:
         rag.read_text_file_safe = orig_read
         if orig_score is not None:
-            rag._score_and_build_snippet = orig_score
+            setattr(rag, snippet_attr, orig_score)
     return out
 
 

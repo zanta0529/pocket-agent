@@ -265,3 +265,34 @@ def test_rag_path_only_match_consistent_across_fts_threshold_and_empty_fts(tmp_p
     res_empty = rag.call_indexed_search({"query": "zzznomatchzzz"})
     assert "找不到包含" in res_empty
     assert read_calls == 0
+
+
+def test_rag_defers_snippet_building_to_top_k_only(tmp_path: Path, monkeypatch) -> None:
+    """WP-1.4: 僅對排序後前 top_k 個命中檔案建立摘要，避免對所有命中檔建置無用摘要。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    for idx in range(12):
+        freq = idx + 1
+        body = "\n".join(f"shared_alpha line {n}" for n in range(freq)) + "\n"
+        (proj / f"hit_{idx:02d}.py").write_text(body, encoding="utf-8")
+
+    monkeypatch.chdir(proj)
+    monkeypatch.setattr(rag, "SEARCH_FTS_THRESHOLD_FILES", 300)
+
+    snippet_calls = 0
+    orig_build = rag._build_snippet
+
+    def _spy_build(*args, **kwargs):
+        nonlocal snippet_calls
+        snippet_calls += 1
+        return orig_build(*args, **kwargs)
+
+    monkeypatch.setattr(rag, "_build_snippet", _spy_build)
+    res = rag.call_indexed_search({"query": "shared_alpha", "top_k": 3})
+    assert snippet_calls == 3
+    assert "hit_11.py" in res
+    assert "hit_10.py" in res
+    assert "hit_09.py" in res
+    assert "hit_00.py" not in res
+    assert ">>>shared_alpha<<<" in res
+    assert res.index("hit_11.py") < res.index("hit_10.py") < res.index("hit_09.py")

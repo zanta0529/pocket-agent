@@ -8,13 +8,13 @@ from typing import Any
 from pocket_agent.core.cancellation import check_cancelled
 from pocket_agent.system.constants import (
     DEFAULT_RAG_TOP_K,
+    MAX_FILE_SEARCH_SIZE_BYTES,
     MAX_RAG_TOP_K,
     RAG_SNIPPET_MAX_CHARS,
     RAG_SNIPPET_MAX_LINES,
     SEARCH_FTS_THRESHOLD_FILES,
 )
 from pocket_agent.system.i18n import t
-from pocket_agent.system.paths import format_display_path
 from pocket_agent.tools.fs_search import (
     iter_workspace_files,
     read_text_file_safe,
@@ -86,60 +86,91 @@ def _format_snippet_line(line_no: int, raw_line: str, highlight_re: re.Pattern[s
     return f"L{line_no}: {highlighted}"
 
 
-def _score_and_build_snippet(
+def _fast_display_path(sf: ScannedFile, cwd: Path | None, home: Path | None) -> str:
+    """複用已正規化的 sf.path 產生顯示路徑，避免每檔重複呼叫 Path.resolve()。"""
+    path = sf.path
+    if path.is_absolute():
+        if cwd is not None:
+            try:
+                return path.relative_to(cwd).as_posix()
+            except ValueError:
+                pass
+        if home is not None:
+            try:
+                return f"~/{path.relative_to(home).as_posix()}"
+            except ValueError:
+                pass
+    return path.as_posix() or sf.display_path
+
+
+def _score_file(sf: ScannedFile, text: str, lower_terms: list[str]) -> float | None:
+    """以單次 count() 掃描計算檔案多關鍵字相關度分數，未命中回傳 None。"""
+    text_lower = text.lower()
+    name_lower = sf.display_path.lower()
+
+    matched_distinct = 0
+    freq_score = 0.0
+    name_bonus = 0.0
+    for lt in lower_terms:
+        cnt = text_lower.count(lt)
+        in_name = lt in name_lower
+        if cnt > 0 or in_name:
+            matched_distinct += 1
+            if cnt > 0:
+                freq_score += min(cnt, 20) * 2.0
+            if in_name:
+                name_bonus += 15.0
+
+    if matched_distinct == 0:
+        return None
+    return matched_distinct * 100.0 + freq_score + name_bonus
+
+
+def _build_snippet(
     sf: ScannedFile,
     text: str,
     lower_terms: list[str],
     highlight_re: re.Pattern[str],
-) -> tuple[float, str] | None:
-    """計算檔案多關鍵字相關度分數並擷取精簡命中片段。"""
-    text_lower = text.lower()
-    name_lower = sf.display_path.lower()
-
-    matched_distinct = sum(1 for lt in lower_terms if lt in text_lower or lt in name_lower)
-    if matched_distinct == 0:
-        return None
-
-    freq_score = sum(min(text_lower.count(lt), 20) for lt in lower_terms) * 2.0
-    name_bonus = sum(15.0 for lt in lower_terms if lt in name_lower)
-    score = matched_distinct * 100.0 + freq_score + name_bonus
-
+) -> str:
+    """預先計算各行命中關鍵字集合並貪婪挑選最具覆蓋度之精簡摘要片段。"""
     lines = text.splitlines()
+    line_hits: list[tuple[int, str, frozenset[str]]] = []
+    for idx, line in enumerate(lines):
+        if not line.strip():
+            continue
+        low_line = line.lower()
+        hits = frozenset(lt for lt in lower_terms if lt in low_line)
+        if hits:
+            line_hits.append((idx, line, hits))
+
     picked: list[tuple[int, str]] = []
     picked_indices: set[int] = set()
     covered_terms: set[str] = set()
 
     for _ in range(RAG_SNIPPET_MAX_LINES):
-        best_idx = -1
+        best_item: tuple[int, str, frozenset[str]] | None = None
         best_line_score = (0, 0)
-        for idx, line in enumerate(lines):
-            if idx in picked_indices or not line.strip():
-                continue
-            low_line = line.lower()
-            hits = [lt for lt in lower_terms if lt in low_line]
-            if not hits:
+        for item in line_hits:
+            idx, _line, hits = item
+            if idx in picked_indices:
                 continue
             new_hits = sum(1 for lt in hits if lt not in covered_terms)
             line_score = (new_hits, len(hits))
             if line_score > best_line_score:
                 best_line_score = line_score
-                best_idx = idx
-        if best_idx == -1:
+                best_item = item
+        if best_item is None:
             break
-        picked_indices.add(best_idx)
-        raw_line = lines[best_idx]
-        picked.append((best_idx + 1, raw_line))
-        low_picked = raw_line.lower()
-        covered_terms.update(lt for lt in lower_terms if lt in low_picked)
+        b_idx, b_line, b_hits = best_item
+        picked_indices.add(b_idx)
+        picked.append((b_idx + 1, b_line))
+        covered_terms.update(b_hits)
 
     if picked:
         picked.sort(key=lambda item: item[0])
-        snippet = "\n".join(_format_snippet_line(ln, txt, highlight_re) for ln, txt in picked)
-    else:
-        first_line = next(((i + 1, ln) for i, ln in enumerate(lines) if ln.strip()), None)
-        snippet = _format_snippet_line(first_line[0], first_line[1], highlight_re) if first_line else sf.display_path
-
-    return score, snippet
+        return "\n".join(_format_snippet_line(ln, txt, highlight_re) for ln, txt in picked)
+    first_line = next(((i + 1, ln) for i, ln in enumerate(lines) if ln.strip()), None)
+    return _format_snippet_line(first_line[0], first_line[1], highlight_re) if first_line else sf.display_path
 
 
 def sync_codebase_index(workspace_dirs: list[str] | None = None) -> None:
@@ -199,30 +230,50 @@ def call_indexed_search(
         index=active_index,
     )
 
-    highlight_pattern = "|".join(re.escape(term) for term in sorted(terms, key=len, reverse=True))
-    highlight_re = re.compile(highlight_pattern, re.IGNORECASE)
+    try:
+        cwd: Path | None = Path.cwd().resolve()
+    except OSError, RuntimeError:
+        cwd = None
+    try:
+        home: Path | None = Path.home().resolve()
+    except OSError, RuntimeError:
+        home = None
 
-    scored_hits: list[tuple[float, str, str]] = []
+    scored_hits: list[tuple[float, str, ScannedFile]] = []
     for sf in candidates:
         check_cancelled()
+        if sf.size > MAX_FILE_SEARCH_SIZE_BYTES:
+            continue
         text, _enc = read_text_file_safe(sf.path)
         if text is None:
             continue
-        scored = _score_and_build_snippet(sf, text, lower_terms, highlight_re)
-        if scored is None:
+        score = _score_file(sf, text, lower_terms)
+        if score is None:
             continue
-        score, snippet = scored
-        display_path = format_display_path(str(sf.path)) or sf.display_path
-        scored_hits.append((score, display_path, snippet))
+        display_path = _fast_display_path(sf, cwd, home)
+        scored_hits.append((score, display_path, sf))
 
     if not scored_hits:
         return t("rag_tool.no_results", query=query)
 
     scored_hits.sort(key=lambda item: (-item[0], len(item[1]), item[1]))
-    results = [
-        t("rag_tool.result_item", path=display_path, snippet=snippet)
-        for _score, display_path, snippet in scored_hits[:top_k]
-    ]
+    highlight_pattern = "|".join(re.escape(term) for term in sorted(terms, key=len, reverse=True))
+    highlight_re = re.compile(highlight_pattern, re.IGNORECASE)
+
+    results: list[str] = []
+    for _score, display_path, sf in scored_hits:
+        if len(results) >= top_k:
+            break
+        check_cancelled()
+        text, _enc = read_text_file_safe(sf.path)
+        if text is None:
+            continue
+        snippet = _build_snippet(sf, text, lower_terms, highlight_re)
+        results.append(t("rag_tool.result_item", path=display_path, snippet=snippet))
+
+    if not results:
+        return t("rag_tool.no_results", query=query)
+
     inner = f"{t('rag_tool.result_header')}\n" + "-" * 40 + "\n" + "\n".join(results)
     return wrap_external_content(inner)
 
