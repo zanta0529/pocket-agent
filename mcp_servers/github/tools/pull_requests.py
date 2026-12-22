@@ -569,8 +569,8 @@ async def github_create_pr(
     repo: str,
     title: str,
     head: str,
+    body: str,
     base: str = "",
-    body: str = "",
     draft: bool = False,
     labels: list[str] | None = None,
     reviewers: list[str] | None = None,
@@ -591,7 +591,9 @@ async def github_create_pr(
             empty_msg=t("github_mcp.pr_title_empty"),
             invalid_msg=t("github_mcp.pr_title_invalid_chars"),
         )
-        clean_body = body if isinstance(body, str) else ""
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError(t("github_mcp.pr_body_empty"))
+        clean_body = body
         clean_labels = helpers.clean_string_list(labels, "labels")
         clean_reviewers = helpers.clean_string_list(reviewers, "reviewers")
 

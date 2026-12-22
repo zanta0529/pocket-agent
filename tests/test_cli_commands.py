@@ -647,6 +647,8 @@ def test_builtin_pr_command_macro_and_packaging_sync():
     assert "mcp__github__github_create_pr" in expanded
     assert "mcp__github__github_list_branches" in expanded
     assert "mcp__memory__memory_search" in expanded
+    assert "subsequent round" in expanded
+    assert "non-empty" in expanded
     assert "ask_question" in expanded
     assert "pyproject.toml" in expanded
     assert "passed ruff and pytest" in expanded

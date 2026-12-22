@@ -207,6 +207,7 @@
     "pr_labels": "Labels: {labels}",
     "pr_reviewers": "Requested reviewers: {reviewers}",
     "pr_body_preview": "PR body preview:",
+    "pr_body_empty_warning": "⚠ (Warning: PR body is empty. Enter 'c' to ask the model to fill it using the PR template; approving as-is will also be rejected by tool validation.)",
     "pr_update_action": "Action: Update GitHub Pull Request (does not merge)",
     "pr_update_number": "PR number: #{pull_number}",
     "pr_update_state": "Target state: {state}",

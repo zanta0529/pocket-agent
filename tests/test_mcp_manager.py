@@ -829,3 +829,50 @@ def test_resolve_canonical_tool_name_unique_and_ambiguous_fail_closed():
     assert mgr.resolve_canonical_tool_name("shared_ping") == "shared_ping"
     assert mgr.resolve_canonical_tool_name("unknown_tool") == "unknown_tool"
     assert mgr.resolve_canonical_tool_name("") == ""
+
+
+def test_get_missing_required_args_respects_stripped_schema_and_falsy_values():
+    """必填預檢僅攔截缺漏或 None；合法 falsy 值（0/False/[]/空字串）與已剝除之 inject/conn 欄位不誤報。"""
+    mgr = MCPManager()
+    session = MagicMock()
+    session.list_tools = AsyncMock(
+        return_value=SimpleNamespace(
+            tools=[
+                SimpleNamespace(
+                    name="demo_action",
+                    description="demo",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "body": {"type": "string"},
+                            "count": {"type": "integer"},
+                            "flag": {"type": "boolean"},
+                            "items": {"type": "array"},
+                            "api_key": {"type": "string"},
+                            "github_token": {"type": "string"},
+                        },
+                        "required": ["title", "body", "count", "flag", "items", "api_key", "github_token"],
+                    },
+                )
+            ]
+        )
+    )
+    asyncio.run(mgr._register_tools("demo", session, inject={"api_key": "secret"}))
+
+    assert mgr.get_missing_required_args(
+        "mcp__demo__demo_action",
+        {"title": "hi", "count": 0, "flag": False, "items": []},
+    ) == ["body"]
+    assert mgr.get_missing_required_args(
+        "mcp__demo__demo_action",
+        {"title": None, "body": "", "count": 0, "flag": False, "items": []},
+    ) == ["title"]
+    assert (
+        mgr.get_missing_required_args(
+            "mcp__demo__demo_action",
+            {"title": "hi", "body": "", "count": 0, "flag": False, "items": []},
+        )
+        == []
+    )
+    assert mgr.get_missing_required_args("mcp__demo__nonexistent", {}) == []
