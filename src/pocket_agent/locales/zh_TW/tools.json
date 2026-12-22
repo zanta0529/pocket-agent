@@ -17,7 +17,10 @@
     "search_invalid_regex": "無效的正規表示式：{error}",
     "search_no_content_match": "找不到包含 '{query}' 的內容。",
     "search_no_file_match": "找不到符合 {pattern} 的檔案。",
-    "search_results_header": "搜尋結果："
+    "search_results_header": "搜尋結果：",
+    "search_scan_truncated": "\n[系統提示] 工作區檔案數已達單次掃描上限（{max_files:,} 檔），搜尋結果可能不完整；建議以 `path` 或 `file_pattern` 縮小範圍。",
+    "search_files_truncated": "... (結果過多，已自動截斷前 {max_results} 筆)\n[系統建議] 若要尋找特定內容，請利用 search_files 設定 `query`，\n或利用 `file_pattern` 限縮範圍。",
+    "search_content_truncated": "... (結果過多，已自動截斷前 {max_results} 筆)\n[系統建議] 若要繼續閱讀特定檔案，請使用 `read_file` 並設定 `start_line`/`end_line`；\n若要精準搜尋，請在 `search_files` 設定更精確的 `query` 或 `file_pattern`。"
   },
   "shell_tool": {
     "empty_command": "沒有提供指令。",

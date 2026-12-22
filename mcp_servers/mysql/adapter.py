@@ -15,13 +15,12 @@ from mcp_servers._shared import (
     ReadOnlyDatabaseAdapter,
     append_error_hint,
     clean_param,
-    is_empty_or_null,
+    format_network_db_audit_target,
+    parse_clamped_int_env,
+    resolve_network_db_connection_params,
     t,
     tty_prompt_secret,
     tty_prompt_text,
-    validate_host,
-    validate_identifier,
-    validate_port,
 )
 
 _VALID_SSL_MODES = frozenset({"disabled", "preferred", "required", "verify_ca", "verify_identity"})
@@ -55,16 +54,6 @@ def load_mysql_driver() -> tuple[str, Any]:
         except ImportError:
             continue
     raise RuntimeError(t("mysql_mcp.driver_missing"))
-
-
-def _parse_int_env(name: str, default: int, min_val: int, max_val: int) -> int:
-    raw = clean_param(os.getenv(name))
-    if not raw:
-        return default
-    try:
-        return max(min_val, min(int(raw), max_val))
-    except ValueError:
-        return default
 
 
 def _parse_ssl_config(driver_type: str) -> dict[str, Any]:
@@ -136,11 +125,15 @@ class MysqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
         user: str = "",
         db: str = "",
     ) -> str:
-        h = host.strip() or self.cache.get("MYSQL_HOST") or clean_param(os.getenv("MYSQL_HOST")) or "?"
-        p = port.strip() or self.cache.get("MYSQL_PORT") or clean_param(os.getenv("MYSQL_PORT")) or "3306"
-        u = user.strip() or self.cache.get("MYSQL_USER") or clean_param(os.getenv("MYSQL_USER")) or "?"
-        d = db.strip() or self.cache.get("MYSQL_DATABASE") or clean_param(os.getenv("MYSQL_DATABASE")) or "*"
-        return f"{u}@{h}:{p}/{d}"
+        return format_network_db_audit_target(
+            self.cache,
+            env_prefix="MYSQL",
+            default_port="3306",
+            host=host,
+            port=port,
+            user=user,
+            db=db,
+        )
 
     def resolve_connection_params(
         self,
@@ -151,84 +144,25 @@ class MysqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
         mysql_database: str = "",
     ) -> tuple[str, str, str, str, str]:
         """依「注入參數 → 記憶體快取 → 環境變數 → 終端機互動詢問」順序取得 MySQL 連線參數。"""
-        with self.cache.lock:
-            cached_host = self.cache.get("MYSQL_HOST")
-            cached_port = self.cache.get("MYSQL_PORT")
-            cached_user = self.cache.get("MYSQL_USER")
-            cached_db = self.cache.get("MYSQL_DATABASE")
-
-            env_host = clean_param(os.getenv("MYSQL_HOST"))
-            env_port = clean_param(os.getenv("MYSQL_PORT"))
-            env_user = clean_param(os.getenv("MYSQL_USER"))
-            env_db = clean_param(os.getenv("MYSQL_DATABASE"))
-
-            host = clean_param(mysql_host) or cached_host or env_host
-            port = clean_param(mysql_port) or cached_port or env_port
-            user = clean_param(mysql_user) or cached_user or env_user
-            database = clean_param(mysql_database) or cached_db or env_db
-
-            if not host:
-                host = clean_param(tty_prompt_text(t("mysql_mcp.prompt_host"), hint="MYSQL_*"))
-            if not port:
-                port = clean_param(tty_prompt_text(t("mysql_mcp.prompt_port"), hint="MYSQL_*")) or "3306"
-            if not user:
-                user = clean_param(tty_prompt_text(t("mysql_mcp.prompt_user", host=host), hint="MYSQL_*"))
-
-            if not host:
-                raise ValueError(t("mysql_mcp.missing_host"))
-            if not user:
-                raise ValueError(t("mysql_mcp.missing_user"))
-
-            host = validate_host(host, "MYSQL_HOST")
-            port = validate_port(port, "MYSQL_PORT")
-            user = validate_identifier(user, "MYSQL_USER")
-            if database:
-                database = validate_identifier(database, "MYSQL_DATABASE")
-
-            norm_env_host = ""
-            if env_host:
-                try:
-                    norm_env_host = validate_host(env_host, "MYSQL_HOST")
-                except ValueError:
-                    norm_env_host = ""
-            norm_env_port = ""
-            if env_port:
-                try:
-                    norm_env_port = validate_port(env_port, "MYSQL_PORT")
-                except ValueError:
-                    norm_env_port = ""
-
-            target_auth = (host, port, user)
-            cached_auth = (cached_host, cached_port, cached_user)
-            env_matches = (
-                (not norm_env_host or norm_env_host == host)
-                and (not norm_env_port or norm_env_port == port)
-                and (not env_user or env_user == user)
-            )
-
-            password = mysql_password if not is_empty_or_null(mysql_password) else ""
-            if not password and target_auth == cached_auth:
-                password = self.cache.get_secret("MYSQL_PASSWORD")
-            if not password and env_matches:
-                env_pw = os.getenv("MYSQL_PASSWORD")
-                if not is_empty_or_null(env_pw):
-                    password = str(env_pw)
-
-            if not password:
-                password = tty_prompt_secret(t("mysql_mcp.prompt_password", user=user, host=host))
-            if not password:
-                raise ValueError(t("mysql_mcp.missing_password"))
-
-            self.cache.update(
-                {
-                    "MYSQL_HOST": host,
-                    "MYSQL_PORT": port,
-                    "MYSQL_USER": user,
-                    "MYSQL_DATABASE": database,
-                }
-            )
-            self.cache.set_secret("MYSQL_PASSWORD", password)
-            return host, port, user, password, database
+        return resolve_network_db_connection_params(
+            self.cache,
+            env_prefix="MYSQL",
+            default_port="3306",
+            prompt_host_key="mysql_mcp.prompt_host",
+            prompt_port_key="mysql_mcp.prompt_port",
+            prompt_user_key="mysql_mcp.prompt_user",
+            prompt_password_key="mysql_mcp.prompt_password",
+            missing_host_key="mysql_mcp.missing_host",
+            missing_user_key="mysql_mcp.missing_user",
+            missing_password_key="mysql_mcp.missing_password",
+            host=mysql_host,
+            port=mysql_port,
+            user=mysql_user,
+            password=mysql_password,
+            database=mysql_database,
+            prompt_text_fn=tty_prompt_text,
+            prompt_secret_fn=tty_prompt_secret,
+        )
 
     @staticmethod
     def _apply_session_guards(cursor: Any, query_timeout_ms: int) -> None:
@@ -260,13 +194,13 @@ class MysqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
             raise ConnAuthError(f"[CONN_AUTH] {DEFAULT_REDACTION_POLICY.redact(str(exc))}") from exc
 
         driver_type, driver_mod = load_mysql_driver()
-        timeout = _parse_int_env(
+        timeout = parse_clamped_int_env(
             "MYSQL_CONNECT_TIMEOUT",
             CONSTANTS.mysql_default_connect_timeout_sec,
             CONSTANTS.mysql_min_connect_timeout_sec,
             CONSTANTS.mysql_max_connect_timeout_sec,
         )
-        query_timeout_ms = _parse_int_env(
+        query_timeout_ms = parse_clamped_int_env(
             "MYSQL_QUERY_TIMEOUT_MS",
             CONSTANTS.mysql_default_query_timeout_ms,
             CONSTANTS.mysql_min_query_timeout_ms,

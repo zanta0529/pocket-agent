@@ -7,6 +7,7 @@
 
 import ast
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -21,6 +22,7 @@ from pocket_agent.system.constants import (
     DEFAULT_REPO_MAP_BUDGET_TOKENS,
     MAX_FILE_SEARCH_SIZE_BYTES,
     REPO_MAP_MAX_SCAN_FILES,
+    REPO_MAP_MEMORY_CACHE_MAX_ENTRIES,
     REPO_MAP_PAGERANK_DAMPING,
     REPO_MAP_PAGERANK_HEAD_CHARS,
     REPO_MAP_PAGERANK_ITERATIONS,
@@ -325,7 +327,7 @@ class RepoMapGenerator:
     def __init__(self, db_path: Path | None = None):
         self._explicit_db_path: Path | None = db_path
         self._initialized_db_path: Path | None = None
-        self._map_cache: dict[tuple[int, int], str] = {}
+        self._map_cache: dict[tuple[int, int, str], str] = {}
         self._lock = threading.RLock()
         if db_path is not None:
             self._ensure_db(db_path)
@@ -385,6 +387,51 @@ class RepoMapGenerator:
         if stale_paths:
             conn.executemany("DELETE FROM file_ast_cache WHERE path = ?", stale_paths)
         return len(stale_paths), valid_rows
+
+    @staticmethod
+    def _load_and_prune_for_roots_in_conn(
+        conn: sqlite3.Connection,
+        root_paths: list[Path],
+        scanned_path_set: set[str],
+        *,
+        allow_prune: bool,
+    ) -> dict[str, tuple[float, str]]:
+        """僅載入並清理本次 root_paths 範圍內的快取列，避免跨專案全表 Path.exists() 掃描。"""
+        db_cache: dict[str, tuple[float, str]] = {}
+        stale_paths: list[tuple[str]] = []
+        seen_keys: set[str] = set()
+
+        for rp in root_paths:
+            if rp.is_dir():
+                prefix = str(rp).rstrip("\\/") + os.sep
+                upper = prefix[:-1] + chr(ord(os.sep) + 1)
+                rows = conn.execute(
+                    "SELECT path, mtime, skeleton FROM file_ast_cache WHERE path >= ? AND path < ?",
+                    (prefix, upper),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT path, mtime, skeleton FROM file_ast_cache WHERE path = ?",
+                    (str(rp),),
+                ).fetchall()
+
+            for p_str, mtime, skeleton in rows:
+                if p_str in seen_keys:
+                    continue
+                seen_keys.add(p_str)
+                if p_str in scanned_path_set:
+                    db_cache[p_str] = (mtime, skeleton)
+                elif allow_prune:
+                    try:
+                        p_obj = Path(p_str)
+                        if any(p_obj.is_relative_to(r) for r in root_paths):
+                            stale_paths.append((p_str,))
+                    except ValueError:
+                        continue
+
+        if stale_paths:
+            conn.executemany("DELETE FROM file_ast_cache WHERE path = ?", stale_paths)
+        return db_cache
 
     def _get_cached_or_parse(
         self,
@@ -508,7 +555,7 @@ class RepoMapGenerator:
         if not root_paths:
             return ""
 
-        scanned_files, _ = iter_workspace_files(
+        scanned_files, scan_truncated = iter_workspace_files(
             root_paths,
             [str(rp) for rp in root_paths],
             max_files=REPO_MAP_MAX_SCAN_FILES,
@@ -518,8 +565,11 @@ class RepoMapGenerator:
         if not filtered_files:
             return ""
 
-        state_fingerprint = hash(tuple(sorted((str(sf.path), sf.mtime) for sf in filtered_files)))
-        cache_key = (state_fingerprint, budget_tokens)
+        cwd = Path.cwd().resolve()
+        state_fingerprint = hash(
+            tuple(sorted((str(sf.path), sf.mtime_ns if sf.mtime_ns is not None else sf.mtime) for sf in filtered_files))
+        )
+        cache_key = (state_fingerprint, budget_tokens, str(cwd))
         with self._lock:
             if cache_key in self._map_cache:
                 return self._map_cache[cache_key]
@@ -535,19 +585,23 @@ class RepoMapGenerator:
 
         filtered_files.sort(key=file_rank)
         file_mtimes: list[tuple[Path, float]] = [(sf.path, sf.mtime) for sf in filtered_files]
+        scanned_path_set = {str(sf.path) for sf in scanned_files}
 
         with self._lock:
             if cache_key in self._map_cache:
                 return self._map_cache[cache_key]
 
-            cwd = Path.cwd().resolve()
             result_map = ""
 
             try:
                 target_db = self._ensure_db()
                 with sqlite3.connect(target_db) as conn:
-                    _, valid_rows = self._prune_stale_in_conn(conn)
-                    db_cache = {r[0]: (r[1], r[2]) for r in valid_rows}
+                    db_cache = self._load_and_prune_for_roots_in_conn(
+                        conn,
+                        root_paths,
+                        scanned_path_set,
+                        allow_prune=not scan_truncated,
+                    )
                     result_map = self._collect_blocks_within_budget(
                         file_mtimes,
                         root_paths,
@@ -574,6 +628,8 @@ class RepoMapGenerator:
             if not result_map:
                 return ""
 
+            if len(self._map_cache) >= REPO_MAP_MEMORY_CACHE_MAX_ENTRIES:
+                self._map_cache.pop(next(iter(self._map_cache)))
             self._map_cache[cache_key] = result_map
             return result_map
 

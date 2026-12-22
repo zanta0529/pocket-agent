@@ -331,3 +331,36 @@ def test_tool_profile_resolution_and_agent_filtering(monkeypatch, tmp_path: Path
     assert agent.tool_profile == "minimal"
     assert saved.get("system.tool_profile") == "minimal"
     assert any("minimal" in m for m in messages)
+
+
+def test_package_lazy_exports_contract() -> None:
+    """WP-1.0: 確認 pocket_agent.__init__ 採 PEP 562 延遲匯出且維持完整公開符號契約。"""
+    import ast
+    from pathlib import Path
+
+    import pytest
+
+    import pocket_agent
+
+    init_path = Path(pocket_agent.__file__)
+    tree = ast.parse(init_path.read_text(encoding="utf-8"), filename=str(init_path))
+    eager_modules: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.If):
+            continue
+        if isinstance(node, ast.ImportFrom) and node.module:
+            eager_modules.add(node.module)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                eager_modules.add(alias.name)
+
+    for forbidden in ("pocket_agent.core.agent", "pocket_agent.extensions.mcp", "openai", "mcp"):
+        assert forbidden not in eager_modules
+
+    exported_dir = dir(pocket_agent)
+    for symbol in pocket_agent.__all__:
+        assert symbol in exported_dir
+        assert getattr(pocket_agent, symbol) is not None
+
+    with pytest.raises(AttributeError):
+        getattr(pocket_agent, "_nonexistent_lazy_symbol_")

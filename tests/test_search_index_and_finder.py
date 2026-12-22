@@ -528,7 +528,7 @@ def test_search_index_rebuilds_legacy_float_schema_and_completes_within_budget(t
     with sqlite3.connect(db_path) as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
         rows = conn.execute("SELECT path, mtime, indexed_complete FROM file_meta").fetchall()
-    assert ver == 2
+    assert ver == 3
     by_path = {r[0]: (r[1], r[2]) for r in rows}
     assert by_path[str(files[0].resolve())] == (files[0].stat().st_mtime_ns, 1)
     assert by_path[str(files[3].resolve())][1] == 0
@@ -567,3 +567,144 @@ def test_search_files_allows_build_ancestor_root_and_reports_scan_truncation(tmp
     monkeypatch.setattr(fs_search, "iter_workspace_files", lambda *a, **kw: ([], True))
     res_trunc = fs.call_fs_tool("search_files", {"query": "ANY"}, on_confirm=None, workspace_dirs=[str(proj)])
     assert "單次掃描上限" in res_trunc
+    try:
+        set_locale("en_US")
+        res_trunc_en = fs.call_fs_tool("search_files", {"query": "ANY"}, on_confirm=None, workspace_dirs=[str(proj)])
+        assert "single-scan limit" in res_trunc_en
+    finally:
+        set_locale("zh_TW")
+
+
+def test_search_index_fts_rowid_lifecycle_and_last_seen_throttle(tmp_path: Path) -> None:
+    """WP-1.1: fts_rowid 正確對應 FTS5 rowid，更新／轉二進位／刪除無殘留，且短時間內不重寫 last_seen。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    text_a = proj / "alpha.py"
+    text_b = proj / "beta.py"
+    bin_c = proj / "blob.bin"
+    big_d = proj / "big.txt"
+    text_a.write_text("ALPHA_INIT_TOKEN = 1\n", encoding="utf-8")
+    text_b.write_text("BETA_INIT_TOKEN = 2\n", encoding="utf-8")
+    bin_c.write_bytes(b"\x00\x01\x02BINARY")
+    big_d.write_text("X" * 400 + "\nBIG_TOKEN\n", encoding="utf-8")
+
+    db_path = tmp_path / "db" / "rowid_idx.db"
+    idx = WorkspaceSearchIndex(db_path=db_path)
+
+    scanned, _ = fs.iter_workspace_files([proj], [str(proj)])
+    idx.sync_and_query_candidates(scanned, [proj], "ALPHA_INIT_TOKEN", fs.read_text_file_safe, max_file_bytes=200)
+
+    with sqlite3.connect(db_path) as conn:
+        meta_rows = {
+            r[0]: (r[1], r[2], r[3])
+            for r in conn.execute("SELECT path, fts_rowid, last_seen, indexed_complete FROM file_meta").fetchall()
+        }
+        fts_rows = {r[0]: r[1] for r in conn.execute("SELECT rowid, path FROM file_content_fts").fetchall()}
+
+    assert meta_rows[str(text_a.resolve())][0] in fts_rows
+    assert fts_rows[meta_rows[str(text_a.resolve())][0]] == str(text_a.resolve())
+    assert meta_rows[str(bin_c.resolve())][0] is None
+    assert meta_rows[str(big_d.resolve())][0] is None
+    assert meta_rows[str(big_d.resolve())][2] == 0
+    initial_last_seen = meta_rows[str(text_a.resolve())][1]
+
+    # 短時間內無異動再查一次，last_seen 不應被重寫
+    idx.sync_and_query_candidates(scanned, [proj], "ALPHA_INIT_TOKEN", fs.read_text_file_safe, max_file_bytes=200)
+    with sqlite3.connect(db_path) as conn:
+        second_last_seen = conn.execute(
+            "SELECT last_seen FROM file_meta WHERE path = ?",
+            (str(text_a.resolve()),),
+        ).fetchone()[0]
+    assert second_last_seen == initial_last_seen
+
+    # 更新 alpha、將 beta 改為二進位、刪除 big.txt，驗證 FTS5 無殘留或重複列
+    orig_a_ns = text_a.stat().st_mtime_ns
+    text_a.write_text("ALPHA_UPDATED_TOKEN = 99\n", encoding="utf-8")
+    os.utime(text_a, ns=(orig_a_ns + 5_000_000, orig_a_ns + 5_000_000))
+    orig_b_ns = text_b.stat().st_mtime_ns
+    text_b.write_bytes(b"\x00\x01\x02NOW_BINARY")
+    os.utime(text_b, ns=(orig_b_ns + 5_000_000, orig_b_ns + 5_000_000))
+    big_d.unlink()
+
+    fresh, _ = fs.iter_workspace_files([proj], [str(proj)])
+    cands_old = idx.sync_and_query_candidates(
+        fresh, [proj], "ALPHA_INIT_TOKEN", fs.read_text_file_safe, max_file_bytes=200
+    )
+    cands_new = idx.sync_and_query_candidates(
+        fresh, [proj], "ALPHA_UPDATED_TOKEN", fs.read_text_file_safe, max_file_bytes=200
+    )
+    cands_beta = idx.sync_and_query_candidates(
+        fresh, [proj], "BETA_INIT_TOKEN", fs.read_text_file_safe, max_file_bytes=200
+    )
+    assert cands_old == []
+    assert cands_new is not None and [sf.path for sf in cands_new] == [text_a.resolve()]
+    assert cands_beta == []
+
+    with sqlite3.connect(db_path) as conn:
+        fts_all = conn.execute("SELECT rowid, path FROM file_content_fts").fetchall()
+        meta_beta_rowid = conn.execute(
+            "SELECT fts_rowid FROM file_meta WHERE path = ?",
+            (str(text_b.resolve()),),
+        ).fetchone()[0]
+    assert len(fts_all) == 1
+    assert fts_all[0][1] == str(text_a.resolve())
+    assert meta_beta_rowid is None
+
+
+def test_search_files_small_pattern_skips_fts_and_fuzzy_preserves_order(tmp_path: Path, monkeypatch) -> None:
+    """WP-1.5: 篩選後小候選直接掃描不觸發 FTS5 同步；大候選啟用 FTS5 時仍保留 fuzzy 排序。"""
+    proj = tmp_path / "proj"
+    (proj / "aaa_pkg").mkdir(parents=True)
+    (proj / "zzz_pkg").mkdir(parents=True)
+    monkeypatch.chdir(proj)
+
+    (proj / "special_one.py").write_text("PATTERN_NEEDLE_XYZ = 1\n", encoding="utf-8")
+    (proj / "aaa_pkg" / "my_x_auth_helper.py").write_text("AUTH_SHARED_TOKEN = 1\n", encoding="utf-8")
+    (proj / "aaa_pkg" / "other_auth_util.py").write_text("AUTH_SHARED_TOKEN = 2\n", encoding="utf-8")
+    (proj / "zzz_pkg" / "auth.py").write_text("AUTH_SHARED_TOKEN = 3\n", encoding="utf-8")
+    for idx in range(3):
+        (proj / f"filler_{idx}.py").write_text(f"FILLER_{idx} = True\n", encoding="utf-8")
+
+    db_path = tmp_path / "db" / "wp15_idx.db"
+    idx = WorkspaceSearchIndex(db_path=db_path)
+    fts_calls = 0
+    orig_sync_query = idx.sync_and_query_candidates
+
+    def _spy_sync(*args, **kwargs):
+        nonlocal fts_calls
+        fts_calls += 1
+        return orig_sync_query(*args, **kwargs)
+
+    monkeypatch.setattr(idx, "sync_and_query_candidates", _spy_sync)
+    monkeypatch.setattr(fs, "default_search_index", idx)
+    monkeypatch.setattr(fs, "SEARCH_FTS_THRESHOLD_FILES", 2)
+
+    # 1. 小候選（filtered_files=1 <= threshold=2）直接掃描，不觸發 FTS5 同步
+    res_small = fs.call_fs_tool(
+        "search_files",
+        {"query": "PATTERN_NEEDLE_XYZ", "file_pattern": "special_*.py"},
+        on_confirm=None,
+        workspace_dirs=[str(proj)],
+    )
+    assert "special_one.py:1:" in res_small
+    assert fts_calls == 0
+    assert not db_path.exists()
+
+    # 2. 大候選（filtered_files=3 > threshold=2）啟用 FTS5，且 fuzzy 排序與直接掃描一致
+    res_fuzzy_fts = fs.call_fs_tool(
+        "search_files",
+        {"query": "AUTH_SHARED_TOKEN", "file_pattern": "auth", "fuzzy": True},
+        on_confirm=None,
+        workspace_dirs=[str(proj)],
+    )
+    res_fuzzy_direct = fs.call_fs_tool(
+        "search_files",
+        {"query": "AUTH_SHARED_TOKEN", "file_pattern": "auth", "fuzzy": True},
+        on_confirm=None,
+        workspace_dirs=[str(proj)],
+        allow_disk_index=False,
+    )
+    assert fts_calls == 1
+    assert db_path.is_file()
+    assert res_fuzzy_fts == res_fuzzy_direct
+    assert res_fuzzy_fts.index("auth.py") < res_fuzzy_fts.index("my_x_auth_helper.py")

@@ -14,6 +14,7 @@ from typing import Protocol
 from pocket_agent.core.cancellation import check_cancelled
 from pocket_agent.system.constants import (
     DEFAULT_HOUSEKEEPING_TTL_DAYS,
+    SEARCH_FTS_LAST_SEEN_TOUCH_INTERVAL_SEC,
     SEARCH_FTS_MAX_DB_SIZE_MB,
     SEARCH_FTS_MAX_FILE_BYTES,
     SEARCH_FTS_MAX_INDEXED_FILES,
@@ -23,13 +24,13 @@ from pocket_agent.system.paths import user_dir
 
 log = logging.getLogger("pocket-agent")
 
-_SEARCH_INDEX_SCHEMA_VERSION = 2
+_SEARCH_INDEX_SCHEMA_VERSION = 3
 
 _META_UPSERT_SQL = (
     "INSERT OR REPLACE INTO file_meta "
     "(path, root, rel_path, name, mtime, size, is_text, encoding, "
-    "indexed_complete, last_seen) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "indexed_complete, last_seen, fts_rowid) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -134,7 +135,8 @@ class WorkspaceSearchIndex:
                 is_text INTEGER NOT NULL,
                 encoding TEXT NOT NULL,
                 indexed_complete INTEGER NOT NULL,
-                last_seen REAL NOT NULL
+                last_seen REAL NOT NULL,
+                fts_rowid INTEGER
             )
             """
         )
@@ -158,10 +160,13 @@ class WorkspaceSearchIndex:
         return total
 
     @staticmethod
-    def _delete_paths(conn: sqlite3.Connection, paths_to_del: list[tuple[str]]) -> None:
-        if not paths_to_del:
+    def _delete_entries(conn: sqlite3.Connection, entries: list[tuple[str, int | None]]) -> None:
+        if not entries:
             return
-        conn.executemany("DELETE FROM file_content_fts WHERE path = ?", paths_to_del)
+        rowids_to_del = [(int(rowid),) for _p, rowid in entries if rowid is not None]
+        if rowids_to_del:
+            conn.executemany("DELETE FROM file_content_fts WHERE rowid = ?", rowids_to_del)
+        paths_to_del = [(p,) for p, _rowid in entries]
         conn.executemany("DELETE FROM file_meta WHERE path = ?", paths_to_del)
 
     def _sync_files_in_conn(
@@ -178,15 +183,21 @@ class WorkspaceSearchIndex:
         """在既有 SQLite 連線交易內執行單次增量索引同步。"""
         placeholders = ",".join("?" for _ in root_strs)
         existing_rows = conn.execute(
-            f"SELECT path, mtime, size, is_text, indexed_complete FROM file_meta WHERE root IN ({placeholders})",
+            f"SELECT path, mtime, size, is_text, indexed_complete, last_seen, fts_rowid "
+            f"FROM file_meta WHERE root IN ({placeholders})",
             root_strs,
         ).fetchall()
-        existing_map = {r[0]: (int(r[1]), int(r[2]), int(r[3]), int(r[4])) for r in existing_rows}
+        existing_map: dict[str, tuple[int, int, int, int, float, int | None]] = {
+            r[0]: (int(r[1]), int(r[2]), int(r[3]), int(r[4]), float(r[5]), int(r[6]) if r[6] is not None else None)
+            for r in existing_rows
+        }
 
         scanned_map: dict[str, ScannedFile] = {str(sf.path): sf for sf in scanned_files}
-        stale_paths = [(p,) for p in existing_map if p not in scanned_map]
-        self._delete_paths(conn, stale_paths)
+        stale_entries = [(p, meta[5]) for p, meta in existing_map.items() if p not in scanned_map]
+        self._delete_entries(conn, stale_entries)
 
+        total_meta_rows = conn.execute("SELECT COUNT(*) FROM file_meta").fetchone()[0]
+        has_other_roots = total_meta_rows > (len(existing_map) - len(stale_entries))
         total_indexed = conn.execute(
             "SELECT COUNT(*) FROM file_meta WHERE is_text = 1 AND indexed_complete = 1"
         ).fetchone()[0]
@@ -205,7 +216,8 @@ class WorkspaceSearchIndex:
                 and prev[1] == sf.size
                 and (prev[3] == 1 or sf.size > max_file_bytes)
             ):
-                seen_to_touch.append((now_ts, str_path))
+                if (now_ts - prev[4]) >= SEARCH_FTS_LAST_SEEN_TOUCH_INTERVAL_SEC:
+                    seen_to_touch.append((now_ts, str_path))
                 continue
 
             was_counted = prev is not None and prev[2] == 1 and prev[3] == 1
@@ -214,7 +226,17 @@ class WorkspaceSearchIndex:
                 or time.monotonic() > deadline
                 or (total_indexed >= max_indexed_files and not was_counted)
             )
-            conn.execute("DELETE FROM file_content_fts WHERE path = ?", (str_path,))
+            if prev is not None:
+                old_fts_rowid = prev[5]
+            elif has_other_roots:
+                row_other = conn.execute("SELECT fts_rowid FROM file_meta WHERE path = ?", (str_path,)).fetchone()
+                old_fts_rowid = int(row_other[0]) if (row_other is not None and row_other[0] is not None) else None
+            else:
+                old_fts_rowid = None
+
+            if old_fts_rowid is not None:
+                conn.execute("DELETE FROM file_content_fts WHERE rowid = ?", (old_fts_rowid,))
+
             if over_limit:
                 conn.execute(
                     _META_UPSERT_SQL,
@@ -229,6 +251,7 @@ class WorkspaceSearchIndex:
                         "",
                         0,
                         now_ts,
+                        None,
                     ),
                 )
                 if was_counted:
@@ -250,13 +273,15 @@ class WorkspaceSearchIndex:
                         "",
                         1,
                         now_ts,
+                        None,
                     ),
                 )
                 if was_counted:
                     total_indexed = max(0, total_indexed - 1)
                 continue
 
-            conn.execute("INSERT INTO file_content_fts (path, content) VALUES (?, ?)", (str_path, text))
+            cur = conn.execute("INSERT INTO file_content_fts (path, content) VALUES (?, ?)", (str_path, text))
+            new_fts_rowid = cur.lastrowid
             conn.execute(
                 _META_UPSERT_SQL,
                 (
@@ -270,6 +295,7 @@ class WorkspaceSearchIndex:
                     enc or "utf-8",
                     1,
                     now_ts,
+                    new_fts_rowid,
                 ),
             )
             if not was_counted:
@@ -443,9 +469,9 @@ class WorkspaceSearchIndex:
             try:
                 with self._connect(target_db) as conn:
                     self._ensure_schema(conn)
-                    rows = conn.execute("SELECT path FROM file_meta").fetchall()
-                    stale = [(r[0],) for r in rows if not Path(r[0]).exists()]
-                    self._delete_paths(conn, stale)
+                    rows = conn.execute("SELECT path, fts_rowid FROM file_meta").fetchall()
+                    stale = [(r[0], int(r[1]) if r[1] is not None else None) for r in rows if not Path(r[0]).exists()]
+                    self._delete_entries(conn, stale)
                     if stale:
                         conn.commit()
                     return len(stale)
@@ -476,9 +502,13 @@ class WorkspaceSearchIndex:
             try:
                 with self._connect(target_db) as conn:
                     self._ensure_schema(conn)
-                    rows = conn.execute("SELECT path, last_seen FROM file_meta").fetchall()
-                    to_delete = [(r[0],) for r in rows if float(r[1]) < ttl_cutoff or not Path(r[0]).exists()]
-                    self._delete_paths(conn, to_delete)
+                    rows = conn.execute("SELECT path, last_seen, fts_rowid FROM file_meta").fetchall()
+                    to_delete = [
+                        (r[0], int(r[2]) if r[2] is not None else None)
+                        for r in rows
+                        if float(r[1]) < ttl_cutoff or not Path(r[0]).exists()
+                    ]
+                    self._delete_entries(conn, to_delete)
                     removed_rows = len(to_delete)
                     if removed_rows:
                         conn.commit()

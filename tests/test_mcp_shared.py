@@ -601,3 +601,92 @@ def test_create_mcp_server_standalone_annotations_fallback():
     assert _get_hint(recorded[0][2], "read_only_hint", "readOnlyHint") is True
     assert recorded[1][1] == ["target"]
     assert _get_hint(recorded[1][2], "read_only_hint", "readOnlyHint") is False
+
+
+def test_run_readonly_db_tool_and_network_db_params_shared_helpers(monkeypatch):
+    """WP-3.1: 驗證共用唯讀工具樣板、錯誤遮罩與稽核目標組裝契約。"""
+    from mcp_servers._shared import (
+        ConnAuthError,
+        format_network_db_audit_target,
+        run_readonly_db_tool,
+    )
+
+    cache = CredentialCache(ttl_seconds=60.0)
+    monkeypatch.setenv("DEMO_HOST", "env.host")
+    monkeypatch.delenv("DEMO_PORT", raising=False)
+    monkeypatch.setenv("DEMO_USER", "env_user")
+    monkeypatch.delenv("DEMO_DATABASE", raising=False)
+    assert format_network_db_audit_target(cache, env_prefix="DEMO", default_port="9999") == "env_user@env.host:9999/*"
+
+    cache.update({"DEMO_HOST": "cache.host", "DEMO_PORT": "1234", "DEMO_DATABASE": "cache_db"})
+    assert (
+        format_network_db_audit_target(cache, env_prefix="DEMO", default_port="9999", user="arg_user")
+        == "arg_user@cache.host:1234/cache_db"
+    )
+
+    closed: list[object] = []
+    audit_events: list[tuple[str, str]] = []
+    fake_conn = object()
+
+    class _FakeAdapter:
+        audit = MagicMock()
+
+        def __init__(self, mode: str) -> None:
+            self._mode = mode
+            self.audit = MagicMock()
+            self.audit.log.side_effect = lambda tool, _sql, status="", detail="", **_kw: audit_events.append(
+                (status, detail)
+            )
+
+        def format_audit_target(self, host="", port="", user="", db="") -> str:
+            return f"{user or 'u'}@{host or 'h'}:{port or 'p'}/{db or '*'}"
+
+        def connect(self, *_args):
+            if self._mode == "auth":
+                raise ConnAuthError("[ERROR] [CONN_AUTH] bad login")
+            return fake_conn
+
+        def close_safely(self, conn) -> None:
+            closed.append(conn)
+
+    # 1. 成功路徑
+    out_ok = run_readonly_db_tool(
+        adapter=_FakeAdapter("ok"),
+        tool_name="demo_ok",
+        fn=lambda _c, target, audit_t: f"{target}|{audit_t}",
+        sql_hint="SELECT 1",
+        explicit_target="db1",
+        resolve_target_fn=lambda exp, _db: exp,
+    )
+    assert out_ok == "db1|u@h:p/db1"
+    assert closed[-1] is fake_conn
+
+    # 2. ConnAuthError 記錄 AUTH_FAIL 且不套用 message_key
+    out_auth = run_readonly_db_tool(
+        adapter=_FakeAdapter("auth"),
+        tool_name="demo_auth",
+        fn=lambda *_a: "unreachable",
+        sql_hint="SELECT 1",
+        resolve_target_fn=lambda exp, _db: exp,
+        error_key="nonexistent.should_not_be_used",
+    )
+    assert out_auth == "[ERROR] [CONN_AUTH] bad login"
+    assert audit_events[-1][0] == "AUTH_FAIL"
+    assert closed[-1] is None
+
+    # 3. 一般例外記錄 ERROR、遮罩機密且仍安全關閉連線
+    def _boom(*_a):
+        raise RuntimeError("password=SuperSecret99 failed")
+
+    out_err = run_readonly_db_tool(
+        adapter=_FakeAdapter("ok"),
+        tool_name="demo_err",
+        fn=_boom,
+        sql_hint="SELECT 1",
+        resolve_target_fn=lambda exp, _db: exp,
+    )
+    assert out_err.startswith("[ERROR]")
+    assert "SuperSecret99" not in out_err
+    assert "[REDACTED]" in out_err
+    assert audit_events[-1][0] == "ERROR"
+    assert closed[-1] is fake_conn

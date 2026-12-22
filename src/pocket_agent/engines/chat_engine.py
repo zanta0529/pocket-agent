@@ -402,12 +402,12 @@ class StandardChatCompletionsEngine(BaseEngine):
                         if idx not in tool_calls_buffer:
                             cid = tc.id or f"call_{idx}"
                             name = tc.function.name or ""
-                            tool_calls_buffer[idx] = {"id": cid, "name": name, "args": ""}
+                            tool_calls_buffer[idx] = {"id": cid, "name": name, "args": []}
                             emitted_meaningful = True
                             yield EventToolCallStart(cid, name)
 
                         if tc.function and tc.function.arguments:
-                            tool_calls_buffer[idx]["args"] += tc.function.arguments
+                            tool_calls_buffer[idx]["args"].append(tc.function.arguments)
                             emitted_meaningful = True
                             yield EventToolCallDelta(tool_calls_buffer[idx]["id"], tc.function.arguments)
 
@@ -420,7 +420,7 @@ class StandardChatCompletionsEngine(BaseEngine):
                     if finish_reason == "tool_calls":
                         for idx, tc_data in tool_calls_buffer.items():
                             emitted_meaningful = True
-                            yield EventToolCallDone(tc_data["id"], tc_data["name"], tc_data["args"])
+                            yield EventToolCallDone(tc_data["id"], tc_data["name"], "".join(tc_data["args"]))
                     elif tool_calls_buffer:
                         log.warning(
                             "Chat completion tool call stream terminated with finish_reason=%r; "

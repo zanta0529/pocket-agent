@@ -98,6 +98,7 @@ pocket-agent/
 │   ├── browser_mcp.py          # 瀏覽器自動化薄入口
 │   └── memory_mcp.py           # 跨對話記憶薄入口
 ├── scripts/                    # 開發工具腳本
+│   ├── benchmark_baseline.py   # Phase 0 離線效能與規模基準腳本
 │   ├── check_imports.py        # 匯入完整性檢查
 │   └── convert_to_md.py        # 文件轉換
 ├── src/pocket_agent/           # 核心原始碼
@@ -145,6 +146,7 @@ pocket-agent/
 │   │       └── system.py       # 系統指令
 │   ├── tools/                  # 內建工具
 │   │   ├── fs.py               # 原生檔案操作
+│   │   ├── fs_search.py        # 工作區掃描（os.scandir）與兩階段搜尋
 │   │   ├── fs_security.py      # 路徑邊界、UNC/ADS 與寫檔風險分級
 │   │   ├── fs_backup.py        # 檔案修改備份與還原
 │   │   ├── search_index.py     # 統一工作區 SQLite FTS5 索引引擎
