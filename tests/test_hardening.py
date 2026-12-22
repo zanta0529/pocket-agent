@@ -949,3 +949,161 @@ def test_tainted_sandbox_shell_epoch_approval_and_boundaries(monkeypatch):
         assert state.acknowledged_shell_sandbox_epoch == 0
 
     asyncio.run(_run())
+
+
+def test_unprefixed_mcp_tool_canonicalization_permissions_and_session_grant(tmp_path: Path, monkeypatch):
+    """未帶 mcp__ 前綴之唯一 MCP 短名須正規化以套用白名單、權限規則與同源會話放行，且衝突時 fail-closed。"""
+    from pocket_agent.core.tool_catalog import is_mutating_tool, needs_mcp_confirm
+    from pocket_agent.core.turn_loop import TurnLoopRunner
+    from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
+    from pocket_agent.system.permissions import add_permission_rule, remove_permission_rule
+
+    perm_path = tmp_path / "permissions.json"
+    monkeypatch.setattr("pocket_agent.system.permissions.PERMISSIONS_PATH", perm_path)
+
+    async def _run():
+        mgr = MCPManager()
+        gh_session = MagicMock()
+        gh_session.list_tools = AsyncMock(
+            return_value=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(
+                        name="github_get_repo",
+                        description="get repo",
+                        inputSchema={"type": "object", "properties": {}},
+                    ),
+                    SimpleNamespace(
+                        name="github_create_pr",
+                        description="create pr",
+                        inputSchema={"type": "object", "properties": {}},
+                    ),
+                    SimpleNamespace(
+                        name="github_get_workflow_job_logs",
+                        description="logs",
+                        inputSchema={"type": "object", "properties": {}},
+                    ),
+                    SimpleNamespace(
+                        name="ambig_read",
+                        description="ambig 1",
+                        inputSchema={"type": "object", "properties": {}},
+                    ),
+                ]
+            )
+        )
+        other_session = MagicMock()
+        other_session.list_tools = AsyncMock(
+            return_value=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(
+                        name="ambig_read",
+                        description="ambig 2",
+                        inputSchema={"type": "object", "properties": {}},
+                    ),
+                ]
+            )
+        )
+        await mgr._register_tools("github", gh_session, inject={}, safe_read_tools=["github_get_repo", "ambig_read"])
+        await mgr._register_tools("other", other_session, inject={}, safe_read_tools=["ambig_read"])
+        mgr.call = AsyncMock(return_value="ok")
+
+        agent = Agent(client=MagicMock(), mcp=mgr, model="test-model", provider="openai")
+        agent._build_tools()
+
+        # 1. 唯一短名命中 safe_read_tools 與非副作用判定；硬底線與多伺服器撞名維持 fail-closed
+        assert needs_mcp_confirm(agent, "github_get_repo", {}) is False
+        assert is_mutating_tool(agent, "github_get_repo") is False
+        assert needs_mcp_confirm(agent, "github_create_pr", {}) is True
+        assert needs_mcp_confirm(agent, "ambig_read", {}) is True
+
+        # 2. 伺服器層級 permissions.json deny / ask 規則不可被未加前綴呼叫繞過
+        add_permission_rule("deny", "mcp(github/*)")
+        assert needs_mcp_confirm(agent, "github_get_repo", {}) is True
+        deny_res = await McpToolHandler().execute("github_get_repo", {}, "c-deny", agent)
+        assert deny_res.short_circuit is True
+        assert "[ERROR]" in deny_res.output
+        mgr.call.assert_not_awaited()
+        remove_permission_rule("mcp(github/*)", list_name="deny")
+
+        add_permission_rule("ask", "mcp(github/*)")
+        assert needs_mcp_confirm(agent, "github_get_repo", {}) is True
+        remove_permission_rule("mcp(github/*)", list_name="ask")
+        assert needs_mcp_confirm(agent, "github_get_repo", {}) is False
+
+        # 3. McpToolHandler 執行短名時記錄標準伺服器來源 mcp:github（非工具名）
+        await McpToolHandler().execute("github_get_repo", {"owner": "o", "repo": "r"}, "c-ok", agent)
+        mgr.call.assert_awaited_once_with("mcp__github__github_get_repo", {"owner": "o", "repo": "r"})
+        assert "mcp:github" in agent.untrusted_content_sources
+        assert "mcp:github_get_repo" not in agent.untrusted_content_sources
+
+        # 4. ConfirmationBridge：按 a 放行 github_get_workflow_job_logs（含正規化與無 server 回退）
+        state = SimpleNamespace(
+            accept_edits=True,
+            session_approved_commands=set(),
+            session_approved_files={},
+            session_approved_mcp_tools={},
+            session_approved_shell_rules=set(),
+        )
+        renderer = MagicMock()
+        bridge = ConfirmationBridge(agent, state, renderer)
+        canon_args = bridge._canonicalize_mcp_args(("github_get_workflow_job_logs", {"job_id": 1}))
+        req_logs = bridge._build_request(canon_args)
+        assert req_logs.mcp_server == "github"
+        assert req_logs.permission_rule == "mcp(github/github_get_workflow_job_logs)"
+        assert bridge._apply_fixed_choice("a", req_logs) is True
+        assert bridge._is_auto_allowed(req_logs) is True
+        agent.mark_untrusted_content("mcp:github")
+        assert bridge._is_auto_allowed(req_logs) is True
+        agent.mark_untrusted_content("read_url_content")
+        assert bridge._is_auto_allowed(req_logs) is False
+
+        # 無 mcp_server 回退時，grant_sources 亦應包含 mcp:<tool_name> 防止自我污染重問
+        bare_agent = Agent(client=MagicMock(), mcp=MCPManager(), model="test-model", provider="openai")
+        bare_agent.mark_untrusted_content("mcp:github_get_workflow_job_logs")
+        bare_state = SimpleNamespace(session_approved_mcp_tools={})
+        bare_bridge = ConfirmationBridge(bare_agent, bare_state, renderer)
+        bare_req = bare_bridge._build_request(("github_get_workflow_job_logs", {"job_id": 2}))
+        assert bare_req.mcp_server is None
+        assert bare_bridge._apply_fixed_choice("a", bare_req) is True
+        assert bare_bridge._is_auto_allowed(bare_req) is True
+        bare_agent.mark_untrusted_content("mcp:github_get_workflow_job_logs")
+        assert bare_bridge._is_auto_allowed(bare_req) is True
+        bare_agent.mark_untrusted_content("read_url_content")
+        assert bare_bridge._is_auto_allowed(bare_req) is False
+
+        # 5. TurnLoopRunner 端到端：模型回傳短名時，事件與歷史均正規化為全名且不觸發確認
+        events: list[tuple[str, object]] = []
+        loop_agent = Agent(client=MagicMock(), mcp=mgr, model="test-model", provider="openai")
+        loop_agent.on_confirm = MagicMock(return_value=False)
+        loop_agent.on_stream = lambda kind, data="": events.append((kind, data))
+        mgr.call.reset_mock()
+
+        rounds = [
+            [
+                EventToolCallStart(call_id="r1", name="github_get_repo"),
+                EventToolCallDone(
+                    call_id="r1",
+                    name="github_get_repo",
+                    full_args='{"owner": "octocat", "repo": "hello"}',
+                ),
+            ],
+            [EventText(delta="done")],
+        ]
+
+        async def _fake_stream(**_kwargs):
+            for ev in rounds.pop(0):
+                yield ev
+
+        with patch.object(loop_agent.engine, "stream_chat", side_effect=_fake_stream):
+            _, reply = await TurnLoopRunner(loop_agent).run()
+
+        assert reply == "done"
+        loop_agent.on_confirm.assert_not_called()
+        assert loop_agent._last_loop_mutating_executed is False
+        started_names = [d["name"] for k, d in events if k == "tool_start" and isinstance(d, dict)]
+        done_names = [d["name"] for k, d in events if k == "tool_done" and isinstance(d, dict)]
+        assert started_names == ["mcp__github__github_get_repo"]
+        assert done_names == ["mcp__github__github_get_repo"]
+        fc_names = [item["name"] for item in loop_agent.history if item.get("type") == "function_call"]
+        assert fc_names == ["mcp__github__github_get_repo"]
+
+    asyncio.run(_run())

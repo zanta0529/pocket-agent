@@ -20,8 +20,18 @@ from pocket_agent.core.guards import DivergenceGuard
 from pocket_agent.core.instructions import collect_git_snapshot
 from pocket_agent.core.routing import LoopRunOptions, ReviewSignal
 from pocket_agent.core.subagents import build_subagent_labels, is_subagent_tool
-from pocket_agent.core.tool_catalog import DOC_WRITE_TOOLS, FS_WRITE_TOOLS, PATH_GATED_SAFE_TOOLS
-from pocket_agent.core.tool_registry import WebResearchGuard, classify_tool_result, default_tool_registry
+from pocket_agent.core.tool_catalog import (
+    DOC_WRITE_TOOLS,
+    FS_WRITE_TOOLS,
+    PATH_GATED_SAFE_TOOLS,
+    resolve_mcp_tool_name,
+)
+from pocket_agent.core.tool_registry import (
+    McpToolHandler,
+    WebResearchGuard,
+    classify_tool_result,
+    default_tool_registry,
+)
 from pocket_agent.engines.base import (
     EventImageGenerationDone,
     EventIncomplete,
@@ -67,6 +77,13 @@ def _resolve_agent_attr(attr_name: str, fallback: Any) -> Any:
     if agent_mod is not None:
         return getattr(agent_mod, attr_name, fallback)
     return fallback
+
+
+def _canonicalize_mcp_tool_call_name(agent: Any, name: str) -> str:
+    """僅對非內建工具之 MCP 呼叫進行唯一標準名稱正規化，避免遮蔽內建工具。"""
+    if isinstance(default_tool_registry.resolve(name), McpToolHandler):
+        return resolve_mcp_tool_name(agent, name)
+    return name
 
 
 def sanitize_surrogates(obj: Any) -> Any:
@@ -773,6 +790,11 @@ class TurnLoopRunner:
         web_guard: WebResearchGuard,
     ) -> tuple[bool, tuple[str, str] | None, bool]:
         """循序（與開頭唯讀平行批次）執行本輪工具呼叫。回傳 (all_errors, early_return, tools_need_refresh)。"""
+        for fc in fc_list:
+            raw_fc_name = fc.get("name")
+            if isinstance(raw_fc_name, str) and raw_fc_name:
+                fc["name"] = _canonicalize_mcp_tool_call_name(self.agent, raw_fc_name)
+
         deferred_control_ids: set[str] = set()
         if len(fc_list) > 1:
             deferred_control_ids = {fc["call_id"] for fc in fc_list if fc.get("name") in _CONTROL_TOOLS}

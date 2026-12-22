@@ -19,6 +19,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from pocket_agent.core.cancellation import check_cancelled, current_scope
+from pocket_agent.core.tool_catalog import resolve_mcp_tool_name
 from pocket_agent.extensions.mcp import parse_mcp_tool_name
 from pocket_agent.frontend.cli.render import reset_live_render_shape, toolbar
 from pocket_agent.system.config import get_active_isolated_sandbox_mode
@@ -687,6 +688,24 @@ class ConfirmationBridge(ShellConfirmationHandler):
             return False
         return get_active_isolated_sandbox_mode(platform=sys.platform) is not None
 
+    def _canonicalize_mcp_args(self, args_tuple: tuple[Any, ...]) -> tuple[Any, ...]:
+        if len(args_tuple) == 2 and isinstance(args_tuple[0], str) and isinstance(args_tuple[1], dict):
+            canonical = resolve_mcp_tool_name(getattr(self, "agent", None), args_tuple[0])
+            if canonical and canonical != args_tuple[0]:
+                return (canonical, args_tuple[1])
+        return args_tuple
+
+    def _build_mcp_grant_sources(self, request: ConfirmationRequest) -> frozenset[str]:
+        grant_sources = set(_get_agent_untrusted_source_set(getattr(self, "agent", None)))
+        source_tag = (
+            f"mcp:{request.mcp_server}"
+            if request.mcp_server
+            else (f"mcp:{request.tool_name}" if request.tool_name else "")
+        )
+        if source_tag:
+            grant_sources.add(source_tag)
+        return frozenset(grant_sources)
+
     @staticmethod
     def _is_mcp_request(request: ConfirmationRequest) -> bool:
         return request.tool_name is not None and (request.permission_rule or "").startswith("mcp(")
@@ -946,11 +965,7 @@ class ConfirmationBridge(ShellConfirmationHandler):
                     if not isinstance(approved_mcp, dict):
                         approved_mcp = {}
                         self.state.session_approved_mcp_tools = approved_mcp
-                    current_sources = _get_agent_untrusted_source_set(getattr(self, "agent", None))
-                    grant_sources = set(current_sources)
-                    if request.mcp_server:
-                        grant_sources.add(f"mcp:{request.mcp_server}")
-                    approved_mcp[request.permission_rule] = frozenset(grant_sources)
+                    approved_mcp[request.permission_rule] = self._build_mcp_grant_sources(request)
                     self.renderer.message(
                         t("confirmation.session_mcp_approved", rule=request.permission_rule),
                         "green",
@@ -1001,11 +1016,7 @@ class ConfirmationBridge(ShellConfirmationHandler):
                     if not isinstance(approved_mcp, dict):
                         approved_mcp = {}
                         self.state.session_approved_mcp_tools = approved_mcp
-                    current_sources = _get_agent_untrusted_source_set(getattr(self, "agent", None))
-                    grant_sources = set(current_sources)
-                    if request.mcp_server:
-                        grant_sources.add(f"mcp:{request.mcp_server}")
-                    approved_mcp[request.permission_rule] = frozenset(grant_sources)
+                    approved_mcp[request.permission_rule] = self._build_mcp_grant_sources(request)
                     self.renderer._ensure_newline()
                     self.renderer.message(
                         t("confirmation.permission_rule_added", rule=added_rule or request.permission_rule),
@@ -1060,7 +1071,7 @@ class ConfirmationBridge(ShellConfirmationHandler):
     def _sync_confirm(self, *args_tuple: Any) -> bool | str:
         import builtins
 
-        request = self._enrich_request(self._build_request(args_tuple))
+        request = self._enrich_request(self._build_request(self._canonicalize_mcp_args(args_tuple)))
         command = request.display_text
         is_fs_edit = request.policy.is_fs_edit
         if self._is_explicitly_denied(request):
@@ -1126,7 +1137,7 @@ class ConfirmationBridge(ShellConfirmationHandler):
         try:
             async with self.lock:
                 check_cancelled()
-                request = self._enrich_request(self._build_request(args))
+                request = self._enrich_request(self._build_request(self._canonicalize_mcp_args(args)))
                 command = request.display_text
                 is_edit = request.policy.is_fs_edit
                 if self._is_explicitly_denied(request):

@@ -4,6 +4,7 @@
     "pr_title_empty": "PR title cannot be empty.",
     "pr_title_invalid_chars": "PR title contains invalid newlines or control characters.",
     "pr_outbound_blocked": "[ERROR] Security block: PR content may contain secrets ({reason}); outbound request blocked.",
-    "pr_create_failed": "Unable to create Pull Request"
+    "pr_create_failed": "Unable to create Pull Request",
+    "job_logs_404_hint": "GitHub also returns HTTP 404 when a job is still in_progress/queued or its logs are not yet archived/expired (this does not necessarily mean a missing token); check github_get_workflow_run_jobs first to verify the job is completed."
   }
 }
