@@ -73,6 +73,7 @@ SEARCH_FTS_MAX_FILE_BYTES = 512 * 1024  # 512 KB: 單檔寫入 FTS5 Trigram 索�
 SEARCH_FTS_MAX_INDEXED_FILES = 10_000  # 單一 FTS5 Trigram 索引最多納管之純文字檔案數上限
 SEARCH_FTS_MAX_DB_SIZE_MB = 64  # FTS5 Trigram 索引資料庫容量配額上限 (MB)
 SEARCH_FTS_SYNC_BUDGET_SEC = 5.0  # 單次同步建立 FTS5 索引的時間預算上限（逾時由 Stage 2 補掃）
+SEARCH_FTS_LAST_SEEN_TOUCH_INTERVAL_SEC = 3600.0  # 1 小時內已更新過 last_seen 的未變更索引列不重複寫入
 SEARCH_MAX_SCAN_FILES = 20_000  # 單次 os.walk 掃描檔案數防護上限（防範超大工作區 DoS）
 SEARCH_MAX_REGEX_LENGTH = 500  # search_files 正規表示式最大長度上限（防範異常模式與 ReDoS）
 SEARCH_MAX_REGEX_LINE_CHARS = 10_000  # search_files 正規表示式單行比對最大字元切片上限
