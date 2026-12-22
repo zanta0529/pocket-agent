@@ -54,7 +54,7 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
   - **Strategy**：供應商優先繼承 `OpenAICompatibleProvider` 並使用 `PROVIDER_*` 常數；對話執行（`TurnExecutionStrategy`）與排程觸發（`ScheduleExecutionStrategy`）以策略封裝差異；`CliFrontend` 僅處理互動與渲染，共同業務流程與規則集中於核心層，MCP 動態參數註冊於 `CONN_PARAM_SPECS`；前端僅查詢能力旗標（如 `supports_image_generation`），不得硬編碼 provider 或繞過 `Agent` 公開介面（如 `Agent.spawn_background_task()`）。
   - **Factory**：`EngineFactory` 顯式依 `provider` 建置引擎，避免依賴 URL 推論後備。
   - **Command**：斜線指令透過 `CliCommandRegistry` 註冊獨立 `CliCommand`（參數補全透過 `ArgCompleterRegistry`），禁止單一巨型路由器。
-  - **Template Method**：多實作共用固定流程骨架與防禦邏輯、僅差少數鉤子或屬性時使用（如 `MarkdownRegistry`、`OpenAICompatibleProvider`、`StandardChatCompletionsEngine`），禁止複製貼上共用流程；無共用骨架時優先組合（如 Strategy）。
+  - **Template Method**：多實作共用固定流程骨架與防禦邏輯、僅差少數鉤子或屬性時使用（如 `MarkdownRegistry`、`OpenAICompatibleProvider`、`StandardChatCompletionsEngine`、`mcp_servers/_shared/db_base.py` 的網路資料庫唯讀執行與連線參數解析骨架），禁止複製貼上共用流程；無共用骨架時優先組合（如 Strategy）。共用網路資料庫骨架之呼叫端須傳入字串字面值語系鍵（滿足 `test_i18n.py` AST 檢查）與模組層級 `tty_prompt_*` 函式（維持測試既有 `patch` 目標相容）。
   - **狀態同步**：權限或狀態異動透過 `Agent._instructions()` 動態注入。
   - **MCP 模組化與命名空間**：複雜 MCP 伺服器採「`_shared/` ＋ `<domain>/` ＋ `<name>_mcp.py`」搭配 `create_mcp_server`；所有 MCP 工具強制冠上 `mcp__{normalized_server}__{tool}`（由 `extensions/mcp.py` 統一正規化與剝除），Lazy 伺服器透過 `activate_mcp_server` 按需熱掛載，`allowed_tools` 採嚴格完整名稱比對，`/mcp` 顯示精簡原名並依終端寬度動態排欄。
   - **隨附 MCP 工具設計契約**：工具 docstring 控制於 **1～3 句高資訊密度**（聚焦參數格式、枚舉、探索順序與容量上限，**禁寫死一刀切 `Do NOT retry`**）；連線／驅動錯誤先經遮罩再以表驅動附加雙語 i18n 排障建議，並**必保 `[CONN_AUTH]`／`[ERROR]` 前綴**；資料查詢工具預設精簡格式省 Token，按需以選填 `output_format` 支援結構化輸出（全格式嚴守 `max_chars` 與敏感遮罩，詳見 [mcp-architecture.md](architecture/mcp-architecture.md)）。
@@ -136,6 +136,7 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
     - `iter_workspace_files()` 與 `rag.py` 須維持 `os.scandir()` 走訪、已解析路徑複用與 Top-K 延後摘要，**禁止**對非 symlink 檔案重複呼叫 `Path.resolve()`。
     - `WorkspaceSearchIndex` 刪除 `file_content_fts` 一律依 `file_meta.fts_rowid` 主鍵執行並維持 `last_seen` 節流（`SEARCH_FTS_LAST_SEEN_TOUCH_INTERVAL_SEC`）；`search_files` 小候選直接掃描，**嚴禁**將部分清單傳入索引同步。
     - `repo_map.py` 須維持 `_map_cache` 有界容量（`REPO_MAP_MEMORY_CACHE_MAX_ENTRIES`）、含 `cwd` 與 `mtime_ns` 之快取鍵，以及未命中時僅限當前 `root_paths` 範圍清理。
+    - 串流工具參數一律以 `EventToolCallDone.full_args` 為單一真相來源：`core/turn_loop.py` 與 `OpenAIResponsesEngine` 不得對 `EventToolCallDelta` 做冗餘字串串接，`StandardChatCompletionsEngine` 須維持以 `list[str]` ＋ `"".join()` 緩衝組裝。
 
 ### 6.2 標準驗證命令與手動備用方案（`cmd.exe`）
 

@@ -326,8 +326,6 @@ class TurnLoopRunner:
 
                         elif isinstance(event, EventToolCallDelta):
                             has_stream_output = True
-                            if event.call_id in func_calls:
-                                func_calls[event.call_id]["arguments"] += event.delta
                             log.debug("TOOL args.delta call_id=%s chars=%d", event.call_id, len(event.delta))
 
                         elif isinstance(event, EventToolCallDone):

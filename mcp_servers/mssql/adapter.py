@@ -14,13 +14,12 @@ from mcp_servers._shared import (
     ReadOnlyDatabaseAdapter,
     append_error_hint,
     clean_param,
-    is_empty_or_null,
+    format_network_db_audit_target,
+    parse_clamped_int_env,
+    resolve_network_db_connection_params,
     t,
     tty_prompt_secret,
     tty_prompt_text,
-    validate_host,
-    validate_identifier,
-    validate_port,
 )
 
 _USER_RE = re.compile(r"^[a-zA-Z0-9_.@$\-\\]+$")
@@ -73,16 +72,6 @@ def _resolve_odbc_driver(pyodbc_mod: Any) -> str:
 def _escape_odbc_value(val: str) -> str:
     """為 ODBC 連線字串屬性值加上大括號跳脫，避免分號注入。"""
     return "{" + val.replace("}", "}}") + "}"
-
-
-def _parse_int_env(name: str, default: int, min_val: int, max_val: int) -> int:
-    raw = clean_param(os.getenv(name))
-    if not raw:
-        return default
-    try:
-        return max(min_val, min(int(raw), max_val))
-    except ValueError:
-        return default
 
 
 def adapt_placeholders(sql: str, conn: Any) -> str:
@@ -141,11 +130,15 @@ class MssqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
         user: str = "",
         db: str = "",
     ) -> str:
-        h = host.strip() or self.cache.get("MSSQL_HOST") or clean_param(os.getenv("MSSQL_HOST")) or "?"
-        p = port.strip() or self.cache.get("MSSQL_PORT") or clean_param(os.getenv("MSSQL_PORT")) or "1433"
-        u = user.strip() or self.cache.get("MSSQL_USER") or clean_param(os.getenv("MSSQL_USER")) or "?"
-        d = db.strip() or self.cache.get("MSSQL_DATABASE") or clean_param(os.getenv("MSSQL_DATABASE")) or "*"
-        return f"{u}@{h}:{p}/{d}"
+        return format_network_db_audit_target(
+            self.cache,
+            env_prefix="MSSQL",
+            default_port="1433",
+            host=host,
+            port=port,
+            user=user,
+            db=db,
+        )
 
     def resolve_connection_params(
         self,
@@ -156,84 +149,27 @@ class MssqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
         mssql_database: str = "",
     ) -> tuple[str, str, str, str, str]:
         """依「注入參數 → 記憶體快取 → 環境變數 → 終端機互動詢問」順序取得 SQL Server 連線參數。"""
-        with self.cache.lock:
-            cached_host = self.cache.get("MSSQL_HOST")
-            cached_port = self.cache.get("MSSQL_PORT")
-            cached_user = self.cache.get("MSSQL_USER")
-            cached_db = self.cache.get("MSSQL_DATABASE")
-
-            env_host = clean_param(os.getenv("MSSQL_HOST"))
-            env_port = clean_param(os.getenv("MSSQL_PORT"))
-            env_user = clean_param(os.getenv("MSSQL_USER"))
-            env_db = clean_param(os.getenv("MSSQL_DATABASE"))
-
-            host = clean_param(mssql_host) or cached_host or env_host
-            port = clean_param(mssql_port) or cached_port or env_port
-            user = clean_param(mssql_user) or cached_user or env_user
-            database = clean_param(mssql_database) or cached_db or env_db
-
-            if not host:
-                host = clean_param(tty_prompt_text(t("mssql_mcp.prompt_host"), hint="MSSQL_*"))
-            if not port:
-                port = clean_param(tty_prompt_text(t("mssql_mcp.prompt_port"), hint="MSSQL_*")) or "1433"
-            if not user:
-                user = clean_param(tty_prompt_text(t("mssql_mcp.prompt_user", host=host), hint="MSSQL_*"))
-
-            if not host:
-                raise ValueError(t("mssql_mcp.missing_host"))
-            if not user:
-                raise ValueError(t("mssql_mcp.missing_user"))
-
-            host = validate_host(host, "MSSQL_HOST", allow_backslash=True)
-            port = validate_port(port, "MSSQL_PORT")
-            user = validate_identifier(user, "MSSQL_USER", pattern=_USER_RE)
-            if database:
-                database = validate_identifier(database, "MSSQL_DATABASE")
-
-            norm_env_host = ""
-            if env_host:
-                try:
-                    norm_env_host = validate_host(env_host, "MSSQL_HOST", allow_backslash=True)
-                except ValueError:
-                    norm_env_host = ""
-            norm_env_port = ""
-            if env_port:
-                try:
-                    norm_env_port = validate_port(env_port, "MSSQL_PORT")
-                except ValueError:
-                    norm_env_port = ""
-
-            target_auth = (host, port, user)
-            cached_auth = (cached_host, cached_port, cached_user)
-            env_matches = (
-                (not norm_env_host or norm_env_host == host)
-                and (not norm_env_port or norm_env_port == port)
-                and (not env_user or env_user == user)
-            )
-
-            password = mssql_password if not is_empty_or_null(mssql_password) else ""
-            if not password and target_auth == cached_auth:
-                password = self.cache.get_secret("MSSQL_PASSWORD")
-            if not password and env_matches:
-                env_pw = os.getenv("MSSQL_PASSWORD")
-                if not is_empty_or_null(env_pw):
-                    password = str(env_pw)
-
-            if not password:
-                password = tty_prompt_secret(t("mssql_mcp.prompt_password", user=user, host=host))
-            if not password:
-                raise ValueError(t("mssql_mcp.missing_password"))
-
-            self.cache.update(
-                {
-                    "MSSQL_HOST": host,
-                    "MSSQL_PORT": port,
-                    "MSSQL_USER": user,
-                    "MSSQL_DATABASE": database,
-                }
-            )
-            self.cache.set_secret("MSSQL_PASSWORD", password)
-            return host, port, user, password, database
+        return resolve_network_db_connection_params(
+            self.cache,
+            env_prefix="MSSQL",
+            default_port="1433",
+            prompt_host_key="mssql_mcp.prompt_host",
+            prompt_port_key="mssql_mcp.prompt_port",
+            prompt_user_key="mssql_mcp.prompt_user",
+            prompt_password_key="mssql_mcp.prompt_password",
+            missing_host_key="mssql_mcp.missing_host",
+            missing_user_key="mssql_mcp.missing_user",
+            missing_password_key="mssql_mcp.missing_password",
+            host=mssql_host,
+            port=mssql_port,
+            user=mssql_user,
+            password=mssql_password,
+            database=mssql_database,
+            allow_host_backslash=True,
+            user_pattern=_USER_RE,
+            prompt_text_fn=tty_prompt_text,
+            prompt_secret_fn=tty_prompt_secret,
+        )
 
     @staticmethod
     def _apply_session_guards(cursor: Any, lock_timeout_ms: int) -> None:
@@ -261,19 +197,19 @@ class MssqlReadOnlyAdapter(ReadOnlyDatabaseAdapter):
             raise ConnAuthError(f"[CONN_AUTH] {DEFAULT_REDACTION_POLICY.redact(str(exc))}") from exc
 
         driver_type, driver_mod = load_mssql_driver()
-        connect_timeout = _parse_int_env(
+        connect_timeout = parse_clamped_int_env(
             "MSSQL_CONNECT_TIMEOUT",
             CONSTANTS.mssql_default_connect_timeout_sec,
             CONSTANTS.mssql_min_connect_timeout_sec,
             CONSTANTS.mssql_max_connect_timeout_sec,
         )
-        query_timeout = _parse_int_env(
+        query_timeout = parse_clamped_int_env(
             "MSSQL_QUERY_TIMEOUT_SEC",
             CONSTANTS.mssql_default_query_timeout_sec,
             CONSTANTS.mssql_min_query_timeout_sec,
             CONSTANTS.mssql_max_query_timeout_sec,
         )
-        lock_timeout_ms = _parse_int_env(
+        lock_timeout_ms = parse_clamped_int_env(
             "MSSQL_LOCK_TIMEOUT_MS",
             CONSTANTS.mssql_default_lock_timeout_ms,
             CONSTANTS.mssql_min_lock_timeout_ms,

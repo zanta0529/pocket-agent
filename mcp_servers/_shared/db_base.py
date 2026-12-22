@@ -2,18 +2,28 @@
 
 import json
 import math
+import os
+import re
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from mcp_servers._shared.bootstrap import CONSTANTS, t
+from mcp_servers._shared.bootstrap import CONSTANTS, ConnAuthError, t
 from mcp_servers._shared.redaction import (
     DEFAULT_REDACTION_POLICY,
     SENSITIVE_COL_RE,
     RedactionPolicy,
+)
+from mcp_servers._shared.tty import tty_prompt_secret, tty_prompt_text
+from mcp_servers._shared.validation import (
+    clean_param,
+    is_empty_or_null,
+    validate_host,
+    validate_identifier,
+    validate_port,
 )
 
 
@@ -633,3 +643,216 @@ def truncate_health_report(
     else:
         clipped = text[:cut]
     return clipped + notice
+
+
+def parse_clamped_int_env(name: str, default: int, min_val: int, max_val: int) -> int:
+    """解析整數環境變數並夾擠至 [min_val, max_val]；未設定或無效時回傳 default。"""
+    raw = clean_param(os.getenv(name))
+    if not raw:
+        return default
+    try:
+        return max(min_val, min(int(raw), max_val))
+    except ValueError:
+        return default
+
+
+def format_db_tool_error(
+    audit: Any,
+    tool_name: str,
+    exc: Exception,
+    *,
+    sql: str,
+    target: str,
+    status: str = "ERROR",
+    message_key: str = "",
+    redaction_policy: RedactionPolicy = DEFAULT_REDACTION_POLICY,
+) -> str:
+    """記錄集中化稽核日誌並回傳經機密遮罩之 [ERROR] 訊息（ConnAuthError 不套用 message_key）。"""
+    safe_err = redaction_policy.redact(str(exc))
+    audit.log(tool_name, sql, target=target, status=status, detail=safe_err)
+    if message_key and not isinstance(exc, ConnAuthError):
+        return f"[ERROR] {t(message_key, error=safe_err)}"
+    if safe_err.startswith("[ERROR]"):
+        return safe_err
+    return f"[ERROR] {safe_err}"
+
+
+def run_readonly_db_tool(
+    *,
+    adapter: Any,
+    tool_name: str,
+    fn: Callable[[Any, str, str], str],
+    sql_hint: str,
+    host: str = "",
+    port: str = "",
+    user: str = "",
+    password: str = "",
+    database: str = "",
+    explicit_target: str = "",
+    resolve_target_fn: Callable[[str, str], str],
+    error_key: str = "",
+) -> str:
+    """網路型唯讀資料庫工具標準執行樣板：連線 → 解析目標 → 執行回呼 → 稽核遮罩 → 強制 rollback/close。"""
+    conn = None
+    audit_target = adapter.format_audit_target(host, port, user, explicit_target or database)
+    try:
+        conn = adapter.connect(host, port, user, password, database)
+        resolved_target = resolve_target_fn(explicit_target, database)
+        audit_target = adapter.format_audit_target(host, port, user, resolved_target)
+        return fn(conn, resolved_target, audit_target)
+    except ConnAuthError as exc:
+        return format_db_tool_error(
+            adapter.audit,
+            tool_name,
+            exc,
+            sql=sql_hint,
+            target=audit_target,
+            status="AUTH_FAIL",
+        )
+    except Exception as exc:
+        return format_db_tool_error(
+            adapter.audit,
+            tool_name,
+            exc,
+            sql=sql_hint,
+            target=audit_target,
+            status="ERROR",
+            message_key=error_key,
+        )
+    finally:
+        adapter.close_safely(conn)
+
+
+def format_network_db_audit_target(
+    cache: Any,
+    *,
+    env_prefix: str,
+    default_port: str,
+    host: str = "",
+    port: str = "",
+    user: str = "",
+    db: str = "",
+) -> str:
+    """組裝網路型資料庫之稽核目標字串 `{user}@{host}:{port}/{db}`。"""
+    h_key = f"{env_prefix}_HOST"
+    p_key = f"{env_prefix}_PORT"
+    u_key = f"{env_prefix}_USER"
+    d_key = f"{env_prefix}_DATABASE"
+    h = host.strip() or cache.get(h_key) or clean_param(os.getenv(h_key)) or "?"
+    p = port.strip() or cache.get(p_key) or clean_param(os.getenv(p_key)) or default_port
+    u = user.strip() or cache.get(u_key) or clean_param(os.getenv(u_key)) or "?"
+    d = db.strip() or cache.get(d_key) or clean_param(os.getenv(d_key)) or "*"
+    return f"{u}@{h}:{p}/{d}"
+
+
+def resolve_network_db_connection_params(
+    cache: Any,
+    *,
+    env_prefix: str,
+    default_port: str,
+    prompt_host_key: str,
+    prompt_port_key: str,
+    prompt_user_key: str,
+    prompt_password_key: str,
+    missing_host_key: str,
+    missing_user_key: str,
+    missing_password_key: str,
+    host: str = "",
+    port: str = "",
+    user: str = "",
+    password: str = "",
+    database: str = "",
+    allow_host_backslash: bool = False,
+    user_pattern: re.Pattern[str] | None = None,
+    prompt_text_fn: Callable[..., str] = tty_prompt_text,
+    prompt_secret_fn: Callable[..., str] = tty_prompt_secret,
+) -> tuple[str, str, str, str, str]:
+    """依「注入參數 → 記憶體快取 → 環境變數 → 終端機互動詢問」解析網路型資料庫連線參數。"""
+    h_key = f"{env_prefix}_HOST"
+    p_key = f"{env_prefix}_PORT"
+    u_key = f"{env_prefix}_USER"
+    pw_key = f"{env_prefix}_PASSWORD"
+    d_key = f"{env_prefix}_DATABASE"
+    hint = f"{env_prefix}_*"
+
+    with cache.lock:
+        cached_host = cache.get(h_key)
+        cached_port = cache.get(p_key)
+        cached_user = cache.get(u_key)
+        cached_db = cache.get(d_key)
+
+        env_host = clean_param(os.getenv(h_key))
+        env_port = clean_param(os.getenv(p_key))
+        env_user = clean_param(os.getenv(u_key))
+        env_db = clean_param(os.getenv(d_key))
+
+        resolved_host = clean_param(host) or cached_host or env_host
+        resolved_port = clean_param(port) or cached_port or env_port
+        resolved_user = clean_param(user) or cached_user or env_user
+        resolved_db = clean_param(database) or cached_db or env_db
+
+        if not resolved_host:
+            resolved_host = clean_param(prompt_text_fn(t(prompt_host_key), hint=hint))
+        if not resolved_port:
+            resolved_port = clean_param(prompt_text_fn(t(prompt_port_key), hint=hint)) or default_port
+        if not resolved_user:
+            resolved_user = clean_param(prompt_text_fn(t(prompt_user_key, host=resolved_host), hint=hint))
+
+        if not resolved_host:
+            raise ValueError(t(missing_host_key))
+        if not resolved_user:
+            raise ValueError(t(missing_user_key))
+
+        resolved_host = validate_host(resolved_host, h_key, allow_backslash=allow_host_backslash)
+        resolved_port = validate_port(resolved_port, p_key)
+        if user_pattern is not None:
+            resolved_user = validate_identifier(resolved_user, u_key, pattern=user_pattern)
+        else:
+            resolved_user = validate_identifier(resolved_user, u_key)
+        if resolved_db:
+            resolved_db = validate_identifier(resolved_db, d_key)
+
+        norm_env_host = ""
+        if env_host:
+            try:
+                norm_env_host = validate_host(env_host, h_key, allow_backslash=allow_host_backslash)
+            except ValueError:
+                norm_env_host = ""
+        norm_env_port = ""
+        if env_port:
+            try:
+                norm_env_port = validate_port(env_port, p_key)
+            except ValueError:
+                norm_env_port = ""
+
+        target_auth = (resolved_host, resolved_port, resolved_user)
+        cached_auth = (cached_host, cached_port, cached_user)
+        env_matches = (
+            (not norm_env_host or norm_env_host == resolved_host)
+            and (not norm_env_port or norm_env_port == resolved_port)
+            and (not env_user or env_user == resolved_user)
+        )
+
+        resolved_pw = password if not is_empty_or_null(password) else ""
+        if not resolved_pw and target_auth == cached_auth:
+            resolved_pw = cache.get_secret(pw_key)
+        if not resolved_pw and env_matches:
+            env_pw = os.getenv(pw_key)
+            if not is_empty_or_null(env_pw):
+                resolved_pw = str(env_pw)
+
+        if not resolved_pw:
+            resolved_pw = prompt_secret_fn(t(prompt_password_key, user=resolved_user, host=resolved_host))
+        if not resolved_pw:
+            raise ValueError(t(missing_password_key))
+
+        cache.update(
+            {
+                h_key: resolved_host,
+                p_key: resolved_port,
+                u_key: resolved_user,
+                d_key: resolved_db,
+            }
+        )
+        cache.set_secret(pw_key, resolved_pw)
+        return resolved_host, resolved_port, resolved_user, resolved_pw, resolved_db

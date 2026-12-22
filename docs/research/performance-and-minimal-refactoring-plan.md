@@ -1,6 +1,6 @@
 # PocketAgent 效能優化與最小修改重構規劃書
 
-> **文件狀態**：第一批 5 項工作包（`WP-1.2`、`WP-1.1`、`WP-1.5`、`WP-1.4`、`WP-1.0`）已完成實作並完成 Windows 11 完整基準對照（`Commit 523c97aabe78`）。
+> **文件狀態**：已完成全部核准之 9 項工作包並通過驗證（第一、二批 `WP-1.0`～`WP-1.5`、`WP-2.3`；第三批 `WP-2.2`、`WP-3.1`）；`WP-2.1` 依 Phase 0 實測略過，`WP-3.2` 暫不執行。
 > **規範依據**：[PROJECT_INSTRUCTIONS.md](../PROJECT_INSTRUCTIONS.md) 第 3 節（`minimal-change`、設計模式與分層守衛、i18n）、第 5 節（安全與隔離邊界）與第 6 節（驗證規範）。
 
 ---
@@ -89,8 +89,8 @@ flowchart LR
 | `B04_high_hit_direct` | 8,391.443 | 2,161.731 | **3.88x** | 14,457.994 | 3,843.171 | `snippets: 10001 → 5` |
 | `B04_high_hit_fts` | 7,295.542 | 1,461.248 | **4.99x** | 8,321.071 | 1,873.714 | `snippets: 8202 → 5` |
 | `B04_low_hit_fts` | 3,368.456 | 132.068 | **25.51x** | 3,422.769 | 151.970 | `reads=11, snippets=5` |
-| `B05_cache_hit` | 665.010 | 20.557 | **32.35x** | 673.554 | 22.419 | `other_proj_rows=1500`（受惠 `WP-1.2`） |
-| `B05_cache_miss_1file` | 730.849 | 78.667 | **9.29x** | 763.673 | 79.248 | `other_proj_rows=1500`（受惠 `WP-1.2`） |
+| `B05_cache_hit` | 665.010 | 21.281 | **31.25x** | 673.554 | 22.282 | `other_proj_rows=1500`（`WP-1.2`＋`WP-1.3`） |
+| `B05_cache_miss_1file` | 730.849 | 70.417 | **10.38x** | 763.673 | 72.247 | 範圍內主鍵清理＋有界快取＋`cwd`/`mtime_ns` 鍵 |
 | `B06_normal_estimate` | 0.148 | 0.140 | 1.06x | 0.156 | 0.144 | 非瓶頸（已略過 `WP-2.1`） |
 | `B06_rescue_pass_bc` | 15.847 | 15.943 | 0.99x | 16.069 | 16.236 | 非瓶頸（已略過 `WP-2.1`） |
 | `B07_import_main` | 1,714.839 | 515.195 | **3.33x** | 2,073.171 | 521.708 | PEP 562 延遲匯出 |
@@ -145,7 +145,7 @@ flowchart LR
 - **安全與相容性防護**：完整保留 `is_sensitive_part`、`is_path_visible_in_global`、工作區外 symlink 阻擋、多層 `.gitignore`、`SEARCH_MAX_SCAN_FILES` 與 `CancellationScope`。
 - **對應回歸測試**：`tests/test_search_index_and_finder.py`、`tests/test_rag_unified_index.py`、`tests/test_repo_map.py`。
 
-#### WP-1.3：Repo Map 快取未命中全庫掃描與快取鍵修正 — ✅ 已完成（待驗證）
+#### WP-1.3：Repo Map 快取未命中全庫掃描與快取鍵修正 — ✅ 已完成
 
 - **優先級與階段**：P1 ／ Phase 1
 - **修改範圍**：`src/pocket_agent/tools/repo_map.py`、`src/pocket_agent/system/constants.py`
@@ -205,7 +205,7 @@ flowchart LR
 - **安全與相容性防護**：保護最後一則 user 訊息、維持 `ensure_paired_tool_calls()` 成對完整性、超限回滾與 `HistoryCompactor` 取消檢查。
 - **對應回歸測試**：`tests/test_compaction.py`。
 
-#### WP-2.2：串流工具參數重複累積清理（死碼移除）
+#### WP-2.2：串流工具參數重複累積清理（死碼移除） — ✅ 已完成
 
 - **優先級與階段**：P2 ／ Phase 2
 - **修改範圍**：`src/pocket_agent/core/turn_loop.py`、`src/pocket_agent/engines/openai_engine.py`、`src/pocket_agent/engines/chat_engine.py`
@@ -219,7 +219,7 @@ flowchart LR
 - **安全與相容性防護**：嚴守 Chat Completions 僅於 `finish_reason == "tool_calls"` 時派發、無 `Done` 或出現 `EventIncomplete` 時絕不執行工具、`tools=[]` 不重新注入工具。
 - **對應回歸測試**：`tests/test_agent_resilience.py`。
 
-#### WP-2.3：`fs_search.py` 遺漏之 i18n 邊界補齊 — ✅ 已完成（待驗證）
+#### WP-2.3：`fs_search.py` 遺漏之 i18n 邊界補齊 — ✅ 已完成
 
 - **優先級與階段**：P2 ／ Phase 2
 - **修改範圍**：`src/pocket_agent/tools/fs_search.py`、`src/pocket_agent/locales/zh_TW/tools.json`、`src/pocket_agent/locales/en_US/tools.json`
@@ -235,7 +235,7 @@ flowchart LR
 
 > 本階段以「降低未來同步修改漏改風險與維護成本」為目標，非行數刪除配額。
 
-#### WP-3.1：MySQL／MSSQL 唯讀工具生命週期與連線參數共用收斂
+#### WP-3.1：MySQL／MSSQL 唯讀工具生命週期與連線參數共用收斂 — ✅ 已完成
 
 - **優先級與階段**：P2 ／ Phase 3
 - **修改範圍**：`mcp_servers/_shared/db_base.py`、`mcp_servers/mysql/tools/_common.py`、`mcp_servers/mssql/tools/_common.py`（第二子步驟評估：`mcp_servers/mysql/adapter.py` 與 `mcp_servers/mssql/adapter.py`）
@@ -249,7 +249,7 @@ flowchart LR
 - **安全與相容性防護**：保留 `[CONN_AUTH]`、`[ERROR]` 前綴、機密遮罩、強制唯讀交易與 `finally` 階段之 `close_safely()`。
 - **對應回歸測試**：`tests/test_mysql_mcp.py`、`tests/test_mssql_mcp.py`、`tests/test_sqlite_mcp.py`。
 
-#### WP-3.2：LLM 引擎重複樣板收斂
+#### WP-3.2：LLM 引擎重複樣板收斂 — ⏸ 暫不執行（延後評估）
 
 - **優先級與階段**：P3 ／ Phase 3
 - **修改範圍**：`src/pocket_agent/engines/openai_engine.py`、`src/pocket_agent/engines/openai_siwc_engine.py`，以及評估 `src/pocket_agent/engines/chat_engine.py` 與其子類（`azure_engine.py`、`sambanova_engine.py`、`gemini_engine.py`、`ollama_engine.py`、`opencode_engine.py`、`mistral_engine.py`、`groq_engine.py`、`cerebras_engine.py`）

@@ -5,9 +5,9 @@ from collections.abc import Callable
 from typing import Any
 
 from mcp_servers._shared import (
-    DEFAULT_REDACTION_POLICY,
-    ConnAuthError,
     clean_param,
+    format_db_tool_error,
+    run_readonly_db_tool,
     t,
     validate_identifier,
 )
@@ -80,13 +80,15 @@ def format_mssql_error(
     message_key: str = "",
 ) -> str:
     """記錄集中化稽核日誌並回傳經機密遮罩之 [ERROR] 訊息。"""
-    safe_err = DEFAULT_REDACTION_POLICY.redact(str(exc))
-    MSSQL_ADAPTER.audit.log(tool_name, sql, target=target, status=status, detail=safe_err)
-    if message_key and not isinstance(exc, ConnAuthError):
-        return f"[ERROR] {t(message_key, error=safe_err)}"
-    if safe_err.startswith("[ERROR]"):
-        return safe_err
-    return f"[ERROR] {safe_err}"
+    return format_db_tool_error(
+        MSSQL_ADAPTER.audit,
+        tool_name,
+        exc,
+        sql=sql,
+        target=target,
+        status=status,
+        message_key=message_key,
+    )
 
 
 def run_readonly_tool(
@@ -103,34 +105,17 @@ def run_readonly_tool(
     error_key: str = "",
 ) -> str:
     """唯讀工具標準執行樣板：建立連線 → 執行回呼 → 稽核與遮罩錯誤 → 強制 rollback/close。"""
-    conn = None
-    audit_target = MSSQL_ADAPTER.format_audit_target(
-        mssql_host,
-        mssql_port,
-        mssql_user,
-        explicit_db or mssql_database,
+    return run_readonly_db_tool(
+        adapter=MSSQL_ADAPTER,
+        tool_name=tool_name,
+        fn=fn,
+        sql_hint=sql_hint,
+        host=mssql_host,
+        port=mssql_port,
+        user=mssql_user,
+        password=mssql_password,
+        database=mssql_database,
+        explicit_target=explicit_db,
+        resolve_target_fn=resolve_target_db,
+        error_key=error_key,
     )
-    try:
-        conn = MSSQL_ADAPTER.connect(mssql_host, mssql_port, mssql_user, mssql_password, mssql_database)
-        target_db = resolve_target_db(explicit_db, mssql_database)
-        audit_target = MSSQL_ADAPTER.format_audit_target(mssql_host, mssql_port, mssql_user, target_db)
-        return fn(conn, target_db, audit_target)
-    except ConnAuthError as exc:
-        return format_mssql_error(
-            tool_name,
-            exc,
-            sql=sql_hint,
-            target=audit_target,
-            status="AUTH_FAIL",
-        )
-    except Exception as exc:
-        return format_mssql_error(
-            tool_name,
-            exc,
-            sql=sql_hint,
-            target=audit_target,
-            status="ERROR",
-            message_key=error_key,
-        )
-    finally:
-        MSSQL_ADAPTER.close_safely(conn)

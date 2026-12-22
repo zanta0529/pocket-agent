@@ -5,10 +5,9 @@ from collections.abc import Callable
 from typing import Any
 
 from mcp_servers._shared import (
-    DEFAULT_REDACTION_POLICY,
-    ConnAuthError,
     clean_param,
-    t,
+    format_db_tool_error,
+    run_readonly_db_tool,
     validate_identifier,
 )
 from mcp_servers._shared import (
@@ -54,13 +53,15 @@ def format_mysql_error(
     message_key: str = "",
 ) -> str:
     """記錄集中化稽核日誌並回傳經機密遮罩之 [ERROR] 訊息。"""
-    safe_err = DEFAULT_REDACTION_POLICY.redact(str(exc))
-    MYSQL_ADAPTER.audit.log(tool_name, sql, target=target, status=status, detail=safe_err)
-    if message_key and not isinstance(exc, ConnAuthError):
-        return f"[ERROR] {t(message_key, error=safe_err)}"
-    if safe_err.startswith("[ERROR]"):
-        return safe_err
-    return f"[ERROR] {safe_err}"
+    return format_db_tool_error(
+        MYSQL_ADAPTER.audit,
+        tool_name,
+        exc,
+        sql=sql,
+        target=target,
+        status=status,
+        message_key=message_key,
+    )
 
 
 def run_readonly_tool(
@@ -77,34 +78,17 @@ def run_readonly_tool(
     error_key: str = "",
 ) -> str:
     """唯讀工具標準執行樣板：建立連線 → 執行回呼 → 稽核與遮罩錯誤 → 強制 rollback/close。"""
-    conn = None
-    audit_target = MYSQL_ADAPTER.format_audit_target(
-        mysql_host,
-        mysql_port,
-        mysql_user,
-        explicit_schema or mysql_database,
+    return run_readonly_db_tool(
+        adapter=MYSQL_ADAPTER,
+        tool_name=tool_name,
+        fn=fn,
+        sql_hint=sql_hint,
+        host=mysql_host,
+        port=mysql_port,
+        user=mysql_user,
+        password=mysql_password,
+        database=mysql_database,
+        explicit_target=explicit_schema,
+        resolve_target_fn=resolve_target_schema,
+        error_key=error_key,
     )
-    try:
-        conn = MYSQL_ADAPTER.connect(mysql_host, mysql_port, mysql_user, mysql_password, mysql_database)
-        target_schema = resolve_target_schema(explicit_schema, mysql_database)
-        audit_target = MYSQL_ADAPTER.format_audit_target(mysql_host, mysql_port, mysql_user, target_schema)
-        return fn(conn, target_schema, audit_target)
-    except ConnAuthError as exc:
-        return format_mysql_error(
-            tool_name,
-            exc,
-            sql=sql_hint,
-            target=audit_target,
-            status="AUTH_FAIL",
-        )
-    except Exception as exc:
-        return format_mysql_error(
-            tool_name,
-            exc,
-            sql=sql_hint,
-            target=audit_target,
-            status="ERROR",
-            message_key=error_key,
-        )
-    finally:
-        MYSQL_ADAPTER.close_safely(conn)

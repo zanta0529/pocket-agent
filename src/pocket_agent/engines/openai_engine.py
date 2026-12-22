@@ -665,7 +665,7 @@ class OpenAIResponsesEngine(BaseEngine):
             else:
                 raise
 
-        func_calls = {}
+        active_tool_calls: set[str] = set()
         usage_emitted = False
         cancelled = False
         completed_cleanly = False
@@ -691,7 +691,7 @@ class OpenAIResponsesEngine(BaseEngine):
                     item_type = getattr(item, "type", "") if item else ""
                     if item_type == "function_call":
                         cid = item.call_id
-                        func_calls[cid] = {"name": item.name, "args": getattr(item, "arguments", "") or ""}
+                        active_tool_calls.add(cid)
                         yield EventToolCallStart(cid, item.name)
                     elif item_type == "reasoning":
                         yield EventStreamProgress("reasoning.added")
@@ -699,8 +699,7 @@ class OpenAIResponsesEngine(BaseEngine):
                 elif etype == "response.function_call_arguments.delta":
                     cid = getattr(event, "call_id", None)
                     delta = getattr(event, "delta", "")
-                    if cid and cid in func_calls:
-                        func_calls[cid]["args"] += delta
+                    if cid and cid in active_tool_calls:
                         yield EventToolCallDelta(cid, delta)
 
                 elif etype == "response.output_item.done":
@@ -709,8 +708,7 @@ class OpenAIResponsesEngine(BaseEngine):
                     if item_type == "function_call":
                         cid = item.call_id
                         full_args = getattr(item, "arguments", "") or ""
-                        if cid in func_calls:
-                            func_calls[cid]["args"] = full_args
+                        if cid in active_tool_calls:
                             yield EventToolCallDone(cid, item.name, full_args)
 
                     elif item_type == "image_generation_call":

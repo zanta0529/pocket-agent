@@ -136,7 +136,7 @@ servers:
 
 所有隨附之 Stdio MCP 伺服器採用「**共用基礎設施（`_shared/`）＋ 領域子套件（`<domain>/`）＋ 頂層薄入口（`<name>_mcp.py`）**」三層設計：
 
-- **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與自行載入各套件 `locales/<lang>.json` 之 `t()`——整合模式透過 `get_locale()` 同步，獨立模式降級讀 `POCKET_AGENT_LANG`／`MCP_LOCALES_DIR`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy 與資料庫共用基底）。
+- **`mcp_servers/_shared/`**：集中維護 `bootstrap`（路徑初始化、系統常數對齊 `CONSTANTS` 與自行載入各套件 `locales/<lang>.json` 之 `t()`——整合模式透過 `get_locale()` 同步，獨立模式降級讀 `POCKET_AGENT_LANG`／`MCP_LOCALES_DIR`）、`redaction`、`audit`、`tty`、`validation`、`credentials`、`registry`（Factory `create_mcp_server`）與 `db_base`（`SqlGuard` Strategy、資料庫共用基底，以及供 MySQL／MSSQL 共用之網路資料庫唯讀執行模板 `run_readonly_db_tool`、`format_db_tool_error`、`resolve_network_db_connection_params`、`format_network_db_audit_target` 與 `parse_clamped_int_env`；SQLite 因本機檔路徑模型不同維持獨立）。
 - **領域子套件（`browser/`、`sqlite/`、`mysql/`、`mssql/`、`mongodb/`、`github/`、`rhel/`、`win_rdp/`、`netdiag/`、`memory/`）**：內部按安全守門／連線轉接（Adapter）／工具群組（`tools/*.py` 的 `register(mcp)` Command-Registrar，或精簡伺服器直接於 `server.py` 註冊）／組裝器（`server.py`）切分職責。
 - **頂層薄入口（`*_mcp.py`）**：維持既有 `mcp_config.yaml` 與 `--internal-mcp-server`（`runpy.run_path`）之穩定啟動契約。
 
