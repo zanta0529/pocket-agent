@@ -207,6 +207,7 @@
     "pr_labels": "標籤：{labels}",
     "pr_reviewers": "指定審查者：{reviewers}",
     "pr_body_preview": "PR 內文預覽：",
+    "pr_body_empty_warning": "⚠ （警告：PR 內文為空，建議輸入 c 要求模型依專案 PR 範本補齊內文；直接同意亦會被工具驗證阻擋）",
     "pr_update_action": "動作：更新 GitHub Pull Request（不執行 Merge）",
     "pr_update_number": "PR 編號：#{pull_number}",
     "pr_update_state": "目標狀態：{state}",

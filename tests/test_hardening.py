@@ -1107,3 +1107,90 @@ def test_unprefixed_mcp_tool_canonicalization_permissions_and_session_grant(tmp_
         assert fc_names == ["mcp__github__github_get_repo"]
 
     asyncio.run(_run())
+
+
+def test_mcp_missing_required_args_returns_error_before_confirm_and_allows_retry():
+    """呼叫 MCP 工具缺少必填參數時，須於確認閘門前退回 [ERROR] 供模型重試且不彈出空預覽窗。"""
+    from pocket_agent.core.turn_loop import TurnLoopRunner
+    from pocket_agent.engines.base import EventText, EventToolCallDone, EventToolCallStart
+
+    async def _run():
+        mgr = MCPManager()
+        gh_session = MagicMock()
+        gh_session.list_tools = AsyncMock(
+            return_value=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(
+                        name="github_create_pr",
+                        description="create pr",
+                        inputSchema={
+                            "type": "object",
+                            "properties": {
+                                "owner": {"type": "string"},
+                                "repo": {"type": "string"},
+                                "title": {"type": "string"},
+                                "head": {"type": "string"},
+                                "body": {"type": "string"},
+                            },
+                            "required": ["owner", "repo", "title", "head", "body"],
+                        },
+                    )
+                ]
+            )
+        )
+        await mgr._register_tools("github", gh_session, inject={})
+        mgr.call = AsyncMock(return_value="PR created")
+
+        agent = Agent(client=MagicMock(), mcp=mgr, model="test-model", provider="openai")
+        agent.on_confirm = MagicMock(return_value=True)
+        agent._build_tools()
+
+        # 1. 直接呼叫缺少 body 時，須回傳可重試錯誤（short_circuit=False）且不觸發確認或實際呼叫
+        res = await McpToolHandler().execute(
+            "mcp__github__github_create_pr",
+            {"owner": "octocat", "repo": "hello", "title": "feat", "head": "dev"},
+            "c1",
+            agent,
+        )
+        assert res.short_circuit is False
+        assert res.output.startswith("[ERROR]")
+        assert "body" in res.output
+        agent.on_confirm.assert_not_called()
+        mgr.call.assert_not_awaited()
+
+        # 2. TurnLoopRunner 端到端：第 1 輪漏填 body 被攔回，第 2 輪補齊後才彈確認並送出
+        rounds = [
+            [
+                EventToolCallStart(call_id="p1", name="mcp__github__github_create_pr"),
+                EventToolCallDone(
+                    call_id="p1",
+                    name="mcp__github__github_create_pr",
+                    full_args='{"owner": "octocat", "repo": "hello", "title": "feat", "head": "dev"}',
+                ),
+            ],
+            [
+                EventToolCallStart(call_id="p2", name="mcp__github__github_create_pr"),
+                EventToolCallDone(
+                    call_id="p2",
+                    name="mcp__github__github_create_pr",
+                    full_args='{"owner": "octocat", "repo": "hello", "title": "feat", "head": "dev", "body": "## Sum"}',
+                ),
+            ],
+            [EventText(delta="done")],
+        ]
+
+        async def _fake_stream(**_kwargs):
+            for ev in rounds.pop(0):
+                yield ev
+
+        with patch.object(agent.engine, "stream_chat", side_effect=_fake_stream):
+            _, reply = await TurnLoopRunner(agent).run()
+
+        assert reply == "done"
+        agent.on_confirm.assert_called_once_with(
+            "mcp__github__github_create_pr",
+            {"owner": "octocat", "repo": "hello", "title": "feat", "head": "dev", "body": "## Sum"},
+        )
+        mgr.call.assert_awaited_once()
+
+    asyncio.run(_run())

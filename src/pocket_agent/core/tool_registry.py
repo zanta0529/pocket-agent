@@ -903,6 +903,17 @@ class McpToolHandler(ToolHandler):
                 output=f"[ERROR] 權限規則已拒絕執行 MCP 工具 {canonical_name}（符合 permissions.json deny 規則）。",
                 short_circuit=True,
             )
+        missing_fn = getattr(agent.mcp, "get_missing_required_args", None) if hasattr(agent, "mcp") else None
+        if callable(missing_fn):
+            missing_args = missing_fn(canonical_name, args)
+            if isinstance(missing_args, list) and missing_args:
+                missing_str = ", ".join(str(k) for k in missing_args)
+                return ToolExecutionResult(
+                    output=(
+                        f"[ERROR] 呼叫 MCP 工具 {canonical_name} 缺少必填參數：{missing_str}。"
+                        "請補齊所有必填參數後再重新呼叫。"
+                    ),
+                )
         if agent._needs_mcp_confirm(canonical_name, args):
             if agent.on_confirm is None:
                 raise RuntimeError(f"缺乏使用者確認機制，拒絕執行 MCP 工具 {canonical_name}")

@@ -75,6 +75,8 @@ def _format_github_create_pr(tool_name: str, payload: dict[str, Any]) -> str:
     base = payload.get("base") or t("confirmation.pr_auto_base")
     title = payload.get("title", "")
     body = payload.get("body", "")
+    body_str = str(body) if body is not None else ""
+    preview_body = body_str if body_str.strip() else t("confirmation.pr_body_empty_warning")
     draft_label = t("confirmation.pr_mode_draft") if payload.get("draft") else t("confirmation.pr_mode_ready")
     lines = [
         t("confirmation.pr_action"),
@@ -94,7 +96,7 @@ def _format_github_create_pr(tool_name: str, payload: dict[str, Any]) -> str:
         [
             t("confirmation.pr_body_preview"),
             "─" * 40,
-            str(body),
+            preview_body,
             "─" * 40,
         ]
     )

@@ -23,9 +23,11 @@ Create a GitHub Pull Request using the built-in GitHub MCP tools (`mcp__github__
 4. **Check for existing PRs and prepare PR context**:
    - Call `mcp__github__github_list_prs` (`state="open"`) to verify no open PR already exists for `head -> base`. If one already exists, report its PR number and URL and ask before making changes.
    - Call `mcp__github__github_prepare_pr_context` to load the repository PR template and branch diff summary.
+   - Wait for `mcp__github__github_prepare_pr_context` to return the PR template and branch diff before calling `mcp__github__github_create_pr` in a subsequent round; do NOT invoke them in the same tool-calling round.
 
 5. **Draft and create the PR via the runtime confirmation gate**:
    - Follow the PR template strictly and uphold evidence honesty: only mark `[x]` for checks actually verified in this conversation or explicitly stated in `$ARGUMENTS`; leave unverified checks unchecked (`[ ]`) and note `Pending CI` / not run. Write the PR title and body in English by default unless `$ARGUMENTS` requests another language.
+   - Ensure `body` is a complete, non-empty string filled according to the returned PR template before calling `mcp__github__github_create_pr` (never omit `body` or leave it blank).
    - Call `mcp__github__github_create_pr` directly (or in Auto-Route mode, once all read-only inspection is complete, hand off to Executor via `handoff_to_executor` with `target_files: []`, ordered non-empty `steps`, and the complete `owner`, `repo`, `head`, `base`, `title`, and `body` in `plan`) so PocketAgent CLI's `[Runtime Confirmation Gate]` pauses and displays the full preview for explicit user approval. Never auto-merge.
 
 Additional user instructions / verification notes: $ARGUMENTS

@@ -976,6 +976,21 @@ class MCPManager:
             return matches[0]
         return tool_name
 
+    def get_missing_required_args(self, tool_name: str, arguments: dict[str, Any]) -> list[str]:
+        """依據已註冊工具之公開 JSON Schema required 清單，回傳缺漏或為 None 的必填參數名稱。"""
+        entry = self.find_entry(tool_name)
+        if entry is None or not isinstance(entry.schema, dict):
+            return []
+        params = entry.schema.get("parameters")
+        if not isinstance(params, dict):
+            return []
+        required = params.get("required")
+        if not isinstance(required, list):
+            return []
+        return [
+            str(key) for key in required if isinstance(key, str) and (key not in arguments or arguments[key] is None)
+        ]
+
     def find_entry(self, tool_name: str) -> ToolEntry | None:
         """尋找工具 entry，支援前綴名稱（mcp__<server>__<tool>）與原始名稱。"""
         entry = self._tools.get(tool_name)

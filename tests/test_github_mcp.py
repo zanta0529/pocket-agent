@@ -535,10 +535,38 @@ def test_github_create_pr_and_422_error_and_no_merge_tool(monkeypatch):
     assert blocked_pr.startswith("[ERROR] 安全攔截")
     mock_factory.assert_not_called()
 
+    with patch("mcp_servers.github.client.create_http_client") as mock_factory:
+        from pocket_agent.system.i18n import set_locale
+
+        set_locale("zh_TW")
+        empty_zh = asyncio.run(
+            github_mcp.github_create_pr("octocat", "hello", title="feat: x", head="enhance_cli_input", body="   "),
+        )
+        assert empty_zh.startswith("[ERROR]")
+        assert "github_prepare_pr_context" in empty_zh
+
+        set_locale("en_US")
+        try:
+            empty_en = asyncio.run(
+                github_mcp.github_create_pr("octocat", "hello", title="feat: x", head="enhance_cli_input", body=""),
+            )
+        finally:
+            set_locale("zh_TW")
+        assert empty_en.startswith("[ERROR]")
+        assert "PR body cannot be empty" in empty_en
+    mock_factory.assert_not_called()
+
     cm_same, _ = _mock_http_client(json_data={})
     with patch("mcp_servers.github.client.create_http_client", return_value=cm_same):
         same_branch = asyncio.run(
-            github_mcp.github_create_pr("octocat", "hello", title="feat: x", head="main", base="main"),
+            github_mcp.github_create_pr(
+                "octocat",
+                "hello",
+                title="feat: x",
+                head="main",
+                body="## Summary\nTest",
+                base="main",
+            ),
         )
     assert "不可相同" in same_branch
 
@@ -553,6 +581,7 @@ def test_github_create_pr_and_422_error_and_no_merge_tool(monkeypatch):
                 "hello",
                 title="feat: test",
                 head="enhance_cli_input",
+                body="## Summary\nTest",
                 base="main",
             ),
         )
@@ -616,6 +645,29 @@ def test_confirmation_bridge_formats_pr_preview_and_requires_explicit_approval()
         state=SimpleNamespace(accept_edits=True, session_approved_commands={formatted.strip()}),
     )
     assert ConfirmationBridge._is_auto_allowed(dummy_bridge, req) is False
+
+    from pocket_agent.system.i18n import set_locale
+
+    set_locale("zh_TW")
+    empty_req_zh = ConfirmationBridge._build_request(
+        (
+            "mcp__github__github_create_pr",
+            {"owner": "octocat", "repo": "hello", "head": "feat", "base": "main", "title": "feat: x", "body": "  "},
+        ),
+    )
+    assert "警告：PR 內文為空" in empty_req_zh.display_text
+
+    set_locale("en_US")
+    try:
+        empty_req_en = ConfirmationBridge._build_request(
+            (
+                "mcp__github__github_create_pr",
+                {"owner": "octocat", "repo": "hello", "head": "feat", "base": "main", "title": "feat: x", "body": ""},
+            ),
+        )
+    finally:
+        set_locale("zh_TW")
+    assert "Warning: PR body is empty" in empty_req_en.display_text
 
 
 @asynccontextmanager
@@ -1353,6 +1405,7 @@ def test_github_update_issue_and_enhanced_filters_and_pr_labels(monkeypatch):
                 "hello",
                 title="feat: test",
                 head="feat/x",
+                body="## Summary\nTest",
                 base="main",
                 labels=["enhancement"],
                 reviewers=["nonexistent"],
