@@ -261,11 +261,17 @@ def score_fuzzy_filename(display_path: str, filename: str, pattern: str) -> int 
     return None
 
 
-def _is_ignored_by_specs(path_obj: Path, specs: list[tuple[Any, Path]], *, is_dir: bool = False) -> bool:
+def _is_ignored_by_specs(
+    path_obj: Path,
+    specs: list[tuple[Any, Path]],
+    *,
+    is_dir: bool = False,
+    already_resolved: bool = False,
+) -> bool:
     """檢查路徑是否命中任一層已載入之 .gitignore 規則。"""
     if not specs:
         return False
-    resolved = path_obj.resolve(strict=False)
+    resolved = path_obj if already_resolved else path_obj.resolve(strict=False)
     for spec, gitignore_root in specs:
         try:
             rel = resolved.relative_to(gitignore_root).as_posix()
@@ -307,6 +313,15 @@ def _resolve_boundary_root(target: Path, ws_roots: list[Path]) -> Path | None:
     return min(matches, key=lambda r: len(r.parts))
 
 
+def _match_relative_specs(rel_path: str, spec_prefixes: list[tuple[Any, str]]) -> bool:
+    """以預計算之目錄相對前綴比對已載入之 .gitignore 規則。"""
+    for spec, prefix in spec_prefixes:
+        rel = f"{prefix}{rel_path}" if prefix else rel_path
+        if rel and spec.match_file(rel):
+            return True
+    return False
+
+
 def iter_workspace_files(
     roots: list[Path],
     workspace_dirs: list[str] | None,
@@ -315,9 +330,9 @@ def iter_workspace_files(
     is_explicit_file: bool = False,
     extensions: frozenset[str] | None = None,
 ) -> tuple[list[ScannedFile], bool]:
-    """以 os.walk 原地剪枝走訪指定工作區根目錄，回傳 (ScannedFile 清單, 是否達掃描上限)。"""
+    """以 os.scandir 迭代堆疊原地剪枝走訪指定工作區根目錄，回傳 (ScannedFile 清單, 是否達掃描上限)。"""
     try:
-        cwd = Path.cwd().resolve()
+        cwd: Path | None = Path.cwd().resolve()
     except Exception:
         cwd = None
     try:
@@ -328,7 +343,7 @@ def iter_workspace_files(
     ws_roots = resolve_workspace_roots(workspace_dirs)
 
     results: list[ScannedFile] = []
-    seen_paths: set[Path] = set()
+    seen_paths: set[str] = set()
     truncated = False
 
     def _display_for(file_path: Path) -> str:
@@ -349,9 +364,10 @@ def iter_workspace_files(
                 continue
             try:
                 resolved = root.resolve()
-                if resolved not in seen_paths:
+                norm_key = os.path.normcase(str(resolved))
+                if norm_key not in seen_paths:
                     st = resolved.stat()
-                    seen_paths.add(resolved)
+                    seen_paths.add(norm_key)
                     results.append(
                         ScannedFile(
                             path=resolved,
@@ -366,69 +382,184 @@ def iter_workspace_files(
                 continue
             continue
 
-        boundary_root = _resolve_boundary_root(root, ws_roots)
-        spec, gitignore_root = get_ignore_spec(root, boundary_root=boundary_root)
-        base_specs: list[tuple[Any, Path]] = [(spec, gitignore_root)] if spec is not None and gitignore_root else []
-        if _is_ignored_by_specs(root, base_specs, is_dir=True):
+        if root.is_symlink() and not _is_path_allowed_for_search(
+            root, global_user_dir, user_dir_name_lower, workspace_dirs
+        ):
+            continue
+        try:
+            resolved_root = root.resolve()
+        except OSError:
             continue
 
-        specs_by_dir: dict[Path, list[tuple[Any, Path]]] = {root: base_specs}
+        root_in_global = global_user_dir is not None and resolved_root.is_relative_to(global_user_dir)
+        may_contain_global = global_user_dir is not None and global_user_dir.is_relative_to(resolved_root)
+        if any(is_sensitive_part(part) for part in resolved_root.parts):
+            continue
+        if root_in_global:
+            if resolved_root != global_user_dir and not is_path_visible_in_global(
+                resolved_root, global_user_dir, user_dir_name_lower
+            ):
+                continue
+        elif any(part.lower() == user_dir_name_lower for part in resolved_root.parts):
+            continue
 
-        for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        boundary_root = _resolve_boundary_root(resolved_root, ws_roots)
+        spec, gitignore_root = get_ignore_spec(resolved_root, boundary_root=boundary_root)
+        base_specs: list[tuple[Any, Path]] = [(spec, gitignore_root)] if spec is not None and gitignore_root else []
+        if _is_ignored_by_specs(resolved_root, base_specs, is_dir=True, already_resolved=True):
+            continue
+
+        stack: list[tuple[Path, list[tuple[Any, Path]]]] = [(resolved_root, base_specs)]
+        while stack:
             check_cancelled()
-            cur_dir = Path(dirpath)
-            cur_specs = list(specs_by_dir.get(cur_dir, base_specs))
-            if cur_dir != root:
-                nested_gi = cur_dir / ".gitignore"
-                if nested_gi.is_file() and not nested_gi.is_symlink():
-                    resolved_cur = cur_dir.resolve(strict=False)
-                    if all(gi_root != resolved_cur for _, gi_root in cur_specs):
-                        nested_spec = load_gitignore_file(nested_gi)
-                        if nested_spec is not None:
-                            cur_specs = [*cur_specs, (nested_spec, resolved_cur)]
+            cur_dir, cur_specs = stack.pop()
+            try:
+                with os.scandir(cur_dir) as it:
+                    entries = list(it)
+            except OSError:
+                continue
 
-            kept_dirs: list[str] = []
-            for dname in dirnames:
-                if dname.lower() in _SEARCH_EXCLUDED_DIRS:
-                    continue
-                d_path = cur_dir / dname
-                if not _is_path_allowed_for_search(d_path, global_user_dir, user_dir_name_lower, workspace_dirs):
-                    continue
-                if _is_ignored_by_specs(d_path, cur_specs, is_dir=True):
-                    continue
-                kept_dirs.append(dname)
-                specs_by_dir[d_path] = cur_specs
-            kept_dirs.sort(key=str.lower)
-            dirnames[:] = kept_dirs
-
-            filenames.sort(key=str.lower)
-            for fname in filenames:
-                check_cancelled()
-                if extensions is not None and Path(fname).suffix.lower() not in extensions:
-                    continue
-                f_path = cur_dir / fname
-                if not _is_path_allowed_for_search(f_path, global_user_dir, user_dir_name_lower, workspace_dirs):
-                    continue
-                if _is_ignored_by_specs(f_path, cur_specs, is_dir=False):
-                    continue
+            dir_entries: list[os.DirEntry[str]] = []
+            file_entries: list[os.DirEntry[str]] = []
+            gitignore_entry: os.DirEntry[str] | None = None
+            for entry in entries:
                 try:
-                    resolved = f_path.resolve()
-                    if resolved in seen_paths or not resolved.is_file():
-                        continue
-                    st = resolved.stat()
+                    if entry.is_dir(follow_symlinks=False):
+                        dir_entries.append(entry)
+                    else:
+                        file_entries.append(entry)
+                        if cur_dir != resolved_root and entry.name == ".gitignore" and not entry.is_symlink():
+                            gitignore_entry = entry
                 except OSError:
                     continue
-                seen_paths.add(resolved)
-                results.append(
-                    ScannedFile(
-                        path=resolved,
-                        root=root,
-                        display_path=_display_for(resolved),
-                        mtime=st.st_mtime,
-                        size=st.st_size,
-                        mtime_ns=st.st_mtime_ns,
+
+            if gitignore_entry is not None:
+                try:
+                    if gitignore_entry.is_file(follow_symlinks=False) and all(
+                        gi_root != cur_dir for _, gi_root in cur_specs
+                    ):
+                        nested_spec = load_gitignore_file(Path(gitignore_entry.path))
+                        if nested_spec is not None:
+                            cur_specs = [*cur_specs, (nested_spec, cur_dir)]
+                except OSError:
+                    pass
+
+            spec_prefixes: list[tuple[Any, str]] = []
+            if cur_specs:
+                for gi_spec, gi_root in cur_specs:
+                    try:
+                        rel_dir = cur_dir.relative_to(gi_root).as_posix()
+                    except ValueError:
+                        continue
+                    prefix = "" if rel_dir in ("", ".") else f"{rel_dir}/"
+                    spec_prefixes.append((gi_spec, prefix))
+
+            cur_rel_cwd: str | None = None
+            if not is_explicit_file and cwd is not None and cur_dir.is_relative_to(cwd):
+                rel_cwd = cur_dir.relative_to(cwd)
+                cur_rel_cwd = "" if str(rel_cwd) == "." else f"{rel_cwd}{os.sep}"
+
+            need_global_check = may_contain_global or (root_in_global and cur_dir == global_user_dir)
+
+            kept_dirs: list[tuple[str, Path]] = []
+            for d_entry in dir_entries:
+                dname = d_entry.name
+                dname_low = dname.lower()
+                if dname_low in _SEARCH_EXCLUDED_DIRS:
+                    continue
+                if is_sensitive_part(dname):
+                    continue
+                try:
+                    if d_entry.is_symlink():
+                        continue
+                except OSError:
+                    continue
+                d_path = cur_dir / dname
+                if need_global_check:
+                    if not is_path_visible_in_global(d_path, global_user_dir, user_dir_name_lower):
+                        continue
+                elif dname_low == user_dir_name_lower:
+                    continue
+                if spec_prefixes and _match_relative_specs(f"{dname}/", spec_prefixes):
+                    continue
+                kept_dirs.append((dname_low, d_path))
+
+            kept_dirs.sort(key=lambda item: item[0])
+            for _dname_low, d_path in reversed(kept_dirs):
+                stack.append((d_path, cur_specs))
+
+            file_entries.sort(key=lambda entry: entry.name.lower())
+            for f_entry in file_entries:
+                check_cancelled()
+                fname = f_entry.name
+                if extensions is not None and os.path.splitext(fname)[1].lower() not in extensions:
+                    continue
+                try:
+                    is_link = f_entry.is_symlink()
+                except OSError:
+                    continue
+
+                if is_link:
+                    f_path = cur_dir / fname
+                    if not _is_path_allowed_for_search(f_path, global_user_dir, user_dir_name_lower, workspace_dirs):
+                        continue
+                    if _is_ignored_by_specs(f_path, cur_specs, is_dir=False):
+                        continue
+                    try:
+                        resolved = f_path.resolve()
+                        norm_key = os.path.normcase(str(resolved))
+                        if norm_key in seen_paths or not resolved.is_file():
+                            continue
+                        st = resolved.stat()
+                    except OSError:
+                        continue
+                    seen_paths.add(norm_key)
+                    results.append(
+                        ScannedFile(
+                            path=resolved,
+                            root=root,
+                            display_path=_display_for(resolved),
+                            mtime=st.st_mtime,
+                            size=st.st_size,
+                            mtime_ns=st.st_mtime_ns,
+                        )
                     )
-                )
+                else:
+                    if is_sensitive_part(fname):
+                        continue
+                    if need_global_check:
+                        if not is_path_visible_in_global(cur_dir / fname, global_user_dir, user_dir_name_lower):
+                            continue
+                    elif fname.lower() == user_dir_name_lower:
+                        continue
+                    if spec_prefixes and _match_relative_specs(fname, spec_prefixes):
+                        continue
+                    try:
+                        if not f_entry.is_file(follow_symlinks=False):
+                            continue
+                        norm_key = os.path.normcase(f_entry.path)
+                        if norm_key in seen_paths:
+                            continue
+                        st = f_entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    seen_paths.add(norm_key)
+                    if is_explicit_file:
+                        disp = fname
+                    elif cur_rel_cwd is not None:
+                        disp = f"{cur_rel_cwd}{fname}"
+                    else:
+                        disp = f_entry.path
+                    results.append(
+                        ScannedFile(
+                            path=Path(f_entry.path),
+                            root=root,
+                            display_path=disp,
+                            mtime=st.st_mtime,
+                            size=st.st_size,
+                            mtime_ns=st.st_mtime_ns,
+                        )
+                    )
                 if len(results) >= max_files:
                     truncated = True
                     return results, truncated
