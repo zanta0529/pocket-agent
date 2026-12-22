@@ -701,12 +701,7 @@ def search_files_in_targets(
         workspace_dirs,
         is_explicit_file=is_explicit_file,
     )
-    scan_trunc_notice = (
-        f"\n[系統提示] 工作區檔案數已達單次掃描上限（{SEARCH_MAX_SCAN_FILES:,} 檔），"
-        "搜尋結果可能不完整；建議以 `path` 或 `file_pattern` 縮小範圍。"
-        if scan_truncated
-        else ""
-    )
+    scan_trunc_notice = t("fs_tool.search_scan_truncated", max_files=SEARCH_MAX_SCAN_FILES) if scan_truncated else ""
 
     name_filter = _create_filename_filter(file_pattern, fuzzy=fuzzy)
     filtered_files = name_filter.filter(scanned_files) if name_filter is not None else scanned_files
@@ -717,11 +712,7 @@ def search_files_in_targets(
         for sf in filtered_files:
             results.append(sf.display_path)
             if len(results) >= DEFAULT_SEARCH_MAX_RESULTS:
-                results.append(
-                    f"... (結果過多，已自動截斷前 {DEFAULT_SEARCH_MAX_RESULTS} 筆)\n"
-                    "[系統建議] 若要尋找特定內容，請利用 search_files 設定 `query`，\n"
-                    "或利用 `file_pattern` 限縮範圍。"
-                )
+                results.append(t("fs_tool.search_files_truncated", max_results=DEFAULT_SEARCH_MAX_RESULTS))
                 break
         if not results:
             return t("fs_tool.search_no_file_match", pattern=file_pattern) + scan_trunc_notice
@@ -762,12 +753,7 @@ def search_files_in_targets(
                 snippet = snippet[:DEFAULT_SEARCH_LINE_MAX_CHARS] + "..."
             results.append(f"{sf.display_path}:{i + 1}: {snippet}")
             if len(results) >= DEFAULT_SEARCH_MAX_RESULTS:
-                results.append(
-                    f"... (結果過多，已自動截斷前 {DEFAULT_SEARCH_MAX_RESULTS} 筆)\n"
-                    "[系統建議] 若要繼續閱讀特定檔案，"
-                    "請使用 `read_file` 並設定 `start_line`/`end_line`；\n"
-                    "若要精準搜尋，請在 `search_files` 設定更精確的 `query` 或 `file_pattern`。"
-                )
+                results.append(t("fs_tool.search_content_truncated", max_results=DEFAULT_SEARCH_MAX_RESULTS))
                 return wrap_external_content(f"{header}\n" + "\n".join(results) + scan_trunc_notice)
 
     if not results:

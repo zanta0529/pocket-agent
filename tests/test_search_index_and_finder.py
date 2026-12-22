@@ -567,6 +567,12 @@ def test_search_files_allows_build_ancestor_root_and_reports_scan_truncation(tmp
     monkeypatch.setattr(fs_search, "iter_workspace_files", lambda *a, **kw: ([], True))
     res_trunc = fs.call_fs_tool("search_files", {"query": "ANY"}, on_confirm=None, workspace_dirs=[str(proj)])
     assert "單次掃描上限" in res_trunc
+    try:
+        set_locale("en_US")
+        res_trunc_en = fs.call_fs_tool("search_files", {"query": "ANY"}, on_confirm=None, workspace_dirs=[str(proj)])
+        assert "single-scan limit" in res_trunc_en
+    finally:
+        set_locale("zh_TW")
 
 
 def test_search_index_fts_rowid_lifecycle_and_last_seen_throttle(tmp_path: Path) -> None:

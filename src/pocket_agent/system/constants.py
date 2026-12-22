@@ -277,6 +277,7 @@ DEFAULT_FAILURE_CAPSULE_MAX_CHARS = 2400  # Spillover 失敗日誌精煉摘要�
 DEFAULT_COMPACTION_KEEP_MESSAGES = 6  # /compact 摘要時保留的最近對話訊息數
 DEFAULT_REPO_MAP_BUDGET_TOKENS = 1024  # AST 鳥瞰地圖佔用的 Token 預算
 REPO_MAP_MAX_SCAN_FILES = 2_000  # Repo Map 單次掃描之檔案數量防護上限
+REPO_MAP_MEMORY_CACHE_MAX_ENTRIES = 32  # Repo Map 記憶體結果快取上限（避免長期工作區異動無限成長）
 REPO_MAP_PAGERANK_DAMPING = 0.85  # Repo Map 跨檔引用圖 PageRank 阻尼係數
 REPO_MAP_PAGERANK_ITERATIONS = 15  # Repo Map PageRank 固定疊代次數
 REPO_MAP_PAGERANK_MAX_FILES = 300  # 建置跨檔引用圖的檔案數量上限

@@ -1,6 +1,6 @@
 # PocketAgent 效能優化與最小修改重構規劃書
 
-> **文件狀態**：已完成 Phase 0 基準量測（`Commit b09a7959e5a4`，Windows 11，Python 3.15.2，SQLite 3.53.4，10,000 檔），進入 Phase 1 逐包實作。
+> **文件狀態**：第一批 5 項工作包（`WP-1.2`、`WP-1.1`、`WP-1.5`、`WP-1.4`、`WP-1.0`）已完成實作並完成 Windows 11 完整基準對照（`Commit 523c97aabe78`）。
 > **規範依據**：[PROJECT_INSTRUCTIONS.md](../PROJECT_INSTRUCTIONS.md) 第 3 節（`minimal-change`、設計模式與分層守衛、i18n）、第 5 節（安全與隔離邊界）與第 6 節（驗證規範）。
 
 ---
@@ -73,28 +73,28 @@ flowchart LR
 | `B07` | CLI 啟動時間剖析 | 全新行程（`src/pocket_agent/main.py` 頂層已採延遲匯入） | 重點落在 `CliFrontend` 與 `Agent` 初始化鏈路之模組載入與建構耗時 |
 | `B08` | 程式碼規模與重複度基準 | 主程式 `src/pocket_agent/` 與 `mcp_servers/` | 排除空白、純註解與測試之有效行數、重複邏輯區塊數 |
 
-### 2.3 驗收紀錄表（已填入 Phase 0 `full` 模式實測基線）
+### 2.3 驗收紀錄表（Phase 0 基線 vs 第一批完成後 `full` 實測）
 
-環境：`Commit b09a7959e5a4` ／ Python `3.15.2` ／ SQLite `3.53.4`（FTS5 Trigram: `True`）／ Windows 11 ／ 24 核心；規模 `10,000` 檔、暖機 `5` 次、重複 `30` 次（`B08` 主程式有效程式碼共 `60,443` 行：`src/pocket_agent` 38,135 行／127 檔、`mcp_servers` 22,308 行／123 檔；`tests` 31,549 行／65 檔；`scripts + build_scripts` 1,445 行／5 檔）。
+基線環境：`Commit b09a7959e5a4`；第一批驗收環境：`Commit 523c97aabe78` ／ Python `3.15.2` ／ SQLite `3.53.4`（FTS5 Trigram: `True`）／ Windows 11 ／ 24 核心；規模 `10,000` 檔、暖機 `5` 次、重複 `30` 次（`B08` 最新有效程式碼：`src/pocket_agent` 38,351 行／127 檔、`mcp_servers` 22,308 行／123 檔、`tests` 31,708 行／65 檔、`scripts + build_scripts` 1,446 行／5 檔）。
 
-| 基準編號 | 原始 P50 (ms) | 改善 P50 (ms) | 原始 P95 (ms) | 改善 P95 (ms) | 關鍵指標／實測觀察 | 功能一致性 |
-| :--- | ---: | ---: | ---: | ---: | :--- | :--- |
-| `B01_walk` | 3,304.934 | 待測 | 6,052.872 | 待測 | `resolve` 20,232 次（2,763 ms）、`nt._getfinalpathname` 40,464 次（2,519 ms） | 待驗 |
-| `B02_cold_build` | 10,608.448 | 待測 | 10,608.448 | 待測 | `EXPLAIN QUERY PLAN`: `SCAN file_content_fts VIRTUAL TABLE INDEX 0:` | 待驗 |
-| `B02_warm_noop` | 50.655 | 待測 | 61.275 | 待測 | 0% 異動（量測 `last_seen` 寫入） | 待驗 |
-| `B02_update_1pct` | 3,749.877 | 待測 | 3,906.653 | 待測 | 修改 100 檔 | 待驗 |
-| `B02_update_10pct` | 8,217.290 | 待測 | 8,265.221 | 待測 | 修改 1,000 檔 | 待驗 |
-| `B03_pattern_warm_fts` | 3,399.782 | 待測 | 3,489.292 | 待測 | 僅 8 檔命中（暖 FTS） | 待驗 |
-| `B03_pattern_cold_fts` | 11,793.856 | 待測 | 11,793.856 | 待測 | 僅 8 檔命中（冷 FTS） | 待驗 |
-| `B04_high_hit_direct` | 8,391.443 | 待測 | 14,457.994 | 待測 | `reads=10001, snippets=10001` | 待驗 |
-| `B04_high_hit_fts` | 7,295.542 | 待測 | 8,321.071 | 待測 | `reads=8202, snippets=8202` | 待驗 |
-| `B04_low_hit_fts` | 3,368.456 | 待測 | 3,422.769 | 待測 | `reads=6, snippets=6` | 待驗 |
-| `B05_cache_hit` | 665.010 | 待測 | 673.554 | 待測 | `other_proj_rows=1500` | 待驗 |
-| `B05_cache_miss_1file` | 730.849 | 待測 | 763.673 | 待測 | 改 1 檔 `mtime`，`other_proj_rows=1500` | 待驗 |
-| `B06_normal_estimate` | 0.148 | 略過 | 0.156 | 略過 | `tools=50, messages=40`（非瓶頸） | 基準保留 |
-| `B06_rescue_pass_bc` | 15.847 | 略過 | 16.069 | 略過 | `estimate_items_calls=58`（非瓶頸） | 基準保留 |
-| `B07_import_main` | 1,714.839 | 待測 | 2,073.171 | 待測 | `import pocket_agent` 急切載入 `openai.types`（406 ms）與 `mcp.client`（374 ms） | 待驗 |
-| `B07_import_frontend` | 1,681.559 | 待測 | 1,726.651 | 待測 | 同上（累積 1,189 ms） | 待驗 |
+| 基準編號 | 原始 P50 (ms) | 改善 P50 (ms) | 加速倍率 (P50) | 原始 P95 (ms) | 改善 P95 (ms) | 關鍵指標／實測觀察 |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `B01_walk` | 3,304.934 | 78.944 | **41.86x** | 6,052.872 | 85.209 | `os.scandir` ＋消除重複 `resolve()` |
+| `B02_cold_build` | 10,608.448 | 1,905.912 | **5.57x** | 10,608.448 | 1,905.912 | 新檔跳過無效 `DELETE`、`fts_rowid` |
+| `B02_warm_noop` | 50.655 | 20.532 | **2.47x** | 61.275 | 22.080 | `last_seen` 節流（3,600 秒） |
+| `B02_update_1pct` | 3,749.877 | 297.228 | **12.62x** | 3,906.653 | 325.018 | 修改 100 檔 |
+| `B02_update_10pct` | 8,217.290 | 2,692.919 | **3.05x** | 8,265.221 | 2,799.910 | 修改 1,000 檔 |
+| `B03_pattern_warm_fts` | 3,399.782 | 101.608 | **33.46x** | 3,489.292 | 109.101 | 僅 8 檔命中，直掃跳過 FTS |
+| `B03_pattern_cold_fts` | 11,793.856 | 101.575 | **116.11x** | 11,793.856 | 101.575 | 僅 8 檔命中，直掃跳過冷建 |
+| `B04_high_hit_direct` | 8,391.443 | 2,161.731 | **3.88x** | 14,457.994 | 3,843.171 | `snippets: 10001 → 5` |
+| `B04_high_hit_fts` | 7,295.542 | 1,461.248 | **4.99x** | 8,321.071 | 1,873.714 | `snippets: 8202 → 5` |
+| `B04_low_hit_fts` | 3,368.456 | 132.068 | **25.51x** | 3,422.769 | 151.970 | `reads=11, snippets=5` |
+| `B05_cache_hit` | 665.010 | 20.557 | **32.35x** | 673.554 | 22.419 | `other_proj_rows=1500`（受惠 `WP-1.2`） |
+| `B05_cache_miss_1file` | 730.849 | 78.667 | **9.29x** | 763.673 | 79.248 | `other_proj_rows=1500`（受惠 `WP-1.2`） |
+| `B06_normal_estimate` | 0.148 | 0.140 | 1.06x | 0.156 | 0.144 | 非瓶頸（已略過 `WP-2.1`） |
+| `B06_rescue_pass_bc` | 15.847 | 15.943 | 0.99x | 16.069 | 16.236 | 非瓶頸（已略過 `WP-2.1`） |
+| `B07_import_main` | 1,714.839 | 515.195 | **3.33x** | 2,073.171 | 521.708 | PEP 562 延遲匯出 |
+| `B07_import_frontend` | 1,681.559 | 500.710 | **3.36x** | 1,726.651 | 502.765 | PEP 562 延遲匯出 |
 
 ---
 
@@ -106,7 +106,7 @@ flowchart LR
 
 > **核准第一批實作順序**：`WP-1.2` → `WP-1.1` → `WP-1.5` → `WP-1.4` → `WP-1.0`（每包完成後以 `--compare` 與對應 `pytest` 單獨驗證）。
 
-#### WP-1.0：`pocket_agent` 套件頂層 PEP 562 延遲匯出（Phase 0 新發現）
+#### WP-1.0：`pocket_agent` 套件頂層 PEP 562 延遲匯出（Phase 0 新發現）— ✅ 已完成
 
 - **優先級與階段**：P1 ／ Phase 1（排於第一批第 5 順位）
 - **修改範圍**：`src/pocket_agent/__init__.py`
@@ -116,7 +116,7 @@ flowchart LR
 - **安全與相容性防護**：確保 `.env` 仍於任何子模組讀取環境變數前載入，且支援 `from pocket_agent import Agent` 等既有匯入語法。
 - **對應回歸測試**：全套 `pytest` 與 `B07_import_main` 前後比對。
 
-#### WP-1.1：FTS5 索引同步與寫入放大優化
+#### WP-1.1：FTS5 索引同步與寫入放大優化 — ✅ 已完成
 
 - **優先級與階段**：P1 ／ Phase 1
 - **修改範圍**：`src/pocket_agent/tools/search_index.py`（視需要於 `src/pocket_agent/system/constants.py` 新增節流常數）
@@ -131,7 +131,7 @@ flowchart LR
 - **安全與相容性防護**：保留 `mtime_ns` 奈秒精度判斷、大檔／逾時標記 `indexed_complete = 0` 之補掃聯集、敏感會話禁止落盤與 `CancellationScope` 中斷檢查。
 - **對應回歸測試**：`tests/test_search_index_and_finder.py`、`tests/test_rag_unified_index.py`。
 
-#### WP-1.2：共用工作區檔案走訪熱路徑優化
+#### WP-1.2：共用工作區檔案走訪熱路徑優化 — ✅ 已完成
 
 - **優先級與階段**：P1 ／ Phase 1
 - **修改範圍**：`src/pocket_agent/tools/fs_search.py`（`iter_workspace_files()`、`_is_ignored_by_specs()`）
@@ -145,7 +145,7 @@ flowchart LR
 - **安全與相容性防護**：完整保留 `is_sensitive_part`、`is_path_visible_in_global`、工作區外 symlink 阻擋、多層 `.gitignore`、`SEARCH_MAX_SCAN_FILES` 與 `CancellationScope`。
 - **對應回歸測試**：`tests/test_search_index_and_finder.py`、`tests/test_rag_unified_index.py`、`tests/test_repo_map.py`。
 
-#### WP-1.3：Repo Map 快取未命中全庫掃描與快取鍵修正
+#### WP-1.3：Repo Map 快取未命中全庫掃描與快取鍵修正 — ✅ 已完成（待驗證）
 
 - **優先級與階段**：P1 ／ Phase 1
 - **修改範圍**：`src/pocket_agent/tools/repo_map.py`、`src/pocket_agent/system/constants.py`
@@ -160,7 +160,7 @@ flowchart LR
 - **安全與相容性防護**：維持快取命中前置（命中 `_map_cache` 前絕不重跑 PageRank）、Token 預算早停與 `_rank_files_with_pagerank()` 串流讀前綴契約。
 - **對應回歸測試**：`tests/test_repo_map.py`、`tests/test_capabilities.py`。
 
-#### WP-1.4：RAG 延後摘要產生與評分單次掃描
+#### WP-1.4：RAG 延後摘要產生與評分單次掃描 — ✅ 已完成
 
 - **優先級與階段**：P1 ／ Phase 1
 - **修改範圍**：`src/pocket_agent/tools/rag.py`
@@ -173,7 +173,7 @@ flowchart LR
 - **安全與相容性防護**：維持排序、行號、高亮 `>>><<<`、僅路徑命中、UTF-8 BOM／CP950 解碼、`<external_content>` 跳脫、`allow_disk_index=False` 敏感會話禁用索引與取消檢查。
 - **對應回歸測試**：`tests/test_rag_unified_index.py`。
 
-#### WP-1.5：`search_files` 小候選直接掃描與模糊排序契約修復
+#### WP-1.5：`search_files` 小候選直接掃描與模糊排序契約修復 — ✅ 已完成
 
 - **優先級與階段**：P1 ／ Phase 1
 - **修改範圍**：`src/pocket_agent/tools/fs_search.py`（`search_files_in_targets()`）
@@ -219,7 +219,7 @@ flowchart LR
 - **安全與相容性防護**：嚴守 Chat Completions 僅於 `finish_reason == "tool_calls"` 時派發、無 `Done` 或出現 `EventIncomplete` 時絕不執行工具、`tools=[]` 不重新注入工具。
 - **對應回歸測試**：`tests/test_agent_resilience.py`。
 
-#### WP-2.3：`fs_search.py` 遺漏之 i18n 邊界補齊
+#### WP-2.3：`fs_search.py` 遺漏之 i18n 邊界補齊 — ✅ 已完成（待驗證）
 
 - **優先級與階段**：P2 ／ Phase 2
 - **修改範圍**：`src/pocket_agent/tools/fs_search.py`、`src/pocket_agent/locales/zh_TW/tools.json`、`src/pocket_agent/locales/en_US/tools.json`

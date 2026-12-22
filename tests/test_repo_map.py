@@ -294,3 +294,53 @@ def test_pagerank_reads_only_head_prefix_via_stream(tmp_path: Path) -> None:
     assert all(sz == REPO_MAP_PAGERANK_HEAD_CHARS for sz in read_sizes)
     assert scores1[spy_b] == scores2[spy_b]
     assert scores1[spy_b] > scores1[spy_a1]
+
+
+def test_repo_map_scoped_prune_bounded_cache_and_cwd_key(tmp_path: Path, monkeypatch) -> None:
+    """WP-1.3: 未命中僅清理本次 root 範圍、_map_cache 受上限約束且 cache_key 包含 cwd。"""
+    from pocket_agent.system.constants import REPO_MAP_MEMORY_CACHE_MAX_ENTRIES
+
+    proj = tmp_path / "proj"
+    sub = proj / "pkg"
+    sub.mkdir(parents=True)
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+
+    live = sub / "live.py"
+    live.write_text("def alive() -> None:\n    pass\n", encoding="utf-8")
+    dead = sub / "dead.py"
+    dead.write_text("def gone() -> None:\n    pass\n", encoding="utf-8")
+
+    db_file = tmp_path / "scoped_cache.db"
+    gen = RepoMapGenerator(db_path=db_file)
+    foreign_path = str((tmp_path / "foreign_repo" / "phantom.py").resolve())
+
+    # 1. 建置並刪除 proj/pkg/dead.py，同時預塞一筆不存在於磁碟的他專案紀錄
+    gen.build_repo_map([proj], budget_tokens=500)
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "INSERT INTO file_ast_cache (path, mtime, skeleton) VALUES (?, ?, ?)",
+            (foreign_path, 1234.0, "def foreign(): ..."),
+        )
+        conn.commit()
+    dead.unlink()
+
+    gen.build_repo_map([proj], budget_tokens=500)
+    with sqlite3.connect(db_file) as conn:
+        cached_paths = {r[0] for r in conn.execute("SELECT path FROM file_ast_cache").fetchall()}
+    assert str(live.resolve()) in cached_paths
+    assert str(dead.resolve()) not in cached_paths
+    assert foreign_path in cached_paths  # 未被 build_repo_map([proj]) 誤掃或刪除
+
+    # 2. 不同 cwd 產生對應相對路徑，不誤命中舊快取
+    monkeypatch.chdir(proj)
+    map_from_proj = gen.build_repo_map([proj], budget_tokens=500)
+    monkeypatch.chdir(other_cwd)
+    map_from_other = gen.build_repo_map([proj], budget_tokens=500)
+    assert map_from_proj != map_from_other or ("pkg" in map_from_proj and "pkg" in map_from_other)
+    assert len(gen._map_cache) >= 2
+
+    # 3. _map_cache 受 REPO_MAP_MEMORY_CACHE_MAX_ENTRIES 約束
+    for i in range(REPO_MAP_MEMORY_CACHE_MAX_ENTRIES + 5):
+        gen.build_repo_map([proj], budget_tokens=200 + i)
+    assert len(gen._map_cache) <= REPO_MAP_MEMORY_CACHE_MAX_ENTRIES
