@@ -643,3 +643,62 @@ def test_search_index_fts_rowid_lifecycle_and_last_seen_throttle(tmp_path: Path)
     assert len(fts_all) == 1
     assert fts_all[0][1] == str(text_a.resolve())
     assert meta_beta_rowid is None
+
+
+def test_search_files_small_pattern_skips_fts_and_fuzzy_preserves_order(tmp_path: Path, monkeypatch) -> None:
+    """WP-1.5: 篩選後小候選直接掃描不觸發 FTS5 同步；大候選啟用 FTS5 時仍保留 fuzzy 排序。"""
+    proj = tmp_path / "proj"
+    (proj / "aaa_pkg").mkdir(parents=True)
+    (proj / "zzz_pkg").mkdir(parents=True)
+    monkeypatch.chdir(proj)
+
+    (proj / "special_one.py").write_text("PATTERN_NEEDLE_XYZ = 1\n", encoding="utf-8")
+    (proj / "aaa_pkg" / "my_x_auth_helper.py").write_text("AUTH_SHARED_TOKEN = 1\n", encoding="utf-8")
+    (proj / "aaa_pkg" / "other_auth_util.py").write_text("AUTH_SHARED_TOKEN = 2\n", encoding="utf-8")
+    (proj / "zzz_pkg" / "auth.py").write_text("AUTH_SHARED_TOKEN = 3\n", encoding="utf-8")
+    for idx in range(3):
+        (proj / f"filler_{idx}.py").write_text(f"FILLER_{idx} = True\n", encoding="utf-8")
+
+    db_path = tmp_path / "db" / "wp15_idx.db"
+    idx = WorkspaceSearchIndex(db_path=db_path)
+    fts_calls = 0
+    orig_sync_query = idx.sync_and_query_candidates
+
+    def _spy_sync(*args, **kwargs):
+        nonlocal fts_calls
+        fts_calls += 1
+        return orig_sync_query(*args, **kwargs)
+
+    monkeypatch.setattr(idx, "sync_and_query_candidates", _spy_sync)
+    monkeypatch.setattr(fs, "default_search_index", idx)
+    monkeypatch.setattr(fs, "SEARCH_FTS_THRESHOLD_FILES", 2)
+
+    # 1. 小候選（filtered_files=1 <= threshold=2）直接掃描，不觸發 FTS5 同步
+    res_small = fs.call_fs_tool(
+        "search_files",
+        {"query": "PATTERN_NEEDLE_XYZ", "file_pattern": "special_*.py"},
+        on_confirm=None,
+        workspace_dirs=[str(proj)],
+    )
+    assert "special_one.py:1:" in res_small
+    assert fts_calls == 0
+    assert not db_path.exists()
+
+    # 2. 大候選（filtered_files=3 > threshold=2）啟用 FTS5，且 fuzzy 排序與直接掃描一致
+    res_fuzzy_fts = fs.call_fs_tool(
+        "search_files",
+        {"query": "AUTH_SHARED_TOKEN", "file_pattern": "auth", "fuzzy": True},
+        on_confirm=None,
+        workspace_dirs=[str(proj)],
+    )
+    res_fuzzy_direct = fs.call_fs_tool(
+        "search_files",
+        {"query": "AUTH_SHARED_TOKEN", "file_pattern": "auth", "fuzzy": True},
+        on_confirm=None,
+        workspace_dirs=[str(proj)],
+        allow_disk_index=False,
+    )
+    assert fts_calls == 1
+    assert db_path.is_file()
+    assert res_fuzzy_fts == res_fuzzy_direct
+    assert res_fuzzy_fts.index("auth.py") < res_fuzzy_fts.index("my_x_auth_helper.py")

@@ -731,7 +731,7 @@ def search_files_in_targets(
     candidate_files = filtered_files
     active_index = search_index if search_index is not None else default_search_index
     effective_threshold = SEARCH_FTS_THRESHOLD_FILES if fts_threshold is None else fts_threshold
-    if allow_disk_index and not is_regex and len(query.strip()) >= 3 and len(scanned_files) > effective_threshold:
+    if allow_disk_index and not is_regex and len(query.strip()) >= 3 and len(filtered_files) > effective_threshold:
         fts_candidates = active_index.sync_and_query_candidates(
             scanned_files,
             valid_targets,
@@ -740,8 +740,8 @@ def search_files_in_targets(
         )
         if fts_candidates is not None:
             if file_pattern:
-                allowed_set = {sf.path for sf in filtered_files}
-                candidate_files = [sf for sf in fts_candidates if sf.path in allowed_set]
+                fts_set = {sf.path for sf in fts_candidates}
+                candidate_files = [sf for sf in filtered_files if sf.path in fts_set]
             else:
                 candidate_files = fts_candidates
 
