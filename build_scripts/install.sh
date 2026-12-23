@@ -166,7 +166,13 @@ echo "[INFO] Downloading PocketAgent ($DISPLAY_VER) from $REPO..."
 curl -fsSL "$ARCHIVE_URL" -o "$ARCHIVE_FILE"
 
 echo "[INFO] Extracting source archive..."
-tar -xzf "$ARCHIVE_FILE" -C "$EXTRACT_DIR"
+# 部分環境未實作 openat2，新版 tar 會失敗，改用 Python 解壓
+if ! tar -xzf "$ARCHIVE_FILE" -C "$EXTRACT_DIR" 2>/dev/null; then
+    echo "[WARN] tar failed; retrying with Python tarfile..."
+    rm -rf "$EXTRACT_DIR"
+    mkdir -p "$EXTRACT_DIR"
+    python3 -I -m tarfile -e "$ARCHIVE_FILE" "$EXTRACT_DIR"
+fi
 
 SRC_ROOT=""
 for d in "$EXTRACT_DIR"/*; do
