@@ -249,8 +249,8 @@ pocket run "Summarize recent changes" --json
 git diff | pocket run "Review this diff" --json-schema schema.json
 ```
 
-- Supports positional prompt and/or piped `stdin` (bounded at `100,000` chars with truncation notice), `--json` structured report, `--json-schema` (zero-dependency schema validation with automatic retry), `--accept-edits`, `--profile`, and `--model`.
-- Explicit exit codes: `0` success, `1` execution/validation error, `2` interactive approval required by confirmation gate.
+- Supports positional prompt and/or piped `stdin` (bounded at `100,000` chars with truncation notice), `--json` structured report, `--json-schema` (zero-dependency schema validation with automatic retry), `--accept-edits`, `--profile`, `--model`, and `-v`/`--verbose` (auto-enabled on interactive TTY to stream progress to `stderr` without polluting `stdout`).
+- Explicit exit codes: `0` success, `1` execution/validation error, `2` interactive approval required by confirmation gate, `130` interrupted by `Ctrl+C` (`SIGINT`).
 
 ---
 

@@ -84,7 +84,8 @@ def main(ctx, cli, system, resume, session_id):
 @click.option("--accept-edits", is_flag=True, help="非互動模式自動核准工作區內檔案寫入")
 @click.option("--profile", "tool_profile", default=None, help="覆寫工具配置檔 (auto / full / minimal / nano)")
 @click.option("--model", default=None, help="暫時覆寫本次執行使用的模型名稱")
-def run_headless(prompt, system, json_output, json_schema_raw, accept_edits, tool_profile, model):
+@click.option("-v", "--verbose", is_flag=True, help="於 stderr 顯示即時執行進度（終端機互動時預設自動啟用）")
+def run_headless(prompt, system, json_output, json_schema_raw, accept_edits, tool_profile, model, verbose):
     """非互動單次執行模式（支援 stdin 管線與 JSON Schema 驗證）。"""
     from pocket_agent.frontend.headless import HeadlessFrontend, HeadlessOptions, load_json_schema_arg
     from pocket_agent.system.constants import HEADLESS_EXIT_ERROR
@@ -111,6 +112,7 @@ def run_headless(prompt, system, json_output, json_schema_raw, accept_edits, too
         accept_edits=accept_edits,
         tool_profile=tool_profile,
         model=model,
+        verbose=verbose,
     )
     exit_code = HeadlessFrontend().run_once(options)
     raise SystemExit(exit_code)
