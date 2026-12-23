@@ -1,6 +1,8 @@
 """強化功能單元測試：Headless `pocket run`、多語言 PageRank Repo Map、Memory 過期警示、/tune。"""
 
 import asyncio
+import io
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -27,6 +29,7 @@ from pocket_agent.system import config as config_mod
 from pocket_agent.system.constants import (
     HEADLESS_EXIT_APPROVAL_REQUIRED,
     HEADLESS_EXIT_ERROR,
+    HEADLESS_EXIT_INTERRUPTED,
     HEADLESS_EXIT_OK,
 )
 from pocket_agent.tools.repo_map import RepoMapGenerator, extract_file_skeleton
@@ -143,7 +146,17 @@ def test_click_run_command_validation_and_dispatch(monkeypatch):
     monkeypatch.setattr(HeadlessFrontend, "run_once", _fake_run_once)
     ok_res = runner.invoke(
         cli_main,
-        ["run", "summarize", "--json", "--accept-edits", "--profile", "nano", "--json-schema", '{"type":"object"}'],
+        [
+            "run",
+            "summarize",
+            "--json",
+            "--accept-edits",
+            "--verbose",
+            "--profile",
+            "nano",
+            "--json-schema",
+            '{"type":"object"}',
+        ],
         input="piped text",
     )
     assert ok_res.exit_code == HEADLESS_EXIT_OK
@@ -152,8 +165,167 @@ def test_click_run_command_validation_and_dispatch(monkeypatch):
     assert captured[0].stdin_text == "piped text"
     assert captured[0].json_output is True
     assert captured[0].accept_edits is True
+    assert captured[0].verbose is True
     assert captured[0].tool_profile == "nano"
     assert captured[0].json_schema == {"type": "object"}
+
+
+def _stub_headless_runtime(
+    monkeypatch,
+    events: list[str],
+    *,
+    total_tokens: int = 321,
+    mcp_delay: float = 0.0,
+    emit_stream: bool = False,
+):
+    from pocket_agent.core import agent as agent_mod
+    from pocket_agent.core import instructions as instr_mod
+    from pocket_agent.extensions import mcp as mcp_mod
+    from pocket_agent.system import auth as auth_mod
+
+    class _FakeClient:
+        async def close(self):
+            events.append("client.close")
+
+    class _FakeMCP:
+        async def start(self, *, on_start=None):
+            events.append("mcp.start")
+            if on_start is not None:
+                on_start(1)
+            if mcp_delay > 0:
+                await asyncio.sleep(mcp_delay)
+            return SimpleNamespace(
+                total_servers=1,
+                ready_servers=1,
+                failed_servers=0,
+                total_tools=2,
+                lazy_servers=0,
+                disabled_servers=0,
+            )
+
+        async def stop(self, timeout: float = 3.0):
+            events.append(f"mcp.stop:{timeout}")
+
+    class _FakeAgent:
+        def __init__(self, client, **_kw):
+            self.client = client
+            self.on_confirm = None
+            self.on_stream = None
+            self.accept_edits = False
+            self.tool_profile = "auto"
+            self.total_tokens = total_tokens
+
+        async def chat(self, _prompt: str):
+            events.append("agent.chat")
+            if emit_stream and self.on_stream is not None:
+                self.on_stream("thinking", "hmm")
+                self.on_stream("tool_start", {"name": "read_file", "arguments": {"path": "README.md"}})
+                self.on_stream("text", "ok")
+            return "", "summary ok", f"Thought for 1.0s, {self.total_tokens} tokens"
+
+        async def shutdown(self, timeout: float = 3.0):
+            events.append(f"agent.shutdown:{timeout}")
+
+    async def _fake_instructions(sys_prompt: str):
+        return sys_prompt, []
+
+    monkeypatch.setattr(instr_mod, "load_system_instructions", _fake_instructions)
+    monkeypatch.setattr(auth_mod, "get_provider_client", lambda: _FakeClient())
+    monkeypatch.setattr(auth_mod, "load_config", lambda: {"active_provider": "openai", "system": {}})
+    monkeypatch.setattr(auth_mod, "get_model", lambda: "gpt-test")
+    monkeypatch.setattr(mcp_mod, "MCPManager", _FakeMCP)
+    monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
+
+
+def test_headless_frontend_run_async_lifecycle_and_token_reporting(monkeypatch):
+    events: list[str] = []
+    _stub_headless_runtime(monkeypatch, events, total_tokens=321)
+
+    out = io.StringIO()
+    err = io.StringIO()
+    code = HeadlessFrontend().run_once(
+        HeadlessOptions(prompt="hi", json_output=True),
+        stdout=out,
+        stderr=err,
+    )
+
+    assert code == HEADLESS_EXIT_OK
+    assert err.getvalue() == ""
+    assert events == ["mcp.start", "agent.chat", "agent.shutdown:3.0", "mcp.stop:3.0", "client.close"]
+    payload = json.loads(out.getvalue())
+    assert payload["ok"] is True
+    assert payload["total_tokens"] == 321
+
+
+def test_headless_frontend_nano_profile_skips_mcp_start(monkeypatch):
+    events: list[str] = []
+    _stub_headless_runtime(monkeypatch, events, total_tokens=42)
+
+    out = io.StringIO()
+    err = io.StringIO()
+    code = HeadlessFrontend().run_once(
+        HeadlessOptions(prompt="hi", tool_profile="nano"),
+        stdout=out,
+        stderr=err,
+    )
+
+    assert code == HEADLESS_EXIT_OK
+    assert err.getvalue() == ""
+    assert "mcp.start" not in events
+    assert events == ["agent.chat", "agent.shutdown:3.0", "mcp.stop:3.0", "client.close"]
+
+
+def test_headless_frontend_verbose_progress_goes_only_to_stderr(monkeypatch):
+    events: list[str] = []
+    _stub_headless_runtime(monkeypatch, events, total_tokens=99, emit_stream=True)
+
+    out = io.StringIO()
+    err = io.StringIO()
+    code = HeadlessFrontend().run_once(
+        HeadlessOptions(prompt="hi", json_output=True, verbose=True),
+        stdout=out,
+        stderr=err,
+    )
+
+    assert code == HEADLESS_EXIT_OK
+    payload = json.loads(out.getvalue())
+    assert payload["ok"] is True
+    assert payload["total_tokens"] == 99
+    err_text = err.getvalue()
+    assert "[headless]" in err_text
+    assert "Thinking..." in err_text
+    assert "Tool: read_file (README.md)" in err_text
+    assert "Generating response..." in err_text
+    assert "Done (" in err_text
+
+
+def test_headless_frontend_mcp_start_timeout_degrades_gracefully(monkeypatch):
+    from pocket_agent.frontend import headless as headless_mod
+
+    events: list[str] = []
+    _stub_headless_runtime(monkeypatch, events, total_tokens=15, mcp_delay=5.0)
+    monkeypatch.setattr(headless_mod, "HEADLESS_MCP_START_TIMEOUT_SEC", 0.05)
+
+    out = io.StringIO()
+    err = io.StringIO()
+    code = HeadlessFrontend().run_once(
+        HeadlessOptions(prompt="hi"),
+        stdout=out,
+        stderr=err,
+    )
+
+    assert code == HEADLESS_EXIT_OK
+    assert "timed out" in err.getvalue()
+    assert events == ["mcp.start", "agent.chat", "agent.shutdown:3.0", "mcp.stop:3.0", "client.close"]
+
+
+def test_headless_frontend_keyboard_interrupt_returns_130(monkeypatch):
+    async def _raise_kb(_self, _options, _stdout, _stderr):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(HeadlessFrontend, "_run_async", _raise_kb)
+    code = HeadlessFrontend().run_once(HeadlessOptions(prompt="hi"), stdout=io.StringIO(), stderr=io.StringIO())
+    assert code == HEADLESS_EXIT_INTERRUPTED
 
 
 # ==============================================================================

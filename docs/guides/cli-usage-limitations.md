@@ -46,10 +46,11 @@
 
 ## 非互動無頭執行 (`pocket run`)
 
-- **指令語法**：`pocket run [PROMPT] [--system TEXT] [--json] [--json-schema PATH_OR_JSON] [--accept-edits] [--profile auto|full|minimal|nano] [--model MODEL]`
+- **指令語法**：`pocket run [PROMPT] [--system TEXT] [--json] [--json-schema PATH_OR_JSON] [--accept-edits] [--profile auto|full|minimal|nano] [--model MODEL] [-v|--verbose]`
 - **輸入來源**：支援位置參數 `PROMPT`、管線 `stdin` 或兩者組合（`<stdin>` 超過 `100,000` 字元時自動截斷並於 `stderr` 警告）；兩者皆空時以結束碼 `1` 失敗退出。
 - **結構化輸出驗證 (`--json-schema`)**：使用內建純 Python 零依賴驗證器檢查模型回覆，若格式不符將自動要求模型修正重試（預設最多重試 `2` 次）；通過後於 `stdout` 輸出純淨 JSON（搭配 `--json` 則包裝完整執行報告 `ok`、`exit_code`、`data`、`total_tokens`）。
-- **結束碼契約**：`0` 表示成功；`1` 表示執行例外、參數錯誤或 Schema 驗證失敗；`2`（`HEADLESS_EXIT_APPROVAL_REQUIRED`）表示觸發非互動確認閘門而被安全攔截。
+- **即時進度與 MCP 啟動逾時**：互動終端機執行（`stderr.isatty()`）或指定 `-v`／`--verbose` 時，會於 `stderr` 即時輸出 `[headless]` 階段進度與安全白名單工具參數摘要（絕不污染 `stdout`）；MCP 啟動具備 `30` 秒逾時保護（逾時後警告並繼續執行），`--profile nano` 則直接略過 MCP 啟動。
+- **結束碼契約**：`0` 表示成功；`1` 表示執行例外、參數錯誤或 Schema 驗證失敗；`2`（`HEADLESS_EXIT_APPROVAL_REQUIRED`）表示觸發非互動確認閘門而被安全攔截；`130`（`HEADLESS_EXIT_INTERRUPTED`）表示遭使用者 `Ctrl+C`（`SIGINT`）中斷（支援兩段式優雅收尾／強制退出）。
 
 ## 子代理與平行路由 (Subagent Routing)
 

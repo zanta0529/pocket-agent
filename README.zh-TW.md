@@ -249,8 +249,8 @@ pocket run "摘要近期程式碼變更" --json
 git diff | pocket run "審查此 diff 風險" --json-schema schema.json
 ```
 
-- 支援位置參數提示詞與管線 `stdin` 輸入（上限 `100,000` 字元，超限自動截斷並於 `stderr` 提示）、`--json` 結構化報告、`--json-schema`（純 Python 零依賴驗證與失敗自動重試）、`--accept-edits`、`--profile` 與 `--model`。
-- 明確結束碼：`0` 成功、`1` 執行或驗證失敗、`2` 非互動確認閘門攔截需人工核准。
+- 支援位置參數提示詞與管線 `stdin` 輸入（上限 `100,000` 字元，超限自動截斷並於 `stderr` 提示）、`--json` 結構化報告、`--json-schema`（純 Python 零依賴驗證與失敗自動重試）、`--accept-edits`、`--profile`、`--model` 與 `-v`／`--verbose`（互動終端機自動於 `stderr` 顯示進度、不污染 `stdout`）。
+- 明確結束碼：`0` 成功、`1` 執行或驗證失敗、`2` 非互動確認閘門攔截需人工核准、`130` 遭 `Ctrl+C`（`SIGINT`）中斷。
 
 ---
 

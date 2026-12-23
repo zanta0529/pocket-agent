@@ -1,9 +1,14 @@
 """非互動無頭執行前端（Strategy Pattern：`pocket run`）。"""
 
 import asyncio
+import inspect
 import json
 import re
+import signal
 import sys
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
@@ -12,12 +17,43 @@ from pocket_agent.frontend.base import FrontendStrategy
 from pocket_agent.system.constants import (
     HEADLESS_EXIT_APPROVAL_REQUIRED,
     HEADLESS_EXIT_ERROR,
+    HEADLESS_EXIT_INTERRUPTED,
     HEADLESS_EXIT_OK,
     HEADLESS_JSON_SCHEMA_MAX_RETRIES,
+    HEADLESS_MCP_START_TIMEOUT_SEC,
     HEADLESS_STDIN_MAX_CHARS,
 )
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
+_SAFE_PROGRESS_ARG_KEYS: tuple[str, ...] = ("path", "file_path", "directory", "query", "pattern", "server_name")
+
+
+def _format_tool_progress(data: Any) -> str:
+    """僅從安全白名單參數萃取精簡工具執行提示，避免在 stderr 洩漏機密或長文字。"""
+    if not isinstance(data, dict):
+        return "Tool: running..."
+    name = str(data.get("name") or "tool")
+    raw_args = data.get("arguments")
+    parsed_args: dict[str, Any] = {}
+    if isinstance(raw_args, dict):
+        parsed_args = raw_args
+    elif isinstance(raw_args, str) and raw_args.strip():
+        try:
+            loaded = json.loads(raw_args)
+            if isinstance(loaded, dict):
+                parsed_args = loaded
+        except json.JSONDecodeError:
+            parsed_args = {}
+
+    for key in _SAFE_PROGRESS_ARG_KEYS:
+        val = parsed_args.get(key)
+        if val is None:
+            continue
+        text = " ".join(str(val).split()).strip()
+        if text:
+            hint = text if len(text) <= 60 else text[:57] + "..."
+            return f"Tool: {name} ({hint})"
+    return f"Tool: {name}"
 
 
 def _json_type_matches(value: Any, expected: str) -> bool:
@@ -201,6 +237,7 @@ class HeadlessOptions:
     accept_edits: bool = False
     tool_profile: str | None = None
     model: str | None = None
+    verbose: bool = False
     max_schema_retries: int = HEADLESS_JSON_SCHEMA_MAX_RETRIES
 
 
@@ -235,8 +272,13 @@ class HeadlessRunResult:
         return payload
 
 
-async def execute_headless_agent(agent: Any, options: HeadlessOptions) -> HeadlessRunResult:
-    """在已建構的 Agent 實例上執行單次非互動任務，處理確認閘門與 Schema 重試。"""
+async def execute_headless_agent(
+    agent: Any,
+    options: HeadlessOptions,
+    *,
+    on_progress: Callable[[str], None] | None = None,
+) -> HeadlessRunResult:
+    """在已建構的 Agent 實例上執行單次非互動任務，處理確認閘門、進度回報與 Schema 重試。"""
     if hasattr(agent, "set_accept_edits"):
         agent.set_accept_edits(bool(options.accept_edits))
     else:
@@ -273,6 +315,36 @@ async def execute_headless_agent(agent: Any, options: HeadlessOptions) -> Headle
             f"{schema_str}"
         )
 
+    has_prev_stream = hasattr(agent, "on_stream")
+    prev_on_stream = getattr(agent, "on_stream", None)
+    if on_progress is not None:
+        thinking_shown = False
+        text_shown = False
+
+        def _on_stream(kind: str, data: Any = None) -> None:
+            nonlocal thinking_shown, text_shown
+            if kind == "round_start":
+                thinking_shown = False
+                text_shown = False
+            elif kind == "phase_change":
+                phase = data.get("phase") if isinstance(data, dict) else data
+                if phase:
+                    on_progress(f"Phase: {phase}")
+            elif kind == "thinking":
+                if not thinking_shown:
+                    thinking_shown = True
+                    on_progress("Thinking...")
+            elif kind == "tool_start":
+                thinking_shown = False
+                text_shown = False
+                on_progress(_format_tool_progress(data))
+            elif kind == "text":
+                if not text_shown:
+                    text_shown = True
+                    on_progress("Generating response...")
+
+        agent.on_stream = _on_stream
+
     attempts = 0
     current_prompt = full_prompt
     reply = ""
@@ -280,68 +352,86 @@ async def execute_headless_agent(agent: Any, options: HeadlessOptions) -> Headle
     last_schema_errors: list[str] = []
 
     max_attempts = 1 + max(0, options.max_schema_retries) if options.json_schema is not None else 1
-    while attempts < max_attempts:
-        attempts += 1
-        try:
-            _thinking, reply, usage = await agent.chat(current_prompt)
-            if isinstance(usage, int):
-                total_tokens = usage
-        except Exception as exc:
-            return HeadlessRunResult(
-                exit_code=HEADLESS_EXIT_ERROR,
-                reply=reply,
-                approval_prompts=approval_prompts,
-                error=str(exc),
-                total_tokens=total_tokens,
-                schema_attempts=attempts,
-                stdin_truncated=stdin_truncated,
-            )
+    try:
+        while attempts < max_attempts:
+            attempts += 1
+            if on_progress is not None:
+                if attempts == 1:
+                    on_progress("Sending request...")
+                else:
+                    on_progress(f"Retrying JSON Schema validation ({attempts - 1}/{options.max_schema_retries})...")
+            try:
+                _thinking, reply, usage = await agent.chat(current_prompt)
+                agent_tokens = getattr(agent, "total_tokens", None)
+                if isinstance(agent_tokens, int) and not isinstance(agent_tokens, bool):
+                    total_tokens = agent_tokens
+                elif isinstance(usage, int) and not isinstance(usage, bool):
+                    total_tokens = usage
+            except Exception as exc:
+                return HeadlessRunResult(
+                    exit_code=HEADLESS_EXIT_ERROR,
+                    reply=reply,
+                    approval_prompts=approval_prompts,
+                    error=str(exc),
+                    total_tokens=total_tokens,
+                    schema_attempts=attempts,
+                    stdin_truncated=stdin_truncated,
+                )
 
-        if approval_prompts:
-            return HeadlessRunResult(
-                exit_code=HEADLESS_EXIT_APPROVAL_REQUIRED,
-                reply=reply,
-                approval_prompts=approval_prompts,
-                error="Interactive approval required in headless mode.",
-                total_tokens=total_tokens,
-                schema_attempts=attempts,
-                stdin_truncated=stdin_truncated,
-            )
+            if approval_prompts:
+                return HeadlessRunResult(
+                    exit_code=HEADLESS_EXIT_APPROVAL_REQUIRED,
+                    reply=reply,
+                    approval_prompts=approval_prompts,
+                    error="Interactive approval required in headless mode.",
+                    total_tokens=total_tokens,
+                    schema_attempts=attempts,
+                    stdin_truncated=stdin_truncated,
+                )
 
-        if options.json_schema is None:
-            return HeadlessRunResult(
-                exit_code=HEADLESS_EXIT_OK,
-                reply=reply,
-                total_tokens=total_tokens,
-                schema_attempts=attempts,
-                stdin_truncated=stdin_truncated,
-            )
+            if options.json_schema is None:
+                return HeadlessRunResult(
+                    exit_code=HEADLESS_EXIT_OK,
+                    reply=reply,
+                    total_tokens=total_tokens,
+                    schema_attempts=attempts,
+                    stdin_truncated=stdin_truncated,
+                )
 
-        try:
-            parsed = extract_json_payload(reply)
-            schema_errors = validate_json_schema(parsed, options.json_schema)
-        except Exception as exc:
-            parsed = None
-            schema_errors = [str(exc)]
+            try:
+                parsed = extract_json_payload(reply)
+                schema_errors = validate_json_schema(parsed, options.json_schema)
+            except Exception as exc:
+                parsed = None
+                schema_errors = [str(exc)]
 
-        if not schema_errors:
-            return HeadlessRunResult(
-                exit_code=HEADLESS_EXIT_OK,
-                reply=reply,
-                parsed_json=parsed,
-                total_tokens=total_tokens,
-                schema_attempts=attempts,
-                stdin_truncated=stdin_truncated,
-            )
+            if not schema_errors:
+                return HeadlessRunResult(
+                    exit_code=HEADLESS_EXIT_OK,
+                    reply=reply,
+                    parsed_json=parsed,
+                    total_tokens=total_tokens,
+                    schema_attempts=attempts,
+                    stdin_truncated=stdin_truncated,
+                )
 
-        last_schema_errors = schema_errors
-        if attempts < max_attempts:
-            err_summary = "; ".join(schema_errors[:5])
-            current_prompt = (
-                "Your previous output failed JSON Schema validation:\n"
-                f"{err_summary}\n\n"
-                "Please output ONLY valid JSON strictly matching the requested schema."
-            )
+            last_schema_errors = schema_errors
+            if attempts < max_attempts:
+                err_summary = "; ".join(schema_errors[:5])
+                current_prompt = (
+                    "Your previous output failed JSON Schema validation:\n"
+                    f"{err_summary}\n\n"
+                    "Please output ONLY valid JSON strictly matching the requested schema."
+                )
+    finally:
+        if on_progress is not None:
+            if has_prev_stream:
+                agent.on_stream = prev_on_stream
+            else:
+                try:
+                    delattr(agent, "on_stream")
+                except AttributeError:
+                    pass
 
     return HeadlessRunResult(
         exit_code=HEADLESS_EXIT_ERROR,
@@ -376,50 +466,201 @@ class HeadlessFrontend(FrontendStrategy):
     ) -> int:
         out_stream = stdout or sys.stdout
         err_stream = stderr or sys.stderr
-        return asyncio.run(self._run_async(options, out_stream, err_stream))
+        try:
+            return asyncio.run(self._run_async(options, out_stream, err_stream))
+        except KeyboardInterrupt:
+            return HEADLESS_EXIT_INTERRUPTED
 
     async def _run_async(self, options: HeadlessOptions, stdout: TextIO, stderr: TextIO) -> int:
         from pocket_agent.core.agent import Agent
         from pocket_agent.core.instructions import load_system_instructions
+        from pocket_agent.core.tool_profiles import resolve_tool_profile
         from pocket_agent.extensions.mcp import MCPManager
         from pocket_agent.system.auth import get_model, get_provider_client, load_config
+        from pocket_agent.system.compat import setup_win_sigint_workaround
 
-        try:
-            system_prompt, _sources = await load_system_instructions(options.system_prompt)
-            client = get_provider_client()
-            active_provider = load_config().get("active_provider", "openai")
-            model_name = options.model or get_model()
-        except Exception as exc:
-            err_payload = HeadlessRunResult(exit_code=HEADLESS_EXIT_ERROR, reply="", error=str(exc))
-            if options.json_output:
-                stdout.write(json.dumps(err_payload.to_json_dict(), ensure_ascii=False, indent=2) + "\n")
-            else:
-                stderr.write(f"[ERROR] {exc}\n")
-            return HEADLESS_EXIT_ERROR
+        started_at = time.monotonic()
+        sigint_task = setup_win_sigint_workaround()
+        show_progress = bool(options.verbose or (hasattr(stderr, "isatty") and stderr.isatty()))
 
-        mcp = MCPManager()
-        try:
-            await mcp.start_all()
-        except Exception as exc:
-            stderr.write(f"[WARN] MCP startup error: {exc}\n")
-
-        try:
-            agent = Agent(
-                client=client,
-                mcp=mcp,
-                provider=active_provider,
-                model=model_name,
-                system_prompt=system_prompt,
-            )
-            result = await execute_headless_agent(agent, options)
-        finally:
+        def _write_stderr(text: str) -> None:
             try:
-                await mcp.aclose()
+                stderr.write(text)
+                if hasattr(stderr, "flush"):
+                    stderr.flush()
             except Exception:
                 pass
 
+        def emit(msg: str) -> None:
+            if show_progress:
+                _write_stderr(f"[headless] {msg}\n")
+
+        loop = asyncio.get_running_loop()
+        active_task: asyncio.Task[Any] | None = None
+        cleanup_task: asyncio.Task[Any] | None = None
+        interrupted = False
+        force_abort = False
+        client: Any = None
+        mcp: Any = None
+        agent: Any = None
+        prev_sigint: Any = None
+        installed_sigint = False
+
+        def _on_interrupt() -> None:
+            nonlocal interrupted, force_abort
+            if not interrupted:
+                interrupted = True
+                _write_stderr("[headless] Interrupted (Ctrl+C), shutting down... (press Ctrl+C again to force exit)\n")
+                if agent is not None and hasattr(agent, "request_stop"):
+                    try:
+                        agent.request_stop()
+                    except Exception:
+                        pass
+                if active_task is not None and not active_task.done():
+                    active_task.cancel()
+                return
+            if not force_abort:
+                force_abort = True
+                if active_task is not None and not active_task.done():
+                    active_task.cancel()
+                if cleanup_task is not None and not cleanup_task.done():
+                    cleanup_task.cancel()
+
+        def _sigint_handler(_signum: int, _frame: object) -> None:
+            loop.call_soon_threadsafe(_on_interrupt)
+
+        if threading.current_thread() is threading.main_thread():
+            prev_sigint = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, _sigint_handler)
+            installed_sigint = True
+
+        result: HeadlessRunResult | None = None
+        try:
+            emit("Loading configuration and instructions...")
+            try:
+                system_prompt, _sources = await load_system_instructions(options.system_prompt)
+                client = get_provider_client()
+                cfg = load_config() or {}
+                active_provider = cfg.get("active_provider", "openai")
+                model_name = options.model or get_model()
+            except Exception as exc:
+                err_payload = HeadlessRunResult(exit_code=HEADLESS_EXIT_ERROR, reply="", error=str(exc))
+                if options.json_output:
+                    stdout.write(json.dumps(err_payload.to_json_dict(), ensure_ascii=False, indent=2) + "\n")
+                else:
+                    _write_stderr(f"[ERROR] {exc}\n")
+                return HEADLESS_EXIT_ERROR
+
+            emit(f"Model: {active_provider} / {model_name}")
+            raw_profile = options.tool_profile or (cfg.get("system") or {}).get("tool_profile")
+            profile_spec = resolve_tool_profile(raw_profile)
+
+            mcp = MCPManager()
+            if profile_spec.allow_connected_mcp:
+                active_task = asyncio.create_task(mcp.start(on_start=lambda n: emit(f"Starting {n} MCP server(s)...")))
+                try:
+                    startup = await asyncio.wait_for(active_task, timeout=HEADLESS_MCP_START_TIMEOUT_SEC)
+                except asyncio.CancelledError:
+                    if interrupted:
+                        startup = None
+                    else:
+                        raise
+                except asyncio.TimeoutError:
+                    startup = None
+                    _write_stderr(
+                        f"[WARN] MCP startup timed out after {HEADLESS_MCP_START_TIMEOUT_SEC:.0f}s; "
+                        "continuing without pending MCP servers.\n"
+                    )
+                except Exception as exc:
+                    startup = None
+                    _write_stderr(f"[WARN] MCP startup error: {exc}\n")
+                finally:
+                    active_task = None
+
+                if startup is not None and not interrupted:
+                    total_srv = getattr(startup, "total_servers", 0)
+                    lazy_srv = getattr(startup, "lazy_servers", 0)
+                    if total_srv > 0 or lazy_srv > 0:
+                        ready_srv = getattr(startup, "ready_servers", 0)
+                        total_tools = getattr(startup, "total_tools", 0)
+                        emit(f"MCP ready ({ready_srv} connected, {total_tools} tools, {lazy_srv} lazy).")
+            else:
+                emit(f"Profile '{profile_spec.name}': MCP skipped.")
+
+            if not interrupted:
+                agent = Agent(
+                    client=client,
+                    mcp=mcp,
+                    provider=active_provider,
+                    model=model_name,
+                    system_prompt=system_prompt,
+                )
+                active_task = asyncio.create_task(
+                    execute_headless_agent(
+                        agent,
+                        options,
+                        on_progress=emit if show_progress else None,
+                    )
+                )
+                try:
+                    result = await active_task
+                except asyncio.CancelledError:
+                    if not interrupted:
+                        raise
+                finally:
+                    active_task = None
+        finally:
+
+            async def _cleanup() -> None:
+                if agent is not None and hasattr(agent, "shutdown"):
+                    try:
+                        await asyncio.wait_for(agent.shutdown(timeout=3.0), timeout=3.5)
+                    except Exception:
+                        pass
+                if mcp is not None:
+                    try:
+                        await asyncio.wait_for(mcp.stop(timeout=3.0), timeout=3.5)
+                    except Exception:
+                        pass
+                active_client = getattr(agent, "client", None) or client
+                if active_client is not None and hasattr(active_client, "close"):
+                    try:
+                        close_res = active_client.close()
+                        if inspect.isawaitable(close_res):
+                            await asyncio.wait_for(close_res, timeout=2.0)
+                    except Exception:
+                        pass
+
+            cleanup_task = asyncio.create_task(_cleanup())
+            try:
+                await asyncio.wait_for(asyncio.shield(cleanup_task), timeout=8.0)
+            except asyncio.TimeoutError, asyncio.CancelledError:
+                cleanup_task.cancel()
+            finally:
+                cleanup_task = None
+                if sigint_task is not None and not sigint_task.done():
+                    sigint_task.cancel()
+                    try:
+                        await sigint_task
+                    except asyncio.CancelledError, Exception:
+                        pass
+                if installed_sigint:
+                    signal.signal(signal.SIGINT, prev_sigint)
+
+        if interrupted or result is None:
+            if options.json_output:
+                int_payload = HeadlessRunResult(
+                    exit_code=HEADLESS_EXIT_INTERRUPTED,
+                    reply="",
+                    error="Interrupted by user (SIGINT).",
+                )
+                stdout.write(json.dumps(int_payload.to_json_dict(), ensure_ascii=False, indent=2) + "\n")
+            return HEADLESS_EXIT_INTERRUPTED
+
         if result.stdin_truncated:
-            stderr.write("[WARN] stdin exceeded max length and was truncated.\n")
+            _write_stderr("[WARN] stdin exceeded max length and was truncated.\n")
+
+        emit(f"Done ({time.monotonic() - started_at:.1f}s, {result.total_tokens} tokens).")
 
         if options.json_output:
             stdout.write(json.dumps(result.to_json_dict(), ensure_ascii=False, indent=2) + "\n")
@@ -432,5 +673,5 @@ class HeadlessFrontend(FrontendStrategy):
             if result.reply:
                 stdout.write(result.reply + "\n")
             if result.error:
-                stderr.write(f"[ERROR] {result.error}\n")
+                _write_stderr(f"[ERROR] {result.error}\n")
         return result.exit_code
