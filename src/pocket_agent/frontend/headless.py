@@ -1,6 +1,7 @@
 """非互動無頭執行前端（Strategy Pattern：`pocket run`）。"""
 
 import asyncio
+import inspect
 import json
 import re
 import sys
@@ -284,7 +285,10 @@ async def execute_headless_agent(agent: Any, options: HeadlessOptions) -> Headle
         attempts += 1
         try:
             _thinking, reply, usage = await agent.chat(current_prompt)
-            if isinstance(usage, int):
+            agent_tokens = getattr(agent, "total_tokens", None)
+            if isinstance(agent_tokens, int) and not isinstance(agent_tokens, bool):
+                total_tokens = agent_tokens
+            elif isinstance(usage, int) and not isinstance(usage, bool):
                 total_tokens = usage
         except Exception as exc:
             return HeadlessRunResult(
@@ -381,13 +385,15 @@ class HeadlessFrontend(FrontendStrategy):
     async def _run_async(self, options: HeadlessOptions, stdout: TextIO, stderr: TextIO) -> int:
         from pocket_agent.core.agent import Agent
         from pocket_agent.core.instructions import load_system_instructions
+        from pocket_agent.core.tool_profiles import resolve_tool_profile
         from pocket_agent.extensions.mcp import MCPManager
         from pocket_agent.system.auth import get_model, get_provider_client, load_config
 
         try:
             system_prompt, _sources = await load_system_instructions(options.system_prompt)
             client = get_provider_client()
-            active_provider = load_config().get("active_provider", "openai")
+            cfg = load_config() or {}
+            active_provider = cfg.get("active_provider", "openai")
             model_name = options.model or get_model()
         except Exception as exc:
             err_payload = HeadlessRunResult(exit_code=HEADLESS_EXIT_ERROR, reply="", error=str(exc))
@@ -397,11 +403,16 @@ class HeadlessFrontend(FrontendStrategy):
                 stderr.write(f"[ERROR] {exc}\n")
             return HEADLESS_EXIT_ERROR
 
+        raw_profile = options.tool_profile or (cfg.get("system") or {}).get("tool_profile")
+        should_start_mcp = resolve_tool_profile(raw_profile).allow_connected_mcp
+
         mcp = MCPManager()
-        try:
-            await mcp.start_all()
-        except Exception as exc:
-            stderr.write(f"[WARN] MCP startup error: {exc}\n")
+        agent: Any = None
+        if should_start_mcp:
+            try:
+                await mcp.start()
+            except Exception as exc:
+                stderr.write(f"[WARN] MCP startup error: {exc}\n")
 
         try:
             agent = Agent(
@@ -413,10 +424,23 @@ class HeadlessFrontend(FrontendStrategy):
             )
             result = await execute_headless_agent(agent, options)
         finally:
+            if agent is not None and hasattr(agent, "shutdown"):
+                try:
+                    await asyncio.wait_for(agent.shutdown(timeout=3.0), timeout=3.5)
+                except Exception:
+                    pass
             try:
-                await mcp.aclose()
+                await asyncio.wait_for(mcp.stop(timeout=3.0), timeout=3.5)
             except Exception:
                 pass
+            active_client = getattr(agent, "client", None) or client
+            if active_client is not None and hasattr(active_client, "close"):
+                try:
+                    close_res = active_client.close()
+                    if inspect.isawaitable(close_res):
+                        await asyncio.wait_for(close_res, timeout=2.0)
+                except Exception:
+                    pass
 
         if result.stdin_truncated:
             stderr.write("[WARN] stdin exceeded max length and was truncated.\n")
