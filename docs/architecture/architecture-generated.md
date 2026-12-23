@@ -17,7 +17,7 @@ language: 'zh-TW'
 | **架構類型**   | 本機互動式 CLI 應用程式（Local-First AI Agent）                                                                   |
 | **部署環境**   | Windows 10/11, macOS (Apple Silicon / Intel), Linux (Ubuntu, Debian, RHEL, etc.)                                  |
 | **文件語系**   | zh-TW                                                                                                             |
-| **最後更新**   | 2025-01-20                                                                                                        |
+| **最後更新**   | 2026-12-23                                                                                                        |
 
 ---
 
@@ -28,6 +28,7 @@ flowchart TB
     subgraph CLI["CLI 前端層"]
         Click[Click 命令解析]
         CliFrontend[CliFrontend 策略]
+        HeadlessFrontend[HeadlessFrontend pocket run]
         Input[CliInput 輸入處理]
         Render[CliRenderer 渲染]
         State[CliState 狀態管理]
@@ -37,6 +38,10 @@ flowchart TB
 
     subgraph Core["核心業務層"]
         Agent[Agent 主迴圈]
+        TurnLoop[TurnLoop 單階段對話迴圈]
+        ToolCatalog[ToolCatalog 工具目錄與確認閘門]
+        SecurityState[SecurityState 編輯策略與污染狀態]
+        Scheduler[Scheduler 會話內排程]
         Routing[Routing Auto-Route 雙模型路由]
         ToolRegistry[ToolRegistry 工具派發]
         ContextBudget[ContextBudget 預算管理]
@@ -50,10 +55,13 @@ flowchart TB
     subgraph Engines["LLM 引擎層 (Adapter Pattern)"]
         BaseEngine[BaseEngine 介面]
         OpenAIEngine[OpenAIResponsesEngine]
+        OpenAISiwcEngine[OpenAISiwcEngine]
         OpenRouterEngine[OpenRouterEngine]
         OllamaEngine[OllamaChatEngine]
+        StandardEngine[StandardChatCompletionsEngine + 雲端薄子類別]
         GeminiEngine[GeminiEngine]
-        StandardEngine[StandardChatCompletionsEngine]
+        GitHubCopilotEngine[GitHubCopilotEngine]
+        OpenCodeEngine[OpenCodeEngine]
         Factory[EngineFactory 工廠]
     end
 
@@ -103,6 +111,8 @@ flowchart TB
     end
 
     Click --> CliFrontend
+    Click --> HeadlessFrontend
+    HeadlessFrontend --> Agent
     CliFrontend --> Input
     CliFrontend --> Render
     CliFrontend --> State
@@ -110,6 +120,10 @@ flowchart TB
     CliFrontend --> Confirm
     CliFrontend --> Agent
 
+    Agent --> TurnLoop
+    Agent --> ToolCatalog
+    Agent --> SecurityState
+    Agent --> Scheduler
     Agent --> Routing
     Agent --> ToolRegistry
     Agent --> ContextBudget
@@ -122,9 +136,13 @@ flowchart TB
 
     Factory --> BaseEngine
     BaseEngine --> OpenAIEngine
+    OpenAIEngine --> OpenAISiwcEngine
     BaseEngine --> OpenRouterEngine
     BaseEngine --> OllamaEngine
     BaseEngine --> StandardEngine
+    StandardEngine --> GeminiEngine
+    StandardEngine --> GitHubCopilotEngine
+    StandardEngine --> OpenCodeEngine
 
     Agent --> MCPManager
     Agent --> Skills
@@ -185,14 +203,14 @@ flowchart TB
 | **HistoryCompactor (core/compaction.py)**                  | AI 摘要壓縮舊歷史，保留近 N 則訊息與成對工具呼叫                                | 單次無工具 LLM 呼叫, `find_safe_split_point()`                                                                  | `compact(history, keep_recent)`                                                       | ContextBudget, Engine                                     |
 | **Spillover (core/spillover.py)**                          | 巨量工具輸出落盤至沙盒，Context 僅注入頭尾預覽                                  | 工作區隔離 `~/.pocket-agent/scratch/<session_id>/outputs/`                                                 | `maybe_spillover(text, budget)`, `read_spillover(path)`                               | ContextBudget, Paths                                      |
 | **MCPManager (extensions/mcp.py)**                         | 多傳輸層 MCP 連線、工具命名空間、Secret Inject、Artifact 隔離、連線參數動態詢問 | Stdio/SSE/Streamable HTTP, OAuth 2.1 PKCE, KeyringTokenStorage                                                  | `start()`, `get_tools()`, `call_tool()`, `normalize_mcp_server_name()`                | 10 內建 MCP Server, Config, Auth                          |
-| **EngineFactory (engines/factory.py)**                     | 依 Provider 明確建立對應 Engine，避免 URL 推論                                  | `ENGINE_MAP` 註冊表, `create(provider, client, model)`                                                          | `create()` 回傳 `BaseEngine`                                                          | 4 Engine 實作, Providers                                  |
+| **EngineFactory (engines/factory.py)**                     | 依 Provider 明確建立對應 Engine，避免 URL 推論                                  | `ENGINE_MAP` 註冊表, `create(provider, client, model)`                                                          | `create()` 回傳 `BaseEngine`                                                          | 13 Engine 轉接類別（詳見 llm-adapter-architecture.md）, Providers |
 | **OpenAIResponsesEngine (engines/openai_engine.py)**       | ChatGPT OAuth / OpenAI API 原生支援，Reasoning 內容解析                         | OpenAI SDK Responses API, `reasoning_content` 獨立欄位                                                          | `stream_chat()` 產出 `EventThinking`, `EventText`, `EventToolCallStart`, `EventUsage` | BaseEngine, OpenAI Provider                               |
 | **OllamaChatEngine (engines/ollama_engine.py)**            | 本地/雲端 Ollama，內建 `think` 標籤狀態機解析                                   | 狀態機串流解析, `think`/`thinking` 事件分離                                                                     | `stream_chat()` 統一事件格式                                                          | BaseEngine, Ollama Provider                               |
 | **StandardChatCompletionsEngine (engines/chat_engine.py)** | Gemini/Groq/Mistral/SambaNova 統一 Chat Completions 協定                        | 標準工具格式封裝, `format_chat_tools()`, `format_chat_messages()`                                               | `stream_chat()` 統一事件格式                                                          | BaseEngine, 各 Provider                                   |
 | **CliFrontend (frontend/cli/main.py)**                     | CLI 互動渲染、指令分派、會話自動存檔、歷史回放、離開恢復提示、中斷處理          | Rich, prompt-toolkit, `CommandHandler`, `run_operation()`                                                       | `run(system_prompt, resume, session_id)`                                              | Agent, Commands, Input, Render, State                     |
 | **ConfirmationBridge (frontend/cli/confirmation.py)**      | 同步/非同步確認流程統一橋接，Accept-edits 模式同步子代理                        | `on_confirm` 回呼, `Accept-edits` 全域旗標                                                                      | `confirm(command) -> bool \| str`                                                     | Agent, CliFrontend                                        |
 | **Config (system/config.py)**                              | 階層式配置：CLI > Env > config.json > Default，Keyring/Encrypted Provider       | Strategy Pattern: `EnvConfigProvider`, `JsonConfigProvider`, `KeyringConfigProvider`, `EncryptedConfigProvider` | `get(key)`, `set(key, value)`                                                         | paths.py, constants.py                                    |
-| **Auth (system/auth.py)**                                  | OAuth 2.0 PKCE (OpenAI/Google)，Keyring 儲存，拒絕明碼降級，自動 Refresh        | FastAPI + uvicorn 本機回呼, `keyring` 切塊寫入, JWE 加密庫 fallback                                             | `get_token(provider)`, `save_token()`, `logout()`                                     | Keyring, Config, Constants                                |
+| **Auth (system/auth.py)**                                  | 4 軌免金鑰認證（OpenAI／Google PKCE、OpenAI SIWC、GitHub Copilot Device Flow），Keyring 儲存，拒絕明碼降級，自動 Refresh | FastAPI + uvicorn 本機回呼, `keyring` 切塊寫入, JWE 加密庫 fallback, Device Flow                                | `get_token(provider)`, `save_token()`, `logout()`                                     | Keyring, Config, Constants                                |
 | **Paths (system/paths.py)**                                | Bundle/使用者/工作區路徑解析，Portable 模式偵測                                 | `bundle_dir()`, `user_dir()`, `workspace_dir()`, `log_dir()`, `scratch_dir()`                                   | `user_dir()`, `workspace_dir(slug)`, `log_dir()`                                      | Config, Constants                                         |
 
 ---
@@ -233,7 +251,9 @@ flowchart TB
 | **資料** | 憑證保護         | OS Keyring (Windows Credential Locker, macOS Keychain, Linux Secret Service)；超長 Token 自動切塊寫入          |
 | **資料** | 拒絕明碼降級     | Keyring 失敗直接拋 `RuntimeError`，不落盤明碼；無 Keyring 環境改用主密碼保護 JWE 加密庫 (`encrypted_provider`) |
 | **資料** | 會話簽章         | `sessions/*.json` 含 HMAC-SHA256 數位簽章防竄改                                                                |
-| **身分** | OAuth 2.0 PKCE   | 動態產生 `code_verifier`/`code_challenge`，本機回呼伺服器 (Port 1455)，Access Token 自動刷新 (60秒前)          |
+| **身分** | 4 軌免金鑰 OAuth | OpenAI／Google OAuth 2.0 PKCE（動態 `code_verifier`/`code_challenge`，Port 1455，60 秒前自動刷新）、OpenAI SIWC 與 GitHub Copilot Device Flow |
+| **隔離** | 執行沙盒 (`win-low-il` / Docker) | Windows 免管理員核心唯讀沙盒（Restricted Token + Low IL `S-1-16-4096`）與短生命週期 Docker 容器（唯讀根檔案系統、預設無網路） |
+| **應用** | 寫檔分級與污染防護 (`edit_policy` / `untrusted_epoch`) | 預設 `auto` 放行 CWD 一般檔案，對工作區外／隱藏設定目錄／代理控制檔／不可信外部內容自動升級確認，並由 `permissions.json`（`/permissions`）統一治理 |
 | **身分** | SSH/RDP 雙軌     | RHEL MCP: 指定私鑰/加固帳密，停用 SSH Agent/Kerberos；Win RDP MCP: 綁定受信 `mstsc.exe` PID 與視窗類別         |
 
 > **架構師風險評估**：
@@ -306,3 +326,4 @@ flowchart TB
 | 版本  | 日期       | 作者             | 變更摘要                                    |
 | ----- | ---------- | ---------------- | ------------------------------------------- |
 | 0.1.0 | 2025-01-20 | PocketAgent Team | 初版建立 (由 generate-system-docs 自動生成) |
+| 0.1.0 | 2026-12-23 | PocketAgent Team | 同步 16 供應商、13 Engine 轉接類別、`HeadlessFrontend`、核心拆分模組、`win-low-il` 與 `edit_policy` 安全模型 |

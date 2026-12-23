@@ -33,6 +33,11 @@ sequenceDiagram
 2. **本機回呼路由**：利用 `FastAPI` 與 `uvicorn` 在背景執行緒建立臨時伺服器（預設監聽 `127.0.0.1:1455/auth/callback`），收到授權碼或逾時後自動關閉。
 3. **自動展期與續用 (Auto Refresh)**：當 Access Token 剩餘有效時間小於 60 秒時，自動透過 `refresh_token` 向授權伺服器換發新憑證，確保長任務與背景操作不中斷。
 
+### 延伸無金鑰認證流（Sign in with ChatGPT 與 GitHub Copilot）
+
+- **OpenAI Sign in with ChatGPT（`openai_siwc`，實作於 `system/siwc.py`）**：採用動態公開客戶端註冊（自動配發與保存 `client_id` 與本機 `host_id`）搭配 OAuth 2.0 PKCE 與 OIDC 授權流程，推論計入 ChatGPT 方案額度（不支援生圖），憑證同樣寫入 OS Keyring 或 JWE 加密庫。
+- **GitHub Copilot（`github-copilot`，實作於 `system/github_copilot_auth.py`）**：採用 GitHub OAuth Device Flow，免除本機回呼埠依賴；長效 GitHub OAuth Token 寫入 OS Keyring／JWE 加密庫，短效 Copilot API Token 僅快取於記憶體並在請求前自動續期。
+
 ---
 
 ## 2. 嚴格的安全儲存與拒絕明碼降級

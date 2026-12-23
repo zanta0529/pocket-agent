@@ -69,7 +69,7 @@ mcp_servers/
 ### 2. 長期記憶管理（Memory MCP）
 
 - **入口**：`memory_mcp.py` → `mcp_servers/memory/`
-- **用途**：將個人偏好、專案慣例與跨對話筆記儲存於 `~/.pocket-agent/memory.json`，提供關鍵字檢索、更新與刪除。
+- **用途**：將工作區專屬長期記憶隔離儲存於 `~/.pocket-agent/workspaces/<slug>/memory.json`（跨專案偏好則存於 `~/.pocket-agent/memory.json`），提供關鍵字檢索、更新與刪除，並於召回時檢查提及檔案之雜湊與 Git `HEAD` 以發出過期警示。
 
 ### 3. GitHub 整合（GitHub MCP）
 
@@ -99,7 +99,7 @@ mcp_servers/
 ### 8. 遠端 RHEL 主機維運巡檢（RHEL MCP）
 
 - **入口**：`rhel_mcp.py` → `mcp_servers/rhel/`
-- **用途**：透過系統 OpenSSH（支援指定私鑰與 `SSH_ASKPASS` 密碼驗證）執行 17 項結構化唯讀巡檢（系統概況、儲存、網路、服務、日誌、SELinux／防火牆與設定檔安全讀取）。
+- **用途**：透過系統 OpenSSH（支援指定私鑰與 `SSH_ASKPASS` 密碼驗證）執行 18 項結構化唯讀巡檢（系統概況、儲存、網路、服務、日誌、SELinux／防火牆、硬體資訊與設定檔安全讀取）。
 
 ### 9. 遠端 Windows 主機 RDP 操控與巡檢（Win RDP MCP）
 

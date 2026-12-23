@@ -138,7 +138,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
    - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**: Uses OpenAI's official Sign in with ChatGPT preview flow (dynamic public client + PKCE); inference counts against your ChatGPT plan (image generation not supported).
    - **GitHub Copilot (`github-copilot`)**: Sign in without an API key using GitHub OAuth Device Flow. This integration relies on an undocumented service interface that may change; see the [configuration guide](docs/guides/configuration-specification.md#12-github-copilot-github-copilot).
    - **Gemini (Google AI Studio)**: Supports Google OAuth browser login or `GEMINI_API_KEY`.
-   - **Cloud Inference (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**: Enter your API Key (protected via OS Keyring or JWE encrypted vault; Cerebras also allows customizing its Base URL).
+   - **Cloud Inference (OpenAI API / Azure OpenAI / AI Foundry / OpenCode / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**: Enter your API Key (protected via OS Keyring or JWE encrypted vault; Cerebras also allows customizing its Base URL).
    - **Local Models (Ollama)**: Connects to `http://localhost:11434` by default, supporting offline execution.
    - **OpenAI-Compatible (Local / Gateway)**: Connect to LM Studio, vLLM, llama.cpp, or an internal enterprise AI gateway (custom Base URL with optional API Key; include `/v1` in the URL when required. For unauthenticated Ollama, prefer **Ollama (Local)** for automatic context-window detection).
 3. **Select Default Model, Auto-Route & Reasoning Effort**:
@@ -149,7 +149,7 @@ The interactive wizard guides you through five steps (defaults to English if `lo
 5. **Launch Agent**:
    - Run `pocket` (or double-click `pocket.bat` for the portable ZIP) to start chatting!
 
-| Language Selection (`pocket setup`) | 15 Built-in Model Providers |
+| Language Selection (`pocket setup`) | 16 Built-in Model Providers |
 | :---: | :---: |
 | ![Setup wizard language selection](docs/assets/01-setup-1.png) | ![Setup wizard service provider list](docs/assets/01-setup-2.png) |
 
@@ -184,7 +184,7 @@ Type any of the following `/` commands at the prompt:
 
 #### 🤖 Model & Session Management
 
-- `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `openai-api`, `openai_siwc`, `github-copilot`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
+- `/model [<provider>] [<model>|auto-route]`: Open an interactive selector to switch and persist providers and models (`openai`, `openai-api`, `openai_siwc`, `opencode`, `github-copilot`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`). After picking a provider, the first item is **Auto-Route** to configure same-provider `Planner` (read-only planning) and `Executor` (execution) models with per-role reasoning efforts; selections are persisted to `config.json` across sessions.
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (or `/effort`): Adjust and persist LLM reasoning effort on the fly (defaults to `auto`; in Auto-Route mode, adjusts `planner` or `executor` independently; opens an interactive menu when called without arguments).
 - `/tune [auto|full|minimal|nano]`: Switch and persist the tool surface and context profile for small-window or local models (`auto` selects `nano` for `<= 16K`, `minimal` for `<= 32K`, and `full` otherwise).
 - `/session`: Open a paginated interactive session manager to browse, load (replaying conversation history), or delete saved conversations.
@@ -204,6 +204,7 @@ Type any of the following `/` commands at the prompt:
 - `/file <path>`: Add a local file (text, code, PDF, etc.) to pending attachments. Inline `@filename` references are also supported.
 - `/image <prompt>`: Generate an image (automatically switches to image-to-image / edit mode if image attachments are queued).
 - `/code-search <query>` (or `/cs`): Search workspace code via local SQLite FTS5 and inject matching snippets into context.
+- `/activity` (or `/changes`): Display files modified and web URLs queried in the current session.
 - `/add-dir <path>`: Authorize and add an extra workspace directory for the current session.
 - `/rm-dir [path]`: Remove an extra authorized directory (interactive menu if omitted).
 - `/attachments`: List currently queued pending attachments.
@@ -219,6 +220,7 @@ Type any of the following `/` commands at the prompt:
 - `/schedule [in <duration> [--bg <subagent>] <prompt> | every "<cron>" [--bg <subagent>] [--max <n>] [--exact] <prompt> | list | all | pause [id] | resume [id] | cancel [id|all] | clear | <natural language>]`: **Session-Scoped Background Scheduling** — create 0-token one-shot timers or 5-field Cron schedules (pure reminders or read-only background subagent runs), or describe a schedule in natural language for the agent to configure. Active schedules are bounded to the running CLI session and can be kept or stopped interactively on `/new`.
 - `/goal <long_term_goal>`: **Long-Term Goal Prompt Wrapper** — wraps multi-step tasks with structured execution discipline (step-by-step checklist, autonomous error recovery, scratchpad note guidance against compaction drift, strict safety boundary compliance, and a standardized closing summary), supporting attachments, inline `@path` references, Auto-Route, and clean session titles/history replay.
 - `/pr [args]`, `/ci [args]`, `/issue [args]`: **Built-in Command Macros** — GitHub workflow prompt templates bundled in `commands/*.md` (supporting lazy `github` MCP activation, repository inference without long-term memory, and Auto-Route). You can add or override custom macros under `~/.pocket-agent/commands/*.md` or `.agents/commands/*.md`.
+- `/agents`: List registered subagents with their descriptions, models, tool permissions, and max rounds.
 - `/skills [name]`: List all available global and workspace skills, or view a specific skill's SOP.
 - `/learn`: Analyze recent conversation context and interactively extract a reusable skill.
 
@@ -229,6 +231,8 @@ Type any of the following `/` commands at the prompt:
 #### 🔧 System Settings & Maintenance
 
 - `/config`: Launch the interactive global configuration editor (`locale` provides a live selector of available languages).
+- `/permissions` (or `/perm`): Inspect and manage unified `permissions.json` rules (`mcp(server/tool)`, `mcp(server/*)`, `shell(prefix *)`).
+- `/mcp` (or `/tools`): List connected, lazy, and disabled MCP servers and tools, hot-toggle servers (`/mcp enable|disable|toggle`), or switch the active SQLite database (`/mcp sqlite <path>`).
 - `/edit-policy [auto|ask|strict]` (or `/edit`): Switch and persist the file-edit confirmation policy on the fly (`auto` default auto-allows normal CWD files while gating out-of-CWD paths, hidden config directories, and agent control files; `ask` prompts per edit/file; `strict` prompts every edit).
 - `/clean`: Manually trigger Housekeeping to clean expired logs, temporary screenshots, and spillover files.
 - `/update`: Check and apply the latest GitHub commit update with auto-save and restart (Windows Modern Portable only).
@@ -275,7 +279,7 @@ flowchart LR
 
 - **Wizard & `/model`**: Configure per-provider Auto-Route profiles during `pocket setup` or anytime via `/model` (or `/model <provider> auto-route`). Providers without `reasoning_effort` support (e.g., Ollama) automatically skip the reasoning prompt.
 - **Per-Role Reasoning**: Run `/reasoning planner <effort>` or `/reasoning executor <effort>` (or `/reasoning` interactively) to tune `auto` / `high` / `medium` / `low` / `none` independently.
-- **Live Observability**: The bottom toolbar displays the active pair (`⚡ provider · planner (H) → executor (M)`), phase banners surface the handoff `summary` and replan `reason`, and the reply footer appends the route trace (`P`, `P (limit)`, `P→E`, or `P→E, N replan`).
+- **Live Observability**: The bottom toolbar displays the active pair (`⚡ provider · planner (H) → executor (M)`), phase banners surface the handoff `summary` and replan `reason`, `update_plan_steps` renders live step progress trees during `Executor` runs, and the reply footer appends the route trace (`P`, `P (limit)`, `P→E`, or `P→E, N replan`).
 
 | Enable Auto-Route per Provider (`pocket setup` / `/model`) | Configure Planner / Executor & Reasoning Effort |
 | :---: | :---: |
@@ -290,6 +294,10 @@ flowchart LR
 | `auto_route.max_replans` | `POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS` | `3` | Maximum internal `Executor -> Planner` replan cycles per turn. |
 | `auto_route.planner_max_rounds` | `POCKET_AGENT_PLANNER_MAX_ROUNDS` | `25` | Maximum tool-call rounds for a single `Planner` phase (`>= 2`). |
 | `auto_route.executor_max_rounds` | `POCKET_AGENT_EXECUTOR_MAX_ROUNDS` | `50` | Maximum tool-call rounds for a single `Executor` phase (`>= 2`). |
+| `auto_route.max_reviews` | `POCKET_AGENT_AUTO_ROUTE_MAX_REVIEWS` | `2` | Maximum Planner review passes (mid-execution / final consistency review) per turn. |
+| `auto_route.review_interval` | `POCKET_AGENT_AUTO_ROUTE_REVIEW_INTERVAL` | `8` | Trigger a mid-execution Planner review after N consecutive Executor tool rounds (`0` disables). |
+| `auto_route.final_review` | `POCKET_AGENT_AUTO_ROUTE_FINAL_REVIEW` | `"auto"` | Post-execution consistency check comparing mutated vs. target files (`auto` / `always` / `off`). |
+| `auto_route.subagent_role` | `POCKET_AGENT_AUTO_ROUTE_SUBAGENT_ROLE` | `"executor"` | Default role model inherited by subagents without explicit model overrides (`executor` / `planner`). |
 
 ```json
 {
@@ -394,7 +402,7 @@ flowchart TB
 
 - **Subagents & Background Multitasking**: Define specialized personas (e.g., researcher, architect, auditor) and run them across **four execution modes** — foreground single (`/<name>`, `run_subagent`), foreground parallel (`/parallel`, `run_subagents_parallel`), LLM-controlled background (`start_background_subagent` / `check_background_subagent`), and CLI-controlled background (`/bg` / `/jobs`). Background jobs run with strict read-only isolation without blocking foreground chat and feature a **preview-before-inject** workflow (`/jobs show` lets you read reports with zero ongoing main-context token overhead, while `/jobs collect` injects them into conversation history when you want the main agent to take over), surfaced via a live two-line status bar, non-intrusive completion notices, and a reply footer badge; see [Routing, Layered Config & Subagents](docs/architecture/routing-and-subagents.md) for the full mode comparison.
 - **Hooks**: Attach local commands to `before_send`, `after_response`, `before_tool`, and `after_tool` lifecycle events with `match_tools`/`match_paths` filtering, `blocking` veto, `inject_output` context feedback, OS-safe env truncation, and process-tree timeout cleanup.
-- **MCP (Model Context Protocol)**: Full support for Stdio, SSE, and Streamable HTTP. You can flexibly toggle which servers load at startup via `enabled: true/false` in `mcp_config.yaml` (defaults to `true` when omitted) without commenting out configurations. Bundled MCP servers include:
+- **MCP (Model Context Protocol)**: Full support for Stdio, SSE, and Streamable HTTP. You can flexibly control how servers load at startup via `enabled: true/lazy/false` in `mcp_config.yaml` (defaults to `true` when omitted; `lazy` mounts servers on demand via `activate_mcp_server`) without commenting out configurations. Bundled MCP servers include:
   - `browser_mcp.py`: Pure-Python browser automation driving system Edge/Chrome with CDP and session reuse.
   - `github_mcp.py`: GitHub Issue / PR / Diff / Review / CI inspection, template-aware PR creation, and commenting.
   - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py` / `mongodb_mcp.py`: Read-only schema inspection, querying (optional `output_format`: `text`/`jsonl`/`json`), bilingual troubleshooting hints, and `--standalone` mode for external MCP clients (e.g., Claude Desktop, Antigravity).

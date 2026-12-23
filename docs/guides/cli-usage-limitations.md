@@ -191,6 +191,7 @@ Docker Shell 容器僅掛載所選工作目錄，因此該目錄中的檔案（�
 - **`/update`**：檢查並預載 GitHub 最新發佈更新，僅支援 Windows Modern Portable 打包版（原始碼開發模式會顯示不支援提示）；下載就緒後會自動儲存當前對話並結束程序以觸發重啟套用，無須手動執行 `/exit`。
 - **其他設定、查詢與離開指令**：
   - `/config [set <key> <value>]`：互動式編輯全域設定或直接設定鍵值（機密欄位顯示時遮罩處理）。
+  - `/permissions`（別名 `/perm`）：檢視與管理統一權限規則檔 `permissions.json`（支援 `mcp(server/tool)`、`mcp(server/*)` 與 `shell(prefix *)` 之 `allow`／`ask`／`deny` 規則，優先序為 `Deny > 硬底線 > Ask > Allow > Default`）。
   - `/edit-policy [auto|ask|strict]`（別名 `/edit`）：即時切換並持久化檔案編輯確認策略（預設 `auto` 自動放行 CWD 內一般檔案，`ask` 逐次確認，`strict` 永遠逐次確認且不提供會話記憶）。
   - `/skills [name]` 與 `/learn`：列出／檢視工作區、全域與內建技能，或從近期對話萃取並儲存為 `SKILL.md`（可直接使用 `/<技能名>` 觸發）。
   - `/pr [參數]`、`/ci [參數]`、`/issue [參數]`：內建於 `commands/` 的英文 GitHub 指令巨集（支援 Lazy `github` MCP 自動啟用、無長期記憶時自動推斷儲存庫，並相容 Auto-Route）；亦可於 `~/.pocket-agent/commands/*.md` 或 `.agents/commands/*.md` 新增或覆寫自訂巨集。

@@ -43,8 +43,8 @@ pocket-agent setup
 
 ### 1.3 驗證安裝
 
-- **CLI 啟動**：`pocket-agent` (或 `run.bat` / `./run.sh` / `./run.command`)
-- **設定精靈**：`pocket-agent setup`
+- **CLI 啟動**：`pocket` / `pocket-agent` (或 `run.bat` / `./run.sh` / `./run.command`)
+- **設定精靈**：`pocket setup` / `pocket-agent setup`
 - **圖片生成測試**：`pocket-agent image "a cute robot"`
 - **單元測試**：`venv\Scripts\python.exe -m pytest tests/`
 - **格式檢查**：`venv\Scripts\python.exe -m ruff format --check .`
@@ -65,10 +65,15 @@ pocket-agent/
 ├── .github/workflows/          # GitHub Actions CI/CD
 │   ├── release.yml             # 發布 workflow (Windows, Python 3.14)
 │   └── standard-ci.yml         # 標準 CI (Ruff, pytest, import check)
-├── build_scripts/              # 打包腳本
+├── build_scripts/              # 打包與一鍵安裝腳本
 │   ├── build_portable.py       # Modern Portable 打包主腳本
-│   ├── pocket.bat              # Portable 啟動器
+│   ├── install.ps1             # Windows PowerShell 一鍵安裝
+│   ├── install.cmd             # Windows CMD 免 PowerShell 一鍵安裝
+│   ├── install.sh              # Linux / macOS 一鍵安裝
+│   ├── pocket.bat              # Windows Portable 啟動器
+│   ├── pocket.sh               # POSIX 啟動器
 │   └── PocketAgent.spec        # PyInstaller 規格 (Legacy)
+├── commands/                   # 隨附內建斜線指令巨集 (pr.md / ci.md / issue.md)
 ├── dist/                       # 打包產出目錄 (gitignore)
 │   └── PocketAgent-portable.zip
 ├── docs/                       # 專案文件
@@ -103,13 +108,23 @@ pocket-agent/
 │   └── convert_to_md.py        # 文件轉換
 ├── src/pocket_agent/           # 核心原始碼
 │   ├── core/                   # 核心業務邏輯
-│   │   ├── agent.py            # Agent 主迴圈
+│   │   ├── agent.py            # Agent 主迴圈 Facade
+│   │   ├── turn_loop.py        # 單階段對話迴圈
+│   │   ├── tool_catalog.py     # 工具目錄與確認閘門
+│   │   ├── security_state.py   # 編輯策略與污染世代狀態
+│   │   ├── scheduler.py        # 會話內背景排程
 │   │   ├── routing.py          # Auto-Route 雙模型自動路由策略
 │   │   ├── tool_registry.py    # 工具派發註冊表
+│   │   ├── tool_profiles.py    # 工具表面精簡配置檔 (/tune)
 │   │   ├── context_budget.py   # 上下文預算管理
+│   │   ├── context_pipeline.py # 送出前上下文處理管線
 │   │   ├── compaction.py       # 歷史摘要壓縮
 │   │   ├── spillover.py        # 落盤機制
+│   │   ├── failure_capsule.py  # 工具失敗摘要封裝
+│   │   ├── checkpoints.py      # 回合檔案快照 (/rewind)
+│   │   ├── guards.py           # 防發散與執行守衛
 │   │   ├── sessions.py         # 會話持久化 (JSON + HMAC)
+│   │   ├── session_share.py    # 離線零 JS 去敏會話分享 (/share)
 │   │   ├── subagents.py        # 子代理系統
 │   │   ├── cancellation.py     # 非同步取消橋接
 │   │   ├── files.py            # 檔案上傳
@@ -119,17 +134,28 @@ pocket-agent/
 │   ├── engines/                # LLM 引擎 (Adapter Pattern)
 │   │   ├── base.py             # BaseEngine 介面 + 事件定義
 │   │   ├── factory.py          # EngineFactory
+│   │   ├── rate_limits.py      # 回應標頭額度快照
 │   │   ├── openai_engine.py    # OpenAI Responses / ChatGPT OAuth
+│   │   ├── openai_siwc_engine.py # OpenAI Sign in with ChatGPT
 │   │   ├── openrouter_engine.py # OpenRouter
+│   │   ├── opencode_engine.py  # OpenCode (Console / Go)
+│   │   ├── github_copilot_engine.py # GitHub Copilot
 │   │   ├── ollama_engine.py    # Ollama (含 think 狀態機)
 │   │   ├── gemini_engine.py    # Google Gemini (含 reasoning_effort)
+│   │   ├── azure_engine.py     # Azure OpenAI / AI Foundry
+│   │   ├── cerebras_engine.py  # Cerebras Cloud
+│   │   ├── groq_engine.py      # Groq Cloud
+│   │   ├── mistral_engine.py   # Mistral AI
+│   │   ├── sambanova_engine.py # SambaNova Cloud
 │   │   └── chat_engine.py      # Standard Chat Completions 基底 (各雲端薄子類別共用)
 │   ├── extensions/             # 擴充功能
 │   │   ├── mcp.py              # MCPManager (核心)
 │   │   ├── skills.py           # Skills 載入/遮蔽
 │   │   ├── hooks.py            # Hooks 生命週期
 │   │   └── plugins.py          # Plugins 外掛封裝
-│   ├── frontend/cli/           # CLI 前端
+│   ├── frontend/
+│   │   ├── headless.py         # HeadlessFrontend (pocket run 無頭模式)
+│   │   └── cli/                # CLI 前端
 │   │   ├── main.py             # CliFrontend 進入點
 │   │   ├── input.py            # CliInput (prompt-toolkit)
 │   │   ├── render.py           # CliRenderer (Rich)
@@ -179,7 +205,9 @@ pocket-agent/
 │       ├── en_US/
 │       └── zh_TW/
 ├── subagents/                  # 內建子代理人設
-│   └── researcher.md
+│   ├── finder.md
+│   ├── researcher.md
+│   └── verifier.md
 ├── tests/                      # 測試碼 (pytest)
 │   ├── conftest.py             # 全域 fixture (隔離 user_dir, 固定 zh_TW)
 │   ├── test_*.py               # 100+ 測試檔

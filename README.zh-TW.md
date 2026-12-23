@@ -138,7 +138,7 @@ pocket setup
    - **OpenAI - Sign in with ChatGPT (`openai_siwc`)**：使用 OpenAI 官方 Sign in with ChatGPT 預覽流程（動態公開客戶端 ＋ PKCE），推論計入 ChatGPT 方案額度（不支援生圖）。
    - **GitHub Copilot (`github-copilot`)**：使用 GitHub OAuth Device Flow 免 API Key 登入；此整合依賴非公開服務介面，端點及政策可能變更，詳見[設定規格](docs/guides/configuration-specification.md#12-github-copilot-github-copilot)。
    - **Gemini (Google AI Studio)**：支援 Google OAuth 瀏覽器登入或直接輸入 `GEMINI_API_KEY`。
-   - **雲端推理平台 (Azure OpenAI / AI Foundry / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**：直接輸入對應的 API Key（敏感資訊將自動透過作業系統 Keyring 加密保護；Cerebras 亦可自訂 Base URL）。
+   - **雲端推理平台 (OpenAI API / Azure OpenAI / AI Foundry / OpenCode / Cerebras / OpenRouter / Groq / SambaNova / Mistral / Ollama Cloud)**：直接輸入對應的 API Key（敏感資訊將自動透過作業系統 Keyring 加密保護；Cerebras 亦可自訂 Base URL）。
    - **本機端開源模型 (Ollama)**：預設連線 `http://localhost:11434`，離線亦可運行。
    - **通用 OpenAI-Compatible 端點 (Local / Gateway)**：支援 LM Studio、vLLM、llama.cpp 或企業內部 AI Gateway（自訂 Base URL，API Key 選填；URL 須自行包含 `/v1`。若為免驗證的純 Ollama，建議優先使用 **Ollama (Local)** 以自動偵測上下文視窗）。
 3. **設定預設模型、Auto-Route 與推理強度**：
@@ -149,7 +149,7 @@ pocket setup
 5. **啟動代理**：
    - 完成設定後，直接執行 `pocket`（可攜版 ZIP 則雙擊 `pocket.bat`）即可開始對話！
 
-| 語系選擇（`pocket setup`） | 15 種內建模型供應商 |
+| 語系選擇（`pocket setup`） | 16 種內建模型供應商 |
 | :---: | :---: |
 | ![首次設定精靈語系選擇畫面](docs/assets/01-setup-1.png) | ![首次設定精靈服務供應商選單](docs/assets/01-setup-2.png) |
 
@@ -184,7 +184,7 @@ pocket setup
 
 #### 🤖 模型與工作階段管理
 
-- `/model [<provider>] [<model>|auto-route]`：啟動互動式選單即時切換並持久化服務供應商與模型（支援 `openai`, `openai-api`, `openai_siwc`, `github-copilot`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。選完供應商後，第二層選單第 1 項固定提供 **Auto-Route**，可為同一供應商設定 `Planner`（唯讀規劃）與 `Executor`（執行實作）雙模型及各自推理強度；切換結果會同步寫入 `config.json` 並跨工作階段保留。
+- `/model [<provider>] [<model>|auto-route]`：啟動互動式選單即時切換並持久化服務供應商與模型（支援 `openai`, `openai-api`, `openai_siwc`, `opencode`, `github-copilot`, `gemini`, `gemini_oauth`, `openrouter`, `azure`, `cerebras`, `groq`, `sambanova`, `mistral`, `ollama`, `ollamacloud`, `openai-compatible`）。選完供應商後，第二層選單第 1 項固定提供 **Auto-Route**，可為同一供應商設定 `Planner`（唯讀規劃）與 `Executor`（執行實作）雙模型及各自推理強度；切換結果會同步寫入 `config.json` 並跨工作階段保留。
 - `/reasoning [planner|executor] [auto|high|medium|low|none]` (或 `/effort`)：即時調整並持久化 LLM 推理強度（預設 `auto` 交由模型／供應商決定；Auto-Route 模式下可分別調整 `planner` 與 `executor`，不帶參數時開啟互動選單，目前狀態同步顯示於底部狀態列）。
 - `/tune [auto|full|minimal|nano]`：切換並持久化工具表面與上下文精簡配置檔，專為小視窗或本機模型最佳化（`auto` 依視窗自動選取：`<= 16K` 採 `nano`、`<= 32K` 採 `minimal`，其餘採 `full`）。
 - `/session`：啟動歷史對話光棒管理選單，支援分頁檢視、載入（並同步回放歷史對話）與刪除。
@@ -204,6 +204,7 @@ pocket setup
 - `/file <路徑>`：將本機檔案（文字檔、程式碼、PDF 等）加入待送附件佇列。對話中亦支援以 `@檔名` 進行行內引用。
 - `/image <提示詞>`：呼叫圖像生成模型進行繪圖（若待送佇列有圖片附件，自動啟用圖生圖 / 影像編輯模式）。
 - `/code-search <關鍵字>` (或 `/cs`)：利用本機 SQLite FTS5 極速全文檢索工作區程式碼，並將關鍵片段隱式加入 Context。
+- `/activity` (或 `/changes`)：顯示本次會話異動過的檔案清單與查詢過的完整網址紀錄。
 - `/add-dir <路徑>`：授權並新增額外的工作目錄。
 - `/rm-dir [路徑]`：移除已授權的工作目錄（不帶參數顯示互動選單）。
 - `/attachments`：列出當前待送佇列的所有附件。
@@ -219,6 +220,7 @@ pocket setup
 - `/schedule [in <時間> [--bg <子代理>] <內容> | every "<cron>" [--bg <子代理>] [--max <次數>] [--exact] <內容> | list | all | pause [id] | resume [id] | cancel [id|all] | clear | <自然語言>]`：**會話內背景排程**——建立零 Token 單次計時器或 5 欄位 Cron 週期排程（支援純提醒或唯讀背景子代理），亦可直接輸入自然語言交由主代理自動建立；僅於本次 CLI 開啟期間有效，執行 `/new` 時可選擇保留或停止。
 - `/goal <長期目標描述>`：**長期目標提示詞引導**——為多步驟複雜任務注入結構化作業紀律（先拆解步驟、自主排錯、沙盒筆記防壓縮遺忘、嚴守安全規範與固定收尾回報），支援待送附件、`@路徑` 引用與 Auto-Route，同時維持會話標題與歷史回放精簡顯示。
 - `/pr [參數]`、`/ci [參數]`、`/issue [參數]`：**內建指令巨集（Command Macros）**——隨附於 `commands/*.md` 的 GitHub 協作流程範本（支援 Lazy `github` MCP 自動啟用、無長期記憶時自動推斷儲存庫，並相容 Auto-Route）；亦可於 `~/.pocket-agent/commands/*.md` 或 `.agents/commands/*.md` 新增或覆寫自訂巨集。
+- `/agents`：列出所有已註冊子代理的描述、指定模型、工具權限與最大輪次。
 - `/skills [name]`：列出當前所有可用的全域與專案專屬技能 (Skills)，或檢視特定技能 SOP。
 - `/learn`：由 AI 分析當前對話脈絡，互動式萃取並存為可重複呼叫的新技能。
 
@@ -229,6 +231,8 @@ pocket setup
 #### 🔧 系統設定與維護
 
 - `/config`：啟動全域設定檔互動式編輯器（`locale` 項目提供可用語系光棒選單）。
+- `/permissions`（或 `/perm`）：檢視與管理統一權限規則檔 `permissions.json`（支援 `mcp(server/tool)`、`mcp(server/*)`、`shell(prefix *)`）。
+- `/mcp`（或 `/tools`）：檢視已連線、待命（Lazy）與已停用的 MCP 伺服器與工具清單，支援熱切換（`/mcp enable|disable|toggle`）與切換 SQLite 資料庫（`/mcp sqlite <路徑>`）。
 - `/edit-policy [auto|ask|strict]`（或 `/edit`）：即時切換並持久化檔案編輯確認策略（預設 `auto` 自動放行 CWD 內一般檔案，工作區外路徑、隱藏設定目錄與代理控制檔仍強制確認；`ask` 逐次詢問；`strict` 永遠逐次確認）。
 - `/clean`：手動觸發自動管家 (Housekeeping)，批次清理過期日誌、臨時截圖與溢出暫存。
 - `/update`：檢查並立即套用 GitHub 最新 Commit 更新，自動儲存並重啟（僅限 Windows Modern Portable 版）。
@@ -275,7 +279,7 @@ flowchart LR
 
 - **設定精靈與 `/model`**：可於 `pocket setup` 或對話中輸入 `/model`（或 `/model <provider> auto-route`）按供應商配置並持久化；不支援 `reasoning_effort` 的供應商（例如 Ollama）會自動略過推理強度選單。
 - **雙角色推理強度調整**：透過 `/reasoning planner <effort>` 或 `/reasoning executor <effort>`（不帶參數開啟互動選單）獨立調整 `auto`／`high`／`medium`／`low`／`none`。
-- **即時可視化**：底部狀態列會顯示目前配對（`⚡ provider · planner (H) → executor (M)`），階段橫幅同步顯示交棒 `summary` 與重規劃 `reason`，回覆頁尾則附帶路由摘要（`P`、`P (limit)`、`P→E`、`P→E, N replan`）。
+- **即時可視化**：底部狀態列會顯示目前配對（`⚡ provider · planner (H) → executor (M)`），階段橫幅同步顯示交棒 `summary` 與重規劃 `reason`，`Executor` 執行期間透過 `update_plan_steps` 即時渲染步驟進度樹，回覆頁尾則附帶路由摘要（`P`、`P (limit)`、`P→E`、`P→E, N replan`）。
 
 | 啟用各供應商 Auto-Route（`pocket setup`／`/model`） | 設定 Planner／Executor 模型與推理強度 |
 | :---: | :---: |
@@ -290,6 +294,10 @@ flowchart LR
 | `auto_route.max_replans` | `POCKET_AGENT_AUTO_ROUTE_MAX_REPLANS` | `3` | 單輪內部 `Executor → Planner` 最大重規劃次數。 |
 | `auto_route.planner_max_rounds` | `POCKET_AGENT_PLANNER_MAX_ROUNDS` | `25` | 單次 `Planner` 階段工具呼叫輪次上限（`>= 2`）。 |
 | `auto_route.executor_max_rounds` | `POCKET_AGENT_EXECUTOR_MAX_ROUNDS` | `50` | 單次 `Executor` 階段工具呼叫輪次上限（`>= 2`）。 |
+| `auto_route.max_reviews` | `POCKET_AGENT_AUTO_ROUTE_MAX_REVIEWS` | `2` | 單輪 Planner 審查（中段進度／結尾一致性）次數上限。 |
+| `auto_route.review_interval` | `POCKET_AGENT_AUTO_ROUTE_REVIEW_INTERVAL` | `8` | Executor 連續執行 N 輪工具後觸發中段 Planner 進度審查（`0` 停用）。 |
+| `auto_route.final_review` | `POCKET_AGENT_AUTO_ROUTE_FINAL_REVIEW` | `"auto"` | 結束前是否由 Planner 核對異動檔案與目標清單（`auto`／`always`／`off`）。 |
+| `auto_route.subagent_role` | `POCKET_AGENT_AUTO_ROUTE_SUBAGENT_ROLE` | `"executor"` | 未覆寫模型之子代理預設沿用之角色（`executor`／`planner`）。 |
 
 ```json
 {
@@ -394,7 +402,7 @@ flowchart TB
 
 - **子代理與背景多工 (Subagents & Background Multitasking)**：支援在設定中定義多元人設（如研究員、架構師、稽核員），並提供**四種執行模式**——前景單一（`/<name>`、`run_subagent`）、前景平行（`/parallel`、`run_subagents_parallel`）、背景 LLM 自主派發（`start_background_subagent`／`check_background_subagent`）與背景 CLI 手動控制（`/bg`／`/jobs`）。背景模式採嚴格唯讀隔離且不阻塞前景對話，並具備「**先預覽再決定是否注入**」機制（`/jobs show` 僅供人眼預覽、不佔後續主對話每輪上下文 Token；需要主代理接手時再以 `/jobs collect` 匯入歷史），搭配終端機雙行即時狀態列、非侵入式完成通知與回覆頁尾徽章；完整模式比較請參閱 [三層式路由、分層配置與子代理機制](docs/architecture/routing-and-subagents.md)。
 - **事件鉤子 (Hooks)**：支援在 `before_send`、`after_response`、`before_tool`、`after_tool` 綁定本機指令，提供 `match_tools`／`match_paths` 過濾、`blocking` 否決、`inject_output` 上下文回饋、跨平台環境變數截斷與逾時行程樹終止。
-- **MCP (Model Context Protocol)**：完整支援 Stdio、SSE 與 Streamable HTTP，可於 `mcp_config.yaml` 透過 `enabled: true/false` 彈性切換啟動時載入的伺服器（省略預設為啟用），輕鬆掛載本機檔案系統、資料庫或遠端工具。隨附提供：
+- **MCP (Model Context Protocol)**：完整支援 Stdio、SSE 與 Streamable HTTP，可於 `mcp_config.yaml` 透過 `enabled: true/lazy/false` 彈性控制啟動載入方式（省略預設為 `true`；`lazy` 支援透過 `activate_mcp_server` 按需熱掛載），輕鬆掛載本機檔案系統、資料庫或遠端工具。隨附提供：
   - `browser_mcp.py`：純 Python 網頁自動化操作，直接沿用系統 Edge/Chrome，支援 CDP 連接與 Cookie 狀態繼承。
   - `github_mcp.py`：GitHub Issue / PR / Diff / Review / CI 檢索、範本感知 PR 建立與留言互動。
   - `sqlite_mcp.py` / `mysql_mcp.py` / `mssql_mcp.py` / `mongodb_mcp.py`：本機與遠端資料庫結構探查、唯讀查詢（支援可選 `output_format` 結構化輸出與雙語排障提示），並支援 `--standalone` 供外部 MCP Client（如 Claude Desktop、Antigravity）獨立掛載。

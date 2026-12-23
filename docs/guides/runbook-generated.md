@@ -14,11 +14,11 @@ language: 'zh-TW'
 | **服務名稱** | PocketAgent                                                  |
 | **版本**     | 0.1.0                                                        |
 | **環境**     | 本機 CLI 應用 (Production / Development 同一執行檔)          |
-| **部署方式** | Modern Portable (推薦) / 原始碼開發模式 / Legacy PyInstaller |
+| **部署方式** | 一鍵安裝（`install.ps1` / `install.cmd` / `install.sh`） / `uv tool` / `pipx` / Modern Portable ZIP（推薦） / 原始碼開發模式 / Legacy PyInstaller |
 | **負責團隊** | PocketAgent 開發團隊                                         |
 | **值班輪換** | N/A (本機工具，無中央服務)                                   |
 | **文件語系** | zh-TW                                                        |
-| **最後更新** | 2025-01-20                                                   |
+| **最後更新** | 2026-12-23                                                   |
 
 ---
 
@@ -66,6 +66,8 @@ flowchart TD
 | 3    | 啟動             | 雙擊 `pocket.bat` 或 CMD 執行 `pocket.bat` | 顯示 CLI 介面、版本資訊                 | 5 秒     |
 | 4    | 首次設定         | 輸入 `setup` 或 `pocket-agent setup`       | 完成 5 步驟精靈，生成 `config.json`     | 2-5 分鐘 |
 | 5    | 連線驗證         | 輸入 `/usage` 或任意對話                   | 顯示 Token 用量、模型回應正常           | 10 秒    |
+
+> **補充安裝途徑**：連網環境亦可使用 README 提供的跨平台一鍵安裝腳本（`install.ps1`、`install.cmd` 免 PowerShell、`install.sh`）自動驗證 SHA-256 並註冊 `pocket` 指令；已具備 Python 3.14+ 與 Git 的開發者則可使用 `uv tool install` 或 `pipx install`（詳見 [README](../../README.zh-TW.md)）。
 
 ### 2.2 離線/氣隙環境部署
 
@@ -153,7 +155,7 @@ flowchart TD
 | **OAuth 登入失敗**  | 瀏覽器未開啟、Port 1455 被佔用、網路不通     | `netstat -an \| findstr 1455`、防火牆規則、瀏覽器彈窗攔截 | 手動開啟授權 URL、關閉佔用埠的程序、允許防火牆、關閉彈窗攔截          | 中       |
 | **模型無回應/超時** | API 金鑰無效、額度耗盡、網路不穩、模型過載   | `/usage` 檢查額度、`agent.log` 連線錯誤、重試機制         | 更新 API Key、等待額度恢復、檢查網路、降低 `reasoning_effort`         | 中       |
 | **工具執行被攔截**  | Default-Deny 政策、未在 safe_read_tools      | CLI 顯示 `[y/N]` 確認提示、`mcp_config.yaml` 白名單       | 加入 `safe_read_tools`、或輸入 `y` 確認、`A` 加入允許清單             | 低       |
-| **檔案寫入失敗**    | 權限不足、路徑不存在、Artifact 重導向        | `agent.log` WARNING/ERROR、檢查路徑、確認確認回呼         | 以管理員執行、確認路徑、輸入 `y`/`a` 允許，或透過 `Shift+Tab`／`/edit-policy` 調整編輯策略 | 中       |
+| **檔案寫入失敗**    | 權限不足、路徑不存在、Artifact 重導向        | `agent.log` WARNING/ERROR、檢查路徑、確認確認回呼         | 檢查工作區／目錄寫入權限（勿無故提權為管理員）、確認路徑、輸入 `y`/`a` 允許，或透過 `Shift+Tab`／`/edit-policy` 調整編輯策略 | 中       |
 | **中文顯示亂碼**    | 終端機編碼非 UTF-8、字體不支援               | `chcp 65001` (Windows)、終端機設定 UTF-8、安裝中文字體    | 設定終端機 UTF-8、使用支援中文的字體 (如 Cascadia Code)               | 低       |
 | **MCP 連線失敗**    | SSH/RDP/DB 參數錯誤、防火牆、服務未啟動      | `agent.log` `[ERROR]`、工具回傳錯誤訊息、手動測試連線     | 修正 `mcp_config.yaml` env、開放防火牆、啟動目標服務、重新輸入密碼    | 中       |
 | **上下文超載**      | `Context Overflow`、模型報 400 錯誤          | `/usage` 顯示 ratio > 90%、`agent.log` compaction 記錄    | 輸入 `/compact`、調大 `context_window`、減少附件/工具輸出             | 高       |
@@ -311,3 +313,4 @@ flowchart TB
 | 版本  | 日期       | 作者             | 變更摘要                                    |
 | ----- | ---------- | ---------------- | ------------------------------------------- |
 | 0.1.0 | 2025-01-20 | PocketAgent Team | 初版建立 (由 generate-system-docs 自動生成) |
+| 0.1.0 | 2026-12-23 | PocketAgent Team | 補充一鍵安裝與 `uv tool` / `pipx` 途徑，並修正檔案寫入排障建議（移除無故提權為管理員） |
