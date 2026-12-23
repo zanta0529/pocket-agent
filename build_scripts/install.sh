@@ -232,12 +232,21 @@ if ! mv "$STAGE_DIR" "$INSTALL_DIR"; then
 fi
 
 echo "[INFO] Creating isolated Python 3.14+ environment and installing dependencies..."
+VENV_OK=0
 if [ "$USE_UV" = "1" ]; then
-    if ! (uv venv --python ">=3.14" "$INSTALL_DIR/venv" && uv pip install --python "$INSTALL_DIR/venv/bin/python" -r "$INSTALL_DIR/app/requirements.txt"); then
-        echo "[ERROR] Failed to set up Python environment with uv." >&2
+    if uv venv --python ">=3.14" "$INSTALL_DIR/venv" && uv pip install --python "$INSTALL_DIR/venv/bin/python" -r "$INSTALL_DIR/app/requirements.txt"; then
+        VENV_OK=1
+    else
+        echo "[WARN] uv failed; falling back to python -m venv + pip..."
+        rm -rf "$INSTALL_DIR/venv"
+    fi
+fi
+
+if [ "$VENV_OK" = "0" ]; then
+    if ! SYS_PY="$(find_python314)"; then
+        echo "[ERROR] Python 3.14+ (with venv) is required." >&2
         exit 1
     fi
-else
     if ! ("$SYS_PY" -m venv "$INSTALL_DIR/venv" && "$INSTALL_DIR/venv/bin/python" -m pip install --upgrade pip && "$INSTALL_DIR/venv/bin/python" -m pip install -r "$INSTALL_DIR/app/requirements.txt"); then
         echo "[ERROR] Failed to set up Python environment with venv/pip." >&2
         exit 1
