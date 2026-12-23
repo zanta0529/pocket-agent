@@ -54,8 +54,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+# 修正：將 '-' 移至字元集尾端，避免被解讀為範圍運算子
 case "$REPO" in
-    *[!A-Za-z0-9_.-/]*)
+    *[!A-Za-z0-9_./-]*)
         echo "[ERROR] Invalid POCKET_AGENT_REPO: $REPO" >&2
         exit 1
         ;;
@@ -65,6 +66,9 @@ case "$REPO" in
         exit 1
         ;;
 esac
+
+case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
+case "$BIN_DIR" in /*) ;; *) BIN_DIR="$PWD/$BIN_DIR" ;; esac
 
 SHORT_LAUNCHER_PATH="$BIN_DIR/pocket"
 LAUNCHER_PATH="$BIN_DIR/pocket-agent"
@@ -124,10 +128,15 @@ else
 fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pocket-agent-install.XXXXXX")"
+INSTALLING=0
 cleanup() {
+    if [ "$INSTALLING" = "1" ]; then rollback_install; fi
     rm -rf "$TMP_DIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ "$VERSION" = "latest" ]; then
     EFFECTIVE_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" || true)"
@@ -144,7 +153,8 @@ if [ "$VERSION" = "latest" ]; then
             ;;
     esac
 else
-    ARCHIVE_URL="https://github.com/$REPO/archive/refs/tags/$VERSION.tar.gz"
+    # 修正：使用 GitHub 通用 archive 路徑，同時支援 tag、branch 與 commit SHA
+    ARCHIVE_URL="https://github.com/$REPO/archive/$VERSION.tar.gz"
     DISPLAY_VER="$VERSION"
 fi
 
@@ -172,7 +182,6 @@ fi
 
 STAGE_DIR="$TMP_DIR/stage"
 STAGE_APP="$STAGE_DIR/app"
-STAGE_VENV="$STAGE_DIR/venv"
 mkdir -p "$STAGE_APP"
 
 for item in src mcp_servers subagents mcp_config.example.yaml .env.example requirements.txt; do
@@ -184,16 +193,6 @@ done
 cat > "$STAGE_APP/PORTABLE" <<'EOF'
 Packaged installer marker so paths.py stores config and logs in ~/.pocket-agent.
 EOF
-
-echo "[INFO] Creating isolated Python 3.14+ environment and installing dependencies..."
-if [ "$USE_UV" = "1" ]; then
-    uv venv --python ">=3.14" "$STAGE_VENV"
-    uv pip install --python "$STAGE_VENV/bin/python" -r "$STAGE_APP/requirements.txt"
-else
-    "$SYS_PY" -m venv "$STAGE_VENV"
-    "$STAGE_VENV/bin/python" -m pip install --upgrade pip
-    "$STAGE_VENV/bin/python" -m pip install -r "$STAGE_APP/requirements.txt"
-fi
 
 PARENT_DIR="$(dirname "$INSTALL_DIR")"
 mkdir -p "$PARENT_DIR" "$BIN_DIR"
@@ -209,14 +208,37 @@ if [ -e "$INSTALL_DIR" ]; then
     MOVED_BACKUP=1
 fi
 
-if ! mv "$STAGE_DIR" "$INSTALL_DIR"; then
-    if [ "$MOVED_BACKUP" = "1" ] && [ -d "$BACKUP_DIR" ] && [ ! -e "$INSTALL_DIR" ]; then
+rollback_install() {
+    if [ -e "$INSTALL_DIR" ]; then
+        rm -rf "$INSTALL_DIR" || true
+    fi
+    if [ "$MOVED_BACKUP" = "1" ] && [ -d "$BACKUP_DIR" ]; then
         mv "$BACKUP_DIR" "$INSTALL_DIR" || true
     fi
+}
+
+INSTALLING=1
+
+# 修正：先將 app 移至最終目錄，再於目標路徑建立 venv，避免內部 shebang 寫死 /tmp 路徑
+if ! mv "$STAGE_DIR" "$INSTALL_DIR"; then
     echo "[ERROR] Failed to finalize installation in $INSTALL_DIR" >&2
     exit 1
 fi
 
+echo "[INFO] Creating isolated Python 3.14+ environment and installing dependencies..."
+if [ "$USE_UV" = "1" ]; then
+    if ! (uv venv --python ">=3.14" "$INSTALL_DIR/venv" && uv pip install --python "$INSTALL_DIR/venv/bin/python" -r "$INSTALL_DIR/app/requirements.txt"); then
+        echo "[ERROR] Failed to set up Python environment with uv." >&2
+        exit 1
+    fi
+else
+    if ! ("$SYS_PY" -m venv "$INSTALL_DIR/venv" && "$INSTALL_DIR/venv/bin/python" -m pip install --upgrade pip && "$INSTALL_DIR/venv/bin/python" -m pip install -r "$INSTALL_DIR/app/requirements.txt"); then
+        echo "[ERROR] Failed to set up Python environment with venv/pip." >&2
+        exit 1
+    fi
+fi
+
+INSTALLING=0
 if [ "$MOVED_BACKUP" = "1" ] && [ -d "$BACKUP_DIR" ]; then
     rm -rf "$BACKUP_DIR"
 fi
