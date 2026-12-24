@@ -380,3 +380,48 @@ def test_no_orphan_locale_keys():
     mcp_orphans = _find_orphans("mcp_servers", mcp_flat)
     assert not src_orphans, f"Orphan src locale keys found ({len(src_orphans)}): {src_orphans}"
     assert not mcp_orphans, f"Orphan MCP locale keys found ({len(mcp_orphans)}): {mcp_orphans}"
+
+
+def test_config_exceptions_and_sys_commands_localized(tmp_path: Path):
+    """驗證 ConfigManager 例外與 /config 用法訊息隨語系切換（對應 en_US 解鎖畫面）。"""
+    from unittest.mock import patch
+
+    from pocket_agent.system.config import (
+        AuthException,
+        ConfigManager,
+        MissingKeyException,
+        RequireMasterPasswordException,
+    )
+    from pocket_agent.system.constants import SECRET_PLACEHOLDER_ENCRYPTED
+    from pocket_agent.system.sys_commands import sys_registry
+
+    mgr = ConfigManager(
+        config_path=tmp_path / "config.json",
+        secrets_path=tmp_path / "secrets.json",
+    )
+    mgr.json_provider.set("providers.openrouter.api_key", SECRET_PLACEHOLDER_ENCRYPTED)
+    mgr.json_provider.save()
+
+    with (
+        patch.object(mgr.keyring_provider, "get", return_value=None),
+        patch.object(mgr.keyring_provider, "set", return_value=False),
+    ):
+        set_locale("zh_TW")
+        with pytest.raises(AuthException, match="加密庫已鎖定"):
+            mgr.get("providers.openrouter.api_key")
+        with pytest.raises(MissingKeyException, match="找不到"):
+            mgr.get("providers.cerebras.api_key")
+        with pytest.raises(RequireMasterPasswordException, match="主密碼"):
+            mgr.set_secret("mcp.demo.token", "tok")
+        res_zh = sys_registry.execute("/config invalid", None)
+        assert res_zh is not None and "用法：" in res_zh.message
+
+        set_locale("en_US")
+        with pytest.raises(AuthException, match="unlocking the encrypted vault"):
+            mgr.get("providers.openrouter.api_key")
+        with pytest.raises(MissingKeyException, match="was not found"):
+            mgr.get("providers.cerebras.api_key")
+        with pytest.raises(RequireMasterPasswordException, match="master password"):
+            mgr.set_secret("mcp.demo.token", "tok")
+        res_en = sys_registry.execute("/config invalid", None)
+        assert res_en is not None and "Usage:" in res_en.message

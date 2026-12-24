@@ -294,7 +294,16 @@
     "edit_policy_opt_auto": "auto — 自動放行工作區內一般檔案（敏感檔／工作區外／新外部內容仍確認，推薦）",
     "edit_policy_opt_ask": "ask — 預設詢問，可按 a 放行單檔或 Shift+Tab 切換自動編輯",
     "edit_policy_opt_strict": "strict — 每次檔案寫入皆強制人工確認",
-    "edit_policy_set": "✓ 檔案編輯確認策略已切換為：{policy}"
+    "edit_policy_set": "✓ 檔案編輯確認策略已切換為：{policy}",
+    "undo_no_backup_warn": "⚠ 找不到可用的備份紀錄。",
+    "undo_empty_warn": "⚠ 備份紀錄為空。",
+    "undo_target_not_found": "⚠ 備份紀錄中找不到該檔案：{path}",
+    "undo_backup_missing": "⚠ 備份檔已遺失：{path}",
+    "undo_restored": "✓ 已成功還原檔案！\n  從備份檔: {backup} ({size} bytes)\n  覆蓋回到: {target}",
+    "undo_restore_error": "⚠ 還原失敗：{error}",
+    "config_invalid_edit_policy": "⚠ system.edit_policy 僅接受：{options}",
+    "config_set_done": "✓ 已將 {key} 設定為 {value}",
+    "config_usage": "⚠ 用法：/config 顯示設定，或 /config set <key> <value> 更改設定"
   },
   "misc_cmd": {
     "no_args_generic": "此指令不接受參數",
@@ -387,7 +396,11 @@
     "thought_empty": "上一輪沒有可檢視的思考紀錄。",
     "thought_title": "💭 上一輪思考過程",
     "thought_round_header": "第 {index} 輪",
-    "thought_phase_round_header": "{phase} · 第 {index} 輪"
+    "thought_phase_round_header": "{phase} · 第 {index} 輪",
+    "update_ready_in_place": "✓ 最新更新 ({sha}) 已準備完成，正在原視窗完成檔案替換…",
+    "update_ready_background": "✓ 最新更新 ({sha}) 已準備完成，正在背景完成檔案替換。",
+    "update_downloading": "正在下載最新更新 ({sha}{summary})…",
+    "update_extracting": "正在解壓並組裝 ({sha}) 更新內容…"
   },
   "schedule_cmd": {
     "empty": "目前沒有任何會話內背景排程。",

@@ -94,7 +94,12 @@
     "cerebras_missing_key": "尚未設定 Cerebras API Key。請執行 `pocket-agent setup` 或設定 `CEREBRAS_API_KEY`。",
     "opencode_hint": "提示：請於 OpenCode Console 產生 API Key（需具付費額度或 OpenCode Go 訂閱；免費模型受官方限制僅限 OpenCode 本體使用，外部呼叫將回傳 HTTP 403）。",
     "enter_opencode_base_url": "請輸入 OpenCode Base URL（預設 Console: https://opencode.ai/inference/openai/v1；Go 訂閱請改填 https://opencode.ai/inference/go/openai/v1）",
-    "opencode_missing_key": "尚未設定 OpenCode API Key。請執行 `pocket-agent setup` 或設定 `OPENCODE_API_KEY`。"
+    "opencode_missing_key": "尚未設定 OpenCode API Key。請執行 `pocket-agent setup` 或設定 `OPENCODE_API_KEY`。",
+    "openrouter_missing_url": "未設定 OpenRouter Base URL。請先透過 `pocket-agent setup` 進行設定。",
+    "ollama_cloud_missing_key": "未設定 Ollama Cloud API Key。請先透過 `pocket-agent setup` 或設定檔加入。",
+    "openai_api_missing_key": "未設定 OpenAI API Key。請設定 `providers.openai-api.api_key`。",
+    "gemini_missing_key": "未設定 Gemini API Key。請設定 `providers.gemini.api_key` 或切換至 `gemini-oauth` 供應商。",
+    "gemini_oauth_missing_token": "無法取得 Gemini OAuth Token。"
   },
   "auth": {
     "siwc_open_url": "[Auth] 請在瀏覽器完成 ChatGPT 授權；若未自動開啟，請複製以下網址：",
@@ -134,7 +139,18 @@
     "logout_none": "（沒有找到已儲存的登入資訊）",
     "logout_incomplete": "⚠ 登出未完全清除所有本機憑證（{detail}）；已保留索引以便再次執行登出重試。",
     "logout_vault_locked": "加密庫處於鎖定狀態，無法清除儲存於其中的 OAuth 憑證",
-    "logout_legacy_file_warning": "舊版明碼檔案 {path} 無法安全清理，請手動刪除"
+    "logout_legacy_file_warning": "舊版明碼檔案 {path} 無法安全清理，請手動刪除",
+    "local_server_failed": "無法在 port {port} 啟動登入用的本機服務。請確認 port 未被占用。",
+    "local_server_timeout": "登入服務啟動逾時。",
+    "browser_opened": "[Auth] 瀏覽器已開啟，請登入並授權…",
+    "browser_open_failed": "[Auth] 無法自動開啟瀏覽器，請手動複製以下網址：",
+    "wait_for_callback": "[Auth] 授權完成後會自動繼續，請勿關閉此視窗。",
+    "oauth_denied": "授權未完成：{code}",
+    "login_cancelled": "登入已取消。",
+    "paste_redirect": "[Auth] 登入後請貼上瀏覽器跳轉的完整 redirect URL：",
+    "oauth_timeout": "OAuth 認證逾時（5 分鐘）",
+    "gemini_missing_client_id": "請先在設定檔設定 `providers.gemini.client_id` (Google OAuth Client ID)。",
+    "login_success": "[Auth] ✓ {provider} 登入成功！"
   },
   "quota": {
     "siwc_usage_limit": "ChatGPT 方案用量已達上限。查看用量：https://chatgpt.com/settings/usage",
@@ -207,5 +223,12 @@
     "mcp_preview_stdio": "  • {name} [stdio] -> {command}",
     "mcp_preview_remote": "  • {name} [{transport}] -> {url}",
     "mcp_stripped_warning": "⚠ 已自動剝除外掛 MCP 伺服器「{name}」的高風險欄位：{fields}"
+  },
+  "config": {
+    "vault_locked_read": "需要存取 {key}，加密庫已鎖定，請解鎖。",
+    "vault_locked_write": "需要寫入 {key}，加密庫已鎖定，請先解鎖。",
+    "missing_key": "找不到 {key}，請先執行設定。",
+    "master_password_required": "建立加密庫需要主密碼",
+    "master_password_setup_required": "需要設定主密碼以建立加密庫"
   }
 }

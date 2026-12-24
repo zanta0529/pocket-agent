@@ -608,3 +608,27 @@ def test_secret_config_key_classification_and_client_secret_protection(tmp_path)
         mgr_locked.set("providers.gemini.client_secret", "new-secret-while-locked")
     assert mgr_locked.unlock("pw-vault") is True
     assert mgr_locked.encrypted_provider.get("providers.openrouter.api_key") == "keep_me"
+
+
+def test_keyring_provider_fail_backend_skips_warning_logs(caplog):
+    """無可用 OS Keyring 後端時應靜默降級（不輸出 WARNING 日誌至終端機）。"""
+    import logging
+
+    import keyring.backends.fail
+    from keyring.errors import NoKeyringError
+
+    provider = KeyringConfigProvider()
+    fail_backend = keyring.backends.fail.Keyring()
+
+    with caplog.at_level(logging.WARNING, logger="pocket-agent"):
+        with patch("keyring.get_keyring", return_value=fail_backend):
+            assert provider.get("providers.openrouter.api_key") is None
+            assert provider.set("providers.openrouter.api_key", "sk-demo") is False
+            assert provider.delete("providers.openrouter.api_key") is False
+        with (
+            patch("keyring.get_keyring", return_value=object()),
+            patch("keyring.get_password", side_effect=NoKeyringError("no backend")),
+        ):
+            assert provider.get("providers.openrouter.api_key") is None
+
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

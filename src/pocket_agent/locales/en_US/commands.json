@@ -294,7 +294,16 @@
     "edit_policy_opt_auto": "auto — Auto-approve normal workspace files (sensitive/outside-CWD/new taint still confirm, recommended)",
     "edit_policy_opt_ask": "ask — Prompt by default; press 'a' per file or Shift+Tab to switch",
     "edit_policy_opt_strict": "strict — Always require manual confirmation for every file write",
-    "edit_policy_set": "✓ File edit policy set to: {policy}"
+    "edit_policy_set": "✓ File edit policy set to: {policy}",
+    "undo_no_backup_warn": "⚠ No backup records found.",
+    "undo_empty_warn": "⚠ Backup history is empty.",
+    "undo_target_not_found": "⚠ File not found in backup records: {path}",
+    "undo_backup_missing": "⚠ Backup file is missing: {path}",
+    "undo_restored": "✓ File restored successfully!\n  From backup: {backup} ({size} bytes)\n  Restored to: {target}",
+    "undo_restore_error": "⚠ Restore failed: {error}",
+    "config_invalid_edit_policy": "⚠ system.edit_policy only accepts: {options}",
+    "config_set_done": "✓ Set {key} to {value}",
+    "config_usage": "⚠ Usage: /config to view settings, or /config set <key> <value> to update"
   },
   "misc_cmd": {
     "no_args_generic": "This command takes no arguments",
@@ -387,7 +396,11 @@
     "thought_empty": "No thinking record available from the last turn.",
     "thought_title": "💭 Last Turn Thinking",
     "thought_round_header": "Round {index}",
-    "thought_phase_round_header": "{phase} · Round {index}"
+    "thought_phase_round_header": "{phase} · Round {index}",
+    "update_ready_in_place": "✓ Update ({sha}) is ready; applying file replacement in this window...",
+    "update_ready_background": "✓ Update ({sha}) is ready; applying file replacement in the background.",
+    "update_downloading": "Downloading latest update ({sha}{summary})...",
+    "update_extracting": "Extracting and staging update ({sha})..."
   },
   "schedule_cmd": {
     "empty": "No session-scoped background schedules.",

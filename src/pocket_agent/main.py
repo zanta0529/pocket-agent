@@ -139,11 +139,12 @@ def update():
     """檢查並套用 GitHub 最新更新（僅限 Modern Portable 版）"""
     from rich.console import Console
 
+    from pocket_agent.system.i18n import t
     from pocket_agent.system.updater import EXIT_CODE_UPDATE_APPLY_ONLY, get_current_build_info, update_manager
 
     console = Console()
     if not update_manager.is_supported():
-        console.print("[yellow]線上更新僅支援 Modern Portable 打包版；開發環境請直接使用 git pull 更新。[/yellow]")
+        console.print(f"[yellow]{t('misc_cmd.update_unsupported')}[/yellow]")
         return
 
     try:
@@ -153,21 +154,21 @@ def update():
             )
         )
     except Exception as exc:
-        console.print(f"[red]✗ 更新失敗：{exc}[/red]")
+        console.print(f"[red]{t('misc_cmd.update_failed', error=exc)}[/red]")
         raise SystemExit(1) from exc
 
     if staged is None:
         curr = get_current_build_info()
         label = curr.commit[:7] or curr.version
-        console.print(f"[green]✓ 目前已是最新版本 ({label})。[/green]")
+        console.print(f"[green]{t('misc_cmd.update_latest', label=label)}[/green]")
         return
 
     applied, exit_code = update_manager.apply_staged_update_for_cli(restart=False, cwd=Path.cwd(), foreground=True)
     if applied:
         if exit_code == EXIT_CODE_UPDATE_APPLY_ONLY:
-            console.print(f"[green]✓ 最新更新 ({staged.short_sha}) 已準備完成，正在原視窗完成檔案替換…[/green]")
+            console.print(f"[green]{t('misc_cmd.update_ready_in_place', sha=staged.short_sha)}[/green]")
             raise SystemExit(exit_code)
-        console.print(f"[green]✓ 最新更新 ({staged.short_sha}) 已準備完成，正在背景完成檔案替換。[/green]")
+        console.print(f"[green]{t('misc_cmd.update_ready_background', sha=staged.short_sha)}[/green]")
 
 
 @main.command()
@@ -180,10 +181,11 @@ def image(prompt, output, inputs, size, quality):
     """用 gpt-image-2 生圖（走 ChatGPT 訂閱配額）"""
     from rich.console import Console
 
+    from pocket_agent.system.i18n import t
     from pocket_agent.tools.image import generate_image
 
     console = Console()
-    with console.status("[dim]生圖中（可能需要 1-2 分鐘）...[/dim]", spinner="dots"):
+    with console.status(f"[dim]{t('cli.generating_image')}[/dim]", spinner="dots"):
         out = asyncio.run(
             generate_image(
                 prompt,
@@ -193,7 +195,7 @@ def image(prompt, output, inputs, size, quality):
                 quality=quality,
             )
         )
-    console.print(f"[green]✓ 已存檔：{out}[/green]")
+    console.print(f"[green]✓ {t('cli.file_saved', path=out)}[/green]")
 
 
 if __name__ == "__main__":

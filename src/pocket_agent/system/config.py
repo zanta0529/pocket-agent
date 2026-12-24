@@ -368,13 +368,29 @@ class KeyringConfigProvider(ConfigProvider):
     def _is_secret_key(key: str) -> bool:
         return is_secret_config_key(key)
 
+    @staticmethod
+    def _is_fail_backend(keyring_mod: Any) -> bool:
+        try:
+            backend = keyring_mod.get_keyring()
+            fail_cls = getattr(getattr(keyring_mod, "backends", None), "fail", None)
+            fail_keyring = getattr(fail_cls, "Keyring", None)
+            return bool(fail_keyring is not None and isinstance(backend, fail_keyring))
+        except Exception:
+            return False
+
     def get(self, key: str) -> Optional[Any]:
         if self._is_secret_key(key):
             try:
                 import keyring
+                from keyring.errors import NoKeyringError
 
+                if self._is_fail_backend(keyring):
+                    log.debug("系統 Keyring 為不可用後端，略過讀取 key=%s", key)
+                    return None
                 val = keyring.get_password(self.service_name, key)
                 return val
+            except NoKeyringError:
+                log.debug("系統無可用 Keyring 後端，略過讀取 key=%s", key)
             except Exception as exc:
                 log.warning("讀取系統 Keyring 失敗 (key=%s, type=%s): %s", key, type(exc).__name__, exc)
         return None
@@ -384,14 +400,8 @@ class KeyringConfigProvider(ConfigProvider):
             try:
                 import keyring
 
-                # 測試是否為 fail backend (無實際 keyring 功能)
-                backend = keyring.get_keyring()
-                if isinstance(backend, keyring.backends.fail.Keyring):
-                    log.warning(
-                        "系統 Keyring 為不可用後端 (%s)，無法寫入 key=%s",
-                        type(backend).__name__,
-                        key,
-                    )
+                if self._is_fail_backend(keyring):
+                    log.debug("系統 Keyring 為不可用後端，改由加密庫寫入 key=%s", key)
                     return False
                 keyring.set_password(self.service_name, key, value)
                 return True
@@ -406,7 +416,7 @@ class KeyringConfigProvider(ConfigProvider):
                 import keyring
                 from keyring.errors import PasswordDeleteError
 
-                if isinstance(keyring.get_keyring(), keyring.backends.fail.Keyring):
+                if self._is_fail_backend(keyring):
                     return False
                 keyring.delete_password(self.service_name, key)
                 return True
@@ -515,7 +525,9 @@ class EncryptedConfigProvider(ConfigProvider):
             self._salt = salt
             self._kdf_params = (t, m, p)
         elif not self._cek or not self._salt:
-            raise RequireMasterPasswordException("建立加密庫需要主密碼")
+            from pocket_agent.system.i18n import t
+
+            raise RequireMasterPasswordException(t("config.master_password_required"))
         else:
             salt = self._salt
             t, m, p = self._kdf_params
@@ -632,14 +644,20 @@ class ConfigManager:
                 self._try_migrate_plaintext_secret(key, json_val)
 
             if val_found == SECRET_PLACEHOLDER_ENCRYPTED and not self.encrypted_provider._is_unlocked:
-                raise AuthException(f"需要存取 {key}，加密庫已鎖定，請解鎖。")
+                from pocket_agent.system.i18n import t
+
+                raise AuthException(t("config.vault_locked_read", key=key))
             if key in OPTIONAL_SECRET_CONFIG_KEYS:
                 if val_found in (None, ""):
                     return default
                 if val_found in SECRET_PLACEHOLDERS:
-                    raise MissingKeyException(f"找不到 {key}，請先執行設定。")
+                    from pocket_agent.system.i18n import t
+
+                    raise MissingKeyException(t("config.missing_key", key=key))
             elif val_found in (None, "", SECRET_PLACEHOLDER_KEYRING, SECRET_PLACEHOLDER_ENCRYPTED):
-                raise MissingKeyException(f"找不到 {key}，請先執行設定。")
+                from pocket_agent.system.i18n import t
+
+                raise MissingKeyException(t("config.missing_key", key=key))
 
         return val_found
 
@@ -658,13 +676,17 @@ class ConfigManager:
                 self.json_provider.set(key, SECRET_PLACEHOLDER_KEYRING)
             else:
                 if not self.encrypted_provider._is_unlocked and self.encrypted_provider.path.exists():
-                    raise AuthException(f"需要寫入 {key}，加密庫已鎖定，請先解鎖。")
+                    from pocket_agent.system.i18n import t
+
+                    raise AuthException(t("config.vault_locked_write", key=key))
                 if not self.encrypted_provider._is_unlocked and not self.encrypted_provider._cek:
                     # 尚未建立過密碼，拋出例外請呼叫端提示使用者，然後再由呼叫端自行呼叫 save_vault(password)
+                    from pocket_agent.system.i18n import t
+
                     self.json_provider.set(key, SECRET_PLACEHOLDER_ENCRYPTED)
                     self.encrypted_provider.set(key, secret_str)
                     self.json_provider.save()
-                    raise RequireMasterPasswordException("需要設定主密碼以建立加密庫")
+                    raise RequireMasterPasswordException(t("config.master_password_setup_required"))
                 self.encrypted_provider.set(key, secret_str)
                 self.encrypted_provider.save_vault()
                 self.json_provider.set(key, SECRET_PLACEHOLDER_ENCRYPTED)
@@ -680,7 +702,9 @@ class ConfigManager:
             return str(val) if val else None
         if placeholder == SECRET_PLACEHOLDER_ENCRYPTED:
             if not self.encrypted_provider._is_unlocked:
-                raise AuthException(f"需要存取 {key}，加密庫已鎖定，請解鎖。")
+                from pocket_agent.system.i18n import t
+
+                raise AuthException(t("config.vault_locked_read", key=key))
             val = self.encrypted_provider.get(key)
             return str(val) if val else None
         return None
@@ -690,9 +714,11 @@ class ConfigManager:
         if self.keyring_provider.set(key, str(value)):
             return SECRET_PLACEHOLDER_KEYRING
         if not self.encrypted_provider._is_unlocked:
+            from pocket_agent.system.i18n import t
+
             if self.encrypted_provider.path.exists():
-                raise AuthException(f"需要寫入 {key}，加密庫已鎖定，請先解鎖。")
-            raise RequireMasterPasswordException("需要設定主密碼以建立加密庫")
+                raise AuthException(t("config.vault_locked_write", key=key))
+            raise RequireMasterPasswordException(t("config.master_password_setup_required"))
         self.encrypted_provider.set(key, str(value))
         self.encrypted_provider.save_vault()
         return SECRET_PLACEHOLDER_ENCRYPTED

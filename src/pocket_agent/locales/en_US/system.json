@@ -94,7 +94,12 @@
     "cerebras_missing_key": "Cerebras API Key is not configured. Run `pocket-agent setup` or set `CEREBRAS_API_KEY`.",
     "opencode_hint": "Tip: Generate an API Key from OpenCode Console (requires paid credits or an OpenCode Go subscription; free-tier models are restricted to the official OpenCode app and return HTTP 403 externally).",
     "enter_opencode_base_url": "Enter OpenCode Base URL (default Console: https://opencode.ai/inference/openai/v1; for Go subscription use https://opencode.ai/inference/go/openai/v1)",
-    "opencode_missing_key": "OpenCode API Key is not configured. Run `pocket-agent setup` or set `OPENCODE_API_KEY`."
+    "opencode_missing_key": "OpenCode API Key is not configured. Run `pocket-agent setup` or set `OPENCODE_API_KEY`.",
+    "openrouter_missing_url": "OpenRouter Base URL is not configured. Run `pocket-agent setup` first.",
+    "ollama_cloud_missing_key": "Ollama Cloud API Key is not configured. Run `pocket-agent setup` or set it in config.",
+    "openai_api_missing_key": "OpenAI API Key is not configured. Please set `providers.openai-api.api_key`.",
+    "gemini_missing_key": "Gemini API Key is not configured. Set `providers.gemini.api_key` or switch to the `gemini-oauth` provider.",
+    "gemini_oauth_missing_token": "Unable to retrieve Gemini OAuth token."
   },
   "auth": {
     "siwc_open_url": "[Auth] Complete ChatGPT authorization in your browser; if it did not open, copy this URL:",
@@ -134,7 +139,18 @@
     "logout_none": "(No saved login credentials found)",
     "logout_incomplete": "⚠ Logout could not remove all local credentials ({detail}); metadata was kept so you can retry logout.",
     "logout_vault_locked": "encrypted vault is locked and stored OAuth credentials could not be removed",
-    "logout_legacy_file_warning": "legacy plaintext file {path} could not be safely cleaned; please remove it manually"
+    "logout_legacy_file_warning": "legacy plaintext file {path} could not be safely cleaned; please remove it manually",
+    "local_server_failed": "Unable to start local sign-in server on port {port}. Ensure the port is not in use.",
+    "local_server_timeout": "Local sign-in server startup timed out.",
+    "browser_opened": "[Auth] Browser opened; please sign in and authorize...",
+    "browser_open_failed": "[Auth] Could not open browser automatically; copy this URL manually:",
+    "wait_for_callback": "[Auth] Waiting for authorization to complete; please keep this window open.",
+    "oauth_denied": "Authorization not completed: {code}",
+    "login_cancelled": "Sign-in cancelled.",
+    "paste_redirect": "[Auth] After signing in, paste the full redirect URL from your browser:",
+    "oauth_timeout": "OAuth authentication timed out (5 minutes).",
+    "gemini_missing_client_id": "Please configure `providers.gemini.client_id` (Google OAuth Client ID) first.",
+    "login_success": "[Auth] ✓ {provider} sign-in succeeded!"
   },
   "quota": {
     "siwc_usage_limit": "ChatGPT plan usage limit reached. Check usage: https://chatgpt.com/settings/usage",
@@ -207,5 +223,12 @@
     "mcp_preview_stdio": "  • {name} [stdio] -> {command}",
     "mcp_preview_remote": "  • {name} [{transport}] -> {url}",
     "mcp_stripped_warning": "⚠ Automatically stripped high-risk fields from plugin MCP server '{name}': {fields}"
+  },
+  "config": {
+    "vault_locked_read": "Access to {key} requires unlocking the encrypted vault.",
+    "vault_locked_write": "Writing {key} requires unlocking the encrypted vault first.",
+    "missing_key": "{key} was not found. Please run setup first.",
+    "master_password_required": "A master password is required to create the encrypted vault.",
+    "master_password_setup_required": "Please set a master password to create the encrypted vault."
   }
 }

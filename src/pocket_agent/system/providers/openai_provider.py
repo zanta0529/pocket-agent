@@ -116,7 +116,7 @@ class OpenAIApiProvider(OpenAICompatibleProvider):
     config_key = "providers.openai-api.api_key"
     api_key_label = "OpenAI"
     base_url = OPENAI_API_BASE_URL
-    missing_key_message = "未設定 OpenAI API Key。請設定 `providers.openai-api.api_key`。"
+    missing_key_i18n_key = "provider_setup.openai_api_missing_key"
     timeout_seconds = 180.0
     connect_timeout_seconds = 15.0
     read_timeout_seconds = DEFAULT_STREAM_READ_TIMEOUT_SEC

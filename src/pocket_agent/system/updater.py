@@ -683,8 +683,10 @@ class UpdateManager:
             staging_dir.mkdir(parents=True, exist_ok=True)
 
             if on_status:
+                from pocket_agent.system.i18n import t
+
                 summary = f" - {remote.message}" if remote.message else ""
-                on_status(f"正在下載最新更新 ({remote.short_sha}{summary})…")
+                on_status(t("misc_cmd.update_downloading", sha=remote.short_sha, summary=summary))
 
             part_path = staging_dir / "source.zip.part"
             zip_path = staging_dir / "source.zip"
@@ -704,7 +706,9 @@ class UpdateManager:
 
             part_path.replace(zip_path)
             if on_status:
-                on_status(f"正在解壓並組裝 ({remote.short_sha}) 更新內容…")
+                from pocket_agent.system.i18n import t
+
+                on_status(t("misc_cmd.update_extracting", sha=remote.short_sha))
 
             payload_dir, install_deps = await run_sync(
                 self._assemble_payload_sync,
