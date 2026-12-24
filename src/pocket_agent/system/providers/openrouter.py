@@ -37,7 +37,9 @@ class OpenRouterProvider(BaseProvider):
     def get_client(self) -> Any:
         base_url = config.get("providers.openrouter.base_url")
         if not base_url:
-            raise ValueError("未設定 OpenRouter Base URL。請先透過 `agent setup` 進行設定。")
+            from pocket_agent.system.i18n import t
+
+            raise ValueError(t("provider_setup.openrouter_missing_url"))
         base_url = base_url.rstrip("/")
         api_key = config.get("providers.openrouter.api_key") or ""
 

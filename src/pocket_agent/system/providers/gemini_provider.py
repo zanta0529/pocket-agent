@@ -28,12 +28,12 @@ class GeminiProvider(_GeminiBaseProvider):
     display_name = "Google Gemini API"
     config_key = "providers.gemini.api_key"
     api_key_label = "Gemini"
-    missing_key_message = "未設定 Gemini API Key。請設定 `providers.gemini.api_key` 或切換至 `gemini-oauth` 供應商。"
+    missing_key_i18n_key = "provider_setup.gemini_missing_key"
 
 
 class GeminiOAuthProvider(_GeminiBaseProvider):
     display_name = "Google Gemini OAuth (no API key needed)"
-    missing_key_message = "無法取得 Gemini OAuth Token。"
+    missing_key_i18n_key = "provider_setup.gemini_oauth_missing_token"
 
     @classmethod
     def setup_wizard(cls, config) -> None:

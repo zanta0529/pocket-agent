@@ -367,7 +367,7 @@ class _EncryptedVaultTokenBackend(_OAuthTokenBackend):
             if ep.path.exists():
                 raise AuthException(t("auth.vault_locked_oauth"))
             ep.set(self._vault_key(key), data)
-            raise RequireMasterPasswordException("需要設定主密碼以建立加密庫")
+            raise RequireMasterPasswordException(t("config.master_password_setup_required"))
         ep.set(self._vault_key(key), data)
         ep.save_vault()
         return True
@@ -648,10 +648,10 @@ def _browser_oauth(provider: str, client_id: str, client_secret: str = "", on_au
         if server.started:
             break
         if not thread.is_alive():
-            raise RuntimeError(f"無法在 port {listen_port} 啟動登入用的本機服務。請確認 port 未被占用。")
+            raise RuntimeError(t("auth.local_server_failed", port=listen_port))
         time.sleep(0.1)
     else:
-        raise RuntimeError("登入服務啟動逾時。")
+        raise RuntimeError(t("auth.local_server_timeout"))
 
     try:
         opened = webbrowser.open(auth_url)
@@ -665,11 +665,11 @@ def _browser_oauth(provider: str, client_id: str, client_secret: str = "", on_au
             pass
 
     if opened:
-        print("\n[Auth] 瀏覽器已開啟，請登入並授權…")
+        print(f"\n{t('auth.browser_opened')}")
     else:
-        print("\n[Auth] 無法自動開啟瀏覽器，請手動複製以下網址：")
+        print(f"\n{t('auth.browser_open_failed')}")
     print(f"\n  {auth_url}\n")
-    print("[Auth] 授權完成後會自動繼續，請勿關閉此視窗。")
+    print(t("auth.wait_for_callback"))
 
     for i in range(300):
         if "code" in bucket:
@@ -677,12 +677,12 @@ def _browser_oauth(provider: str, client_id: str, client_secret: str = "", on_au
             break
         if "error" in bucket:
             server.should_exit = True
-            raise RuntimeError(f"授權未完成：{bucket['error']}")
+            raise RuntimeError(t("auth.oauth_denied", code=bucket["error"]))
         if cancel_event is not None and cancel_event.is_set():
             server.should_exit = True
-            raise RuntimeError("登入已取消。")
+            raise RuntimeError(t("auth.login_cancelled"))
         if i == 15 and not opened and sys.stdin is not None and cancel_event is None:
-            redirect_url = input("\n[Auth] 登入後請貼上瀏覽器跳轉的完整 redirect URL：\n> ").strip()
+            redirect_url = input(f"\n{t('auth.paste_redirect')}\n> ").strip()
             parsed = parse_qs(urlparse(redirect_url).query)
             if "code" in parsed or "error" in parsed:
                 got_state = parsed.get("state", [""])[0]
@@ -691,19 +691,19 @@ def _browser_oauth(provider: str, client_id: str, client_secret: str = "", on_au
                     raise RuntimeError(t("auth.state_mismatch_error"))
                 if "error" in parsed:
                     server.should_exit = True
-                    raise RuntimeError(f"授權未完成：{_sanitize_oauth_error_code(parsed['error'][0])}")
+                    raise RuntimeError(t("auth.oauth_denied", code=_sanitize_oauth_error_code(parsed["error"][0])))
                 bucket["code"] = parsed["code"][0]
                 server.should_exit = True
                 break
         if cancel_event is not None:
             if cancel_event.wait(timeout=1.0):
                 server.should_exit = True
-                raise RuntimeError("登入已取消。")
+                raise RuntimeError(t("auth.login_cancelled"))
         else:
             time.sleep(1)
     else:
         server.should_exit = True
-        raise TimeoutError("OAuth 認證逾時（5 分鐘）")
+        raise TimeoutError(t("auth.oauth_timeout"))
 
     if "code" not in bucket:
         raise RuntimeError(bucket.get("error") or t("auth.callback_missing_code"))
@@ -743,7 +743,7 @@ def get_access_token(provider: str = "openai", on_auth_url=None, cancel_event=No
         client_id = config.get("providers.gemini.client_id")
         client_secret = config.get("providers.gemini.client_secret", "")
         if not client_id:
-            raise ValueError("請先在設定檔設定 `providers.gemini.client_id` (Google OAuth Client ID)。")
+            raise ValueError(t("auth.gemini_missing_client_id"))
     else:
         client_id = config.get("openai_client_id") or DEFAULT_CLIENT_ID
         client_secret = ""
@@ -754,7 +754,7 @@ def get_access_token(provider: str = "openai", on_auth_url=None, cancel_event=No
         return token["access_token"]
 
     if cancel_event is not None and cancel_event.is_set():
-        raise RuntimeError("登入已取消。")
+        raise RuntimeError(t("auth.login_cancelled"))
 
     if token:
         refreshed = _try_refresh(norm_provider, token, client_id, client_secret)
@@ -762,12 +762,12 @@ def get_access_token(provider: str = "openai", on_auth_url=None, cancel_event=No
             return refreshed["access_token"]
 
     if cancel_event is not None and cancel_event.is_set():
-        raise RuntimeError("登入已取消。")
+        raise RuntimeError(t("auth.login_cancelled"))
 
     token = _browser_oauth(norm_provider, client_id, client_secret, on_auth_url, cancel_event)
     _save_token(norm_provider, token)
     display_label = "GEMINI-OAUTH" if norm_provider == PROVIDER_GEMINI_OAUTH else "OPENAI"
-    print(f"[Auth] ✓ {display_label} 登入成功！\n")
+    print(f"{t('auth.login_success', provider=display_label)}\n")
     return token["access_token"]
 
 

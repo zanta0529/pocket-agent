@@ -32,32 +32,33 @@ class UndoCommand(SysCommand):
         import shutil
         from pathlib import Path
 
+        from pocket_agent.system.i18n import t
         from pocket_agent.system.paths import user_dir
 
         backup_dir = user_dir() / "backups"
         mapping_file = backup_dir / "latest_backup_map.json"
 
         if not mapping_file.exists():
-            return CommandResult("error", "⚠ 找不到可用的備份紀錄。")
+            return CommandResult("error", t("system_cmd.undo_no_backup_warn"))
 
         try:
             mapping = json.loads(mapping_file.read_text(encoding="utf-8"))
             if not mapping:
-                return CommandResult("error", "⚠ 備份紀錄為空。")
+                return CommandResult("error", t("system_cmd.undo_empty_warn"))
 
             if not args_str.strip():
-                return CommandResult("interactive_undo", "選擇要還原的檔案", {"mapping": mapping})
+                return CommandResult("interactive_undo", t("system_cmd.undo_choose"), {"mapping": mapping})
 
             # 有提供 args_str，視為指定還原的路徑
             target_path_str = args_str.strip()
             if target_path_str not in mapping:
-                return CommandResult("error", f"⚠ 備份紀錄中找不到該檔案：{target_path_str}")
+                return CommandResult("error", t("system_cmd.undo_target_not_found", path=target_path_str))
 
             backup_path = Path(mapping[target_path_str])
             original_path = Path(target_path_str)
 
             if not backup_path.exists():
-                return CommandResult("error", f"⚠ 備份檔已遺失：{backup_path}")
+                return CommandResult("error", t("system_cmd.undo_backup_missing", path=backup_path))
 
             size = backup_path.stat().st_size
             bkup_name = backup_path.name
@@ -70,10 +71,10 @@ class UndoCommand(SysCommand):
             mapping.pop(target_path_str)
             mapping_file.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
 
-            msg = f"✓ 已成功還原檔案！\n  從備份檔: {bkup_name} ({size} bytes)\n  覆蓋回到: {original_path.resolve()}"
+            msg = t("system_cmd.undo_restored", backup=bkup_name, size=size, target=original_path.resolve())
             return CommandResult("success", msg)
         except Exception as e:
-            return CommandResult("error", f"⚠ 還原失敗：{e}")
+            return CommandResult("error", t("system_cmd.undo_restore_error", error=e))
 
 
 class ConfigCommand(SysCommand):
@@ -83,6 +84,7 @@ class ConfigCommand(SysCommand):
 
     def execute(self, args_str: str, agent: Any) -> CommandResult:
         from pocket_agent.system.config import config
+        from pocket_agent.system.i18n import t
 
         parts = args_str.split()
         if not parts:
@@ -117,7 +119,7 @@ class ConfigCommand(SysCommand):
                 normalized = str(val or "").strip().lower()
                 if normalized not in VALID_EDIT_POLICIES:
                     opts = "|".join(VALID_EDIT_POLICIES)
-                    return CommandResult("error", f"⚠ system.edit_policy 僅接受：{opts}")
+                    return CommandResult("error", t("system_cmd.config_invalid_edit_policy", options=opts))
                 val = normalized
                 config.set(key, val)
                 if agent is not None:
@@ -127,7 +129,7 @@ class ConfigCommand(SysCommand):
                     else:
                         agent.edit_policy = val
                         agent.accept_edits = val == "auto"
-                return CommandResult("success", f"✓ 已將 {key} 設定為 {val}")
+                return CommandResult("success", t("system_cmd.config_set_done", key=key, value=val))
 
             if key == "system.trusted_mcp_servers":
                 if val is None or val == "" or val is False:
@@ -135,13 +137,13 @@ class ConfigCommand(SysCommand):
                 elif isinstance(val, str):
                     val = [item.strip() for item in val.split(",") if item.strip()]
                 config.set(key, val)
-                return CommandResult("success", f"✓ 已將 {key} 設定為 {val}")
+                return CommandResult("success", t("system_cmd.config_set_done", key=key, value=val))
 
             config.set(key, val)
             display_val = "********" if is_secret_config_key(key) else val
-            return CommandResult("success", f"✓ 已將 {key} 設定為 {display_val}")
+            return CommandResult("success", t("system_cmd.config_set_done", key=key, value=display_val))
 
-        return CommandResult("error", "⚠ 用法：/config 顯示設定，或 /config set <key> <value> 更改設定")
+        return CommandResult("error", t("system_cmd.config_usage"))
 
 
 class SysCommandRegistry:

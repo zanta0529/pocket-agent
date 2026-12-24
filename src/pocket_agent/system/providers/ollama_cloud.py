@@ -33,7 +33,9 @@ class OllamaCloudProvider(BaseProvider):
         base_url = base_url.rstrip("/")
         api_key = config.get("providers.ollama_cloud.api_key") or ""
         if not api_key:
-            raise ValueError("未設定 Ollama Cloud API Key。請先透過設定檔加入。")
+            from pocket_agent.system.i18n import t
+
+            raise ValueError(t("provider_setup.ollama_cloud_missing_key"))
 
         read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
         timeout = httpx.Timeout(timeout=max(1800.0, read_timeout), connect=60.0, read=read_timeout)
