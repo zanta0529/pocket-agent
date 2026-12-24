@@ -1,8 +1,8 @@
-"""Modern Portable 版線上自動更新管理模組（追蹤 GitHub 分支最新 Commit SHA）。
+"""可攜版與官方安裝版線上自動更新管理模組（追蹤 GitHub 分支最新 Commit SHA）。
 
-僅於 `is_portable()` 為 True 的可攜式打包環境啟用；開發人員使用 `run.bat`
-執行原始碼時完全停用，避免覆寫 Git 工作目錄。當推送程式碼至 GitHub 主分支後，
-可攜版會自動比對最新 Commit SHA 並下載對應快照更新 `app/`，無須手動建立 Release。
+支援 Windows Modern Portable 打包版與 POSIX（Linux／macOS）`install.sh` 安裝版；
+開發人員執行原始碼時完全停用，避免覆寫 Git 工作目錄。當推送程式碼至 GitHub 主分支後，
+會自動比對最新 Commit SHA 並下載對應快照更新 `app/`，無須手動建立 Release。
 """
 
 import asyncio
@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -276,6 +277,118 @@ exit /b 1
 
 _APPLY_BAT = "@echo off\nsetlocal\n" + _APPLY_BAT_BODY
 
+_APPLY_SH_BODY = """set -eu
+PA_ROOT="${PA_ROOT:-}"
+PA_PAYLOAD="${PA_PAYLOAD:-$PA_ROOT/.update_staging/payload}"
+PA_STAGING="${PA_STAGING:-$PA_ROOT/.update_staging}"
+PA_CWD="${PA_CWD:-$PWD}"
+PA_PID="${PA_PID:-0}"
+PA_INSTALL_DEPS="${PA_INSTALL_DEPS:-0}"
+PA_VERSION="${PA_VERSION:-unknown}"
+PA_SHOW_PROGRESS="${PA_SHOW_PROGRESS:-0}"
+PA_ANNOUNCE_COMPLETE="${PA_ANNOUNCE_COMPLETE:-0}"
+PA_PYTHON_BIN="${PA_PYTHON_BIN:-venv/bin/python}"
+PA_USE_UV="${PA_USE_UV:-1}"
+PA_VENV_PY="$PA_ROOT/$PA_PYTHON_BIN"
+PA_VENV_BAK="$PA_STAGING/venv_backup"
+PA_DEPS_BACKED_UP=0
+
+if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+    echo "[Pocket Agent] Applying update ($PA_VERSION) ..."
+fi
+
+rollback_pair() {
+    if [ -d "$PA_ROOT/app.bak" ]; then
+        rm -rf "$PA_ROOT/app" || true
+        mv "$PA_ROOT/app.bak" "$PA_ROOT/app" || true
+    fi
+    if [ "$PA_DEPS_BACKED_UP" = "1" ] && [ -d "$PA_VENV_BAK" ]; then
+        rm -rf "$PA_ROOT/venv" || true
+        mv "$PA_VENV_BAK" "$PA_ROOT/venv" || true
+    fi
+}
+
+RETRIES=0
+while kill -0 "$PA_PID" 2>/dev/null; do
+    RETRIES=$((RETRIES + 1))
+    if [ "$RETRIES" -ge 15 ]; then
+        if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+            echo "[ERROR] Update timed out waiting for process $PA_PID to exit." >&2
+        fi
+        exit 1
+    fi
+    sleep 1
+done
+
+if [ "$PA_INSTALL_DEPS" = "1" ]; then
+    if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+        echo "[Pocket Agent] Updating Python packages ..."
+    fi
+    rm -rf "$PA_VENV_BAK"
+    if [ -d "$PA_ROOT/venv" ]; then
+        if ! cp -RP "$PA_ROOT/venv" "$PA_VENV_BAK"; then
+            if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+                echo "[ERROR] Failed to back up Python venv." >&2
+            fi
+            exit 1
+        fi
+        PA_DEPS_BACKED_UP=1
+    fi
+    PA_NEW_REQ="$PA_PAYLOAD/app/requirements.txt"
+    DEPS_OK=0
+    if [ "$PA_USE_UV" = "1" ] && command -v uv >/dev/null 2>&1; then
+        if uv pip install --python "$PA_VENV_PY" -r "$PA_NEW_REQ"; then
+            DEPS_OK=1
+        fi
+    fi
+    if [ "$DEPS_OK" = "0" ]; then
+        if PYTHONNOUSERSITE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONPATH="" \\
+            "$PA_VENV_PY" -m pip install --no-warn-script-location -q -r "$PA_NEW_REQ"; then
+            DEPS_OK=1
+        fi
+    fi
+    if [ "$DEPS_OK" = "0" ]; then
+        rollback_pair
+        if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+            echo "[ERROR] Dependency update failed; rolled back." >&2
+        fi
+        exit 1
+    fi
+    if ! PYTHONNOUSERSITE=1 PYTHONPATH="$PA_PAYLOAD/app/src" \\
+        "$PA_VENV_PY" -c "import pocket_agent" >/dev/null 2>&1; then
+        rollback_pair
+        if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+            echo "[ERROR] Updated environment failed startup check; rolled back." >&2
+        fi
+        exit 1
+    fi
+fi
+
+rm -rf "$PA_ROOT/app.bak"
+if ! mv "$PA_ROOT/app" "$PA_ROOT/app.bak"; then
+    rollback_pair
+    if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+        echo "[ERROR] Failed to back up current app directory." >&2
+    fi
+    exit 1
+fi
+if ! mv "$PA_PAYLOAD/app" "$PA_ROOT/app"; then
+    rollback_pair
+    if [ "$PA_SHOW_PROGRESS" = "1" ]; then
+        echo "[ERROR] Failed to swap updated app directory; rolled back." >&2
+    fi
+    exit 1
+fi
+
+rm -rf "$PA_ROOT/app.bak" "$PA_STAGING"
+if [ "$PA_SHOW_PROGRESS" = "1" ] && [ "$PA_ANNOUNCE_COMPLETE" = "1" ]; then
+    echo "[Pocket Agent] Update complete ($PA_VERSION)."
+fi
+exit 0
+"""
+
+_APPLY_SH = "#!/bin/sh\n" + _APPLY_SH_BODY
+
 
 @dataclass(frozen=True)
 class BuildInfo:
@@ -429,7 +542,7 @@ class UpdateManager:
 
     def ensure_short_cli_alias(self) -> bool:
         """若為 Windows 可攜安裝版且缺少 bin\\pocket.cmd，從 pocket-agent.cmd 補齊。"""
-        if not self.is_supported():
+        if sys.platform != "win32" or not self.is_supported():
             return False
         root = portable_root()
         if root is None:
@@ -463,7 +576,8 @@ class UpdateManager:
             env_handoff = os.environ.get(IN_PLACE_HANDOFF_ENV, "").strip()
             if env_handoff:
                 raw_path = Path(env_handoff)
-        if raw_path is None or raw_path.suffix.lower() != ".bat":
+        expected_suffix = ".bat" if sys.platform == "win32" else ".sh"
+        if raw_path is None or raw_path.suffix.lower() != expected_suffix:
             return None
 
         expected_payload = (root / ".update_staging" / "payload").resolve()
@@ -487,7 +601,12 @@ class UpdateManager:
         return parent_resolved / raw_path.name
 
     def is_supported(self) -> bool:
-        return sys.platform == "win32" and is_portable()
+        if not is_portable():
+            return False
+        if sys.platform == "win32":
+            return True
+        root = portable_root()
+        return root is not None and (root / "venv" / "bin" / "python").is_file()
 
     def is_auto_update_enabled(self) -> bool:
         return self.is_supported() and _is_truthy(config.get("system.auto_update", True), default=True)
@@ -642,7 +761,8 @@ class UpdateManager:
             json.dumps(new_build_info, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
-        (payload_dir / "pocket.bat").write_text(PORTABLE_LAUNCHER_BAT, encoding="ascii", newline="\r\n")
+        if sys.platform == "win32":
+            (payload_dir / "pocket.bat").write_text(PORTABLE_LAUNCHER_BAT, encoding="ascii", newline="\r\n")
         shutil.rmtree(raw_dir, ignore_errors=True)
         return payload_dir.resolve(), install_deps
 
@@ -740,22 +860,16 @@ class UpdateManager:
                 branch=branch,
             )
 
-    def apply_staged_update_for_cli(
+    def _apply_windows_update(
         self,
-        restart: bool = False,
-        cwd: Path | None = None,
+        root: Path,
+        staged: StagedUpdate,
+        safe_version: str,
         *,
-        foreground: bool = False,
+        restart: bool,
+        cwd: Path | None,
+        foreground: bool,
     ) -> tuple[bool, int]:
-        """套用已預備之更新；若由新版啟動器呼叫則優先交由原視窗接手並回傳專用結束碼。"""
-        if not self.is_supported():
-            return False, 0
-        staged = self.get_staged_update()
-        root = portable_root()
-        if staged is None or root is None:
-            return False, 0
-
-        safe_version = _SAFE_ASCII_TOKEN.sub("", staged.short_sha)[:40] or "unknown"
         if restart or foreground:
             handoff_target = self._resolve_handoff_path(root, staged, cwd)
             if handoff_target is not None:
@@ -800,6 +914,85 @@ class UpdateManager:
 
         subprocess.Popen(["cmd.exe", "/c", str(bat_path)], env=env, creationflags=flags, close_fds=True)
         return True, 0
+
+    def _apply_posix_update(
+        self,
+        root: Path,
+        staged: StagedUpdate,
+        safe_version: str,
+        *,
+        restart: bool,
+        cwd: Path | None,
+        foreground: bool,
+    ) -> tuple[bool, int]:
+        if restart or foreground:
+            handoff_target = self._resolve_handoff_path(root, staged, cwd)
+            if handoff_target is not None:
+                announce = "0" if restart else "1"
+                header = (
+                    "#!/bin/sh\n"
+                    f"PA_ROOT={shlex.quote(str(root.resolve()))}\n"
+                    f"PA_PAYLOAD={shlex.quote(str(staged.payload_dir.resolve()))}\n"
+                    f"PA_STAGING={shlex.quote(str((root / '.update_staging').resolve()))}\n"
+                    f"PA_CWD={shlex.quote(str((cwd or Path.cwd()).resolve()))}\n"
+                    f"PA_PID={os.getpid()}\n"
+                    f"PA_INSTALL_DEPS={'1' if staged.install_deps else '0'}\n"
+                    f"PA_VERSION={shlex.quote(safe_version)}\n"
+                    "PA_SHOW_PROGRESS=1\n"
+                    f"PA_ANNOUNCE_COMPLETE={announce}\n"
+                )
+                handoff_target.write_text(header + _APPLY_SH_BODY, encoding="utf-8", newline="\n")
+                exit_code = EXIT_CODE_UPDATE_RESTART if restart else EXIT_CODE_UPDATE_APPLY_ONLY
+                return True, exit_code
+
+        sh_path = Path(tempfile.gettempdir()) / "pocket_agent_apply_update.sh"
+        sh_path.write_text(_APPLY_SH, encoding="utf-8", newline="\n")
+
+        env = dict(os.environ)
+        env.pop(IN_PLACE_LAUNCHER_ENV, None)
+        env.pop(IN_PLACE_HANDOFF_ENV, None)
+        env["PA_ROOT"] = str(root.resolve())
+        env["PA_PAYLOAD"] = str(staged.payload_dir.resolve())
+        env["PA_STAGING"] = str((root / ".update_staging").resolve())
+        env["PA_CWD"] = str((cwd or Path.cwd()).resolve())
+        env["PA_PID"] = str(os.getpid())
+        env["PA_INSTALL_DEPS"] = "1" if staged.install_deps else "0"
+        env["PA_VERSION"] = safe_version
+        env["PA_SHOW_PROGRESS"] = "0"
+        env["PA_ANNOUNCE_COMPLETE"] = "0"
+
+        subprocess.Popen(
+            ["/bin/sh", str(sh_path)],
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True, 0
+
+    def apply_staged_update_for_cli(
+        self,
+        restart: bool = False,
+        cwd: Path | None = None,
+        *,
+        foreground: bool = False,
+    ) -> tuple[bool, int]:
+        """套用已預備之更新；若由新版啟動器呼叫則優先交由原視窗接手並回傳專用結束碼。"""
+        if not self.is_supported():
+            return False, 0
+        staged = self.get_staged_update()
+        root = portable_root()
+        if staged is None or root is None:
+            return False, 0
+
+        safe_version = _SAFE_ASCII_TOKEN.sub("", staged.short_sha)[:40] or "unknown"
+        if sys.platform == "win32":
+            return self._apply_windows_update(
+                root, staged, safe_version, restart=restart, cwd=cwd, foreground=foreground
+            )
+        return self._apply_posix_update(root, staged, safe_version, restart=restart, cwd=cwd, foreground=foreground)
 
     def apply_staged_update(self, restart: bool = False, cwd: Path | None = None) -> bool:
         """啟動外部批次檔或原視窗交接腳本，於當前行程結束後原子套用已預備之更新。"""

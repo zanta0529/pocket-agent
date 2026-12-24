@@ -326,7 +326,7 @@
     "clean_ok_empty": "✓ Logs & temp directories are healthy, currently empty (TTL: temp {ttl}d / logs {log_ttl}d).",
     "clean_tip": "💡 Tip: /clean only removes logs, temp files, and backups; use /prune to clean session history.",
     "update_no_args": "/update takes no arguments",
-    "update_unsupported": "Online update only supports Modern Portable builds; in dev mode use git pull.",
+    "update_unsupported": "Online update only supports official installer and Modern Portable builds; in dev mode use git pull.",
     "update_latest": "✓ Already on the latest version ({label}).",
     "update_ready": "✓ Update ({sha}) ready, auto-saving session and restarting...",
     "update_failed": "✗ Failed to check or download update: {error}",
