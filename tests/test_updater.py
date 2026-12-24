@@ -590,3 +590,239 @@ def test_apply_script_stages_deps_and_rolls_back_pair_on_failure(tmp_path: Path)
     assert not (r3 / "app.bak").exists()
     assert not (r3 / "python.bak").exists()
     assert not (r3 / ".update_staging").exists()
+
+
+def _setup_fake_posix_portable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    create_venv: bool = True,
+    commit: str = _OLD_SHA,
+) -> Path:
+    root = tmp_path / "pocket-agent"
+    app_dir = root / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "PORTABLE").write_text("portable-marker\n", encoding="utf-8")
+    (app_dir / "requirements.txt").write_text("httpx==0.28.1\n", encoding="utf-8")
+    info_file = app_dir / "BUILD_INFO.json"
+    info_file.write_text(
+        json.dumps(
+            {
+                "version": "0.1.0",
+                "commit": commit,
+                "repo": "example/pocket-agent",
+                "branch": "main",
+                "python_version": "3.14",
+                "deps_sha256": hashlib.sha256(b"httpx==0.28.1\n").hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    if create_venv:
+        venv_py = root / "venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    monkeypatch.setattr(updater, "sys", SimpleNamespace(platform="linux", version_info=(3, 14, 0)))
+    monkeypatch.setattr(updater, "is_portable", lambda: True)
+    monkeypatch.setattr(updater, "portable_root", lambda: root)
+    monkeypatch.setattr(updater, "bundle_dir", lambda: app_dir)
+    monkeypatch.setattr(updater, "build_info_path", lambda: info_file)
+    monkeypatch.setattr(updater.config, "get", lambda key, default=None: default)
+    return root
+
+
+def test_posix_is_supported_requires_portable_and_venv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup_fake_posix_portable(tmp_path / "no_venv", monkeypatch, create_venv=False)
+    assert UpdateManager().is_supported() is False
+
+    _setup_fake_posix_portable(tmp_path / "with_venv", monkeypatch, create_venv=True)
+    assert UpdateManager().is_supported() is True
+    assert UpdateManager().ensure_short_cli_alias() is False
+
+
+def test_posix_in_place_handoff_and_background_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shlex
+
+    root = _setup_fake_posix_portable(tmp_path / "posix_home", monkeypatch, create_venv=True)
+    monkeypatch.setattr(updater, "tempfile", SimpleNamespace(gettempdir=lambda: str(tmp_path)))
+
+    # 1. _assemble_payload_sync 在 Linux 下不應寫入 pocket.bat
+    prefix = f"pocket-agent-{_NEW_SHA}"
+    zip_path = tmp_path / "posix_update.zip"
+    zip_path.write_bytes(
+        _make_zip_bytes(
+            {
+                f"{prefix}/src/pocket_agent/__init__.py": b"__version__ = '0.2.0'\n",
+                f"{prefix}/requirements.txt": b"httpx==0.28.1\n",
+                f"{prefix}/pyproject.toml": b'[project]\nname = "pocket-agent"\nversion = "0.2.0"\n',
+            }
+        )
+    )
+    staging_dir = root / ".update_staging"
+    remote = updater.CommitUpdateInfo(
+        sha=_NEW_SHA,
+        short_sha="a1b2c3d",
+        message="feat: posix",
+        zip_url=f"https://codeload.github.com/example/pocket-agent/zip/{_NEW_SHA}",
+    )
+    payload, _ = UpdateManager()._assemble_payload_sync(
+        zip_path,
+        staging_dir,
+        updater.get_current_build_info(),
+        remote,
+        "example/pocket-agent",
+        "main",
+    )
+    assert not (payload / "pocket.bat").exists()
+
+    (staging_dir / "READY.json").write_text(
+        json.dumps(
+            {
+                "commit": _NEW_SHA,
+                "short_sha": "a1b2c3d",
+                "message": "feat: posix",
+                "install_deps": True,
+                "payload_dir": str(payload),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    popen_calls: list[tuple[list[str], dict[str, str], dict[str, object]]] = []
+
+    def fake_popen(cmd: list[str], env: dict[str, str], **kwargs: object) -> Mock:
+        popen_calls.append((cmd, env, kwargs))
+        return Mock()
+
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
+
+    project_cwd = tmp_path / "my workspace"
+    project_cwd.mkdir(parents=True)
+    monkeypatch.chdir(project_cwd)
+
+    # 2. 拒絕 .bat 交接檔，回退背景 /bin/sh
+    monkeypatch.setenv(updater.IN_PLACE_LAUNCHER_ENV, "1")
+    monkeypatch.setenv(updater.IN_PLACE_HANDOFF_ENV, str(tmp_path / "bad.bat"))
+    mgr = UpdateManager()
+    mgr.consume_launcher_env()
+    applied_bg, code_bg = mgr.apply_staged_update_for_cli(restart=True, cwd=project_cwd, foreground=True)
+    assert applied_bg is True
+    assert code_bg == 0
+    assert len(popen_calls) == 1
+    assert popen_calls[0][0][0] == "/bin/sh"
+    assert popen_calls[0][2].get("start_new_session") is True
+    bg_script = Path(popen_calls[0][0][1]).read_bytes()
+    assert b"\r" not in bg_script
+
+    # 3. 合法 .sh 交接檔：回傳退出碼 75/76、純 LF 且路徑經 shlex 安全轉義
+    popen_calls.clear()
+    handoff_sh = tmp_path / "pocket_agent_handoff_test.sh"
+    monkeypatch.setenv(updater.IN_PLACE_LAUNCHER_ENV, "1")
+    monkeypatch.setenv(updater.IN_PLACE_HANDOFF_ENV, str(handoff_sh))
+    mgr.consume_launcher_env()
+
+    applied_75, code_75 = mgr.apply_staged_update_for_cli(restart=True, cwd=project_cwd, foreground=True)
+    assert applied_75 is True
+    assert code_75 == updater.EXIT_CODE_UPDATE_RESTART
+    assert popen_calls == []
+    raw_75 = handoff_sh.read_bytes()
+    assert b"\r" not in raw_75
+    text_75 = raw_75.decode("utf-8")
+    assert f"PA_CWD={shlex.quote(str(project_cwd.resolve()))}" in text_75
+    assert "PA_ANNOUNCE_COMPLETE=0" in text_75
+
+    applied_76, code_76 = mgr.apply_staged_update_for_cli(restart=False, cwd=project_cwd, foreground=True)
+    assert applied_76 is True
+    assert code_76 == updater.EXIT_CODE_UPDATE_APPLY_ONLY
+    assert "PA_ANNOUNCE_COMPLETE=1" in handoff_sh.read_text(encoding="utf-8")
+
+
+def test_posix_apply_script_static_contract_and_rollback(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    assert "\r" not in updater._APPLY_SH_BODY
+    assert "[[" not in updater._APPLY_SH_BODY
+    assert "cp -RP" in updater._APPLY_SH_BODY
+    assert "uv pip install" in updater._APPLY_SH_BODY
+    assert "import pocket_agent" in updater._APPLY_SH_BODY
+    assert "rollback_pair" in updater._APPLY_SH_BODY
+
+    if sys.platform == "win32":
+        return
+
+    def _prepare_posix_case(case_name: str, *, pip_exit: int, import_exit: int) -> tuple[Path, Path]:
+        root = tmp_path / case_name
+        app_dir = root / "app"
+        venv_bin = root / "venv" / "bin"
+        sp_dir = root / "venv" / "site-packages"
+        payload_app = root / ".update_staging" / "payload" / "app"
+        (app_dir / "src" / "pocket_agent").mkdir(parents=True)
+        venv_bin.mkdir(parents=True)
+        sp_dir.mkdir(parents=True)
+        (payload_app / "src" / "pocket_agent").mkdir(parents=True)
+
+        (app_dir / "src" / "pocket_agent" / "__init__.py").write_text("VER = 'old'\n", encoding="utf-8")
+        (app_dir / "requirements.txt").write_text("dep==1.0\n", encoding="utf-8")
+        (sp_dir / "pkg.txt").write_text("old-dep", encoding="utf-8")
+
+        (payload_app / "src" / "pocket_agent" / "__init__.py").write_text("VER = 'new'\n", encoding="utf-8")
+        (payload_app / "requirements.txt").write_text("dep==2.0\n", encoding="utf-8")
+
+        pkg_text = "new-dep" if pip_exit == 0 else "partial-dep"
+        stub_py = venv_bin / "python"
+        stub_py.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then\n'
+            f'  printf "%s" "{pkg_text}" > "$(dirname "$0")/../site-packages/pkg.txt"\n'
+            f"  exit {pip_exit}\n"
+            "fi\n"
+            'if [ "$1" = "-c" ]; then\n'
+            f"  exit {import_exit}\n"
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        stub_py.chmod(0o755)
+        sh_path = tmp_path / f"{case_name}_apply.sh"
+        sh_path.write_text(updater._APPLY_SH, encoding="utf-8", newline="\n")
+        return root, sh_path
+
+    def _run_posix_apply(root: Path, sh_path: Path) -> int:
+        env = dict(os.environ)
+        env["PA_ROOT"] = str(root.resolve())
+        env["PA_PAYLOAD"] = str((root / ".update_staging" / "payload").resolve())
+        env["PA_STAGING"] = str((root / ".update_staging").resolve())
+        env["PA_CWD"] = str(root.resolve())
+        env["PA_PID"] = "999999999"
+        env["PA_INSTALL_DEPS"] = "1"
+        env["PA_USE_UV"] = "0"
+        env["PA_VERSION"] = "newsha1"
+        env["PA_SHOW_PROGRESS"] = "0"
+        env["PA_ANNOUNCE_COMPLETE"] = "0"
+        res = subprocess.run(["/bin/sh", str(sh_path)], env=env, capture_output=True, text=True, timeout=30)
+        return res.returncode
+
+    r1, s1 = _prepare_posix_case("posix_pip_fail", pip_exit=1, import_exit=0)
+    assert _run_posix_apply(r1, s1) == 1
+    assert "VER = 'old'" in (r1 / "app" / "src" / "pocket_agent" / "__init__.py").read_text(encoding="utf-8")
+    assert (r1 / "venv" / "site-packages" / "pkg.txt").read_text(encoding="utf-8") == "old-dep"
+
+    r2, s2 = _prepare_posix_case("posix_import_fail", pip_exit=0, import_exit=1)
+    assert _run_posix_apply(r2, s2) == 1
+    assert "VER = 'old'" in (r2 / "app" / "src" / "pocket_agent" / "__init__.py").read_text(encoding="utf-8")
+    assert (r2 / "venv" / "site-packages" / "pkg.txt").read_text(encoding="utf-8") == "old-dep"
+
+    r3, s3 = _prepare_posix_case("posix_pair_ok", pip_exit=0, import_exit=0)
+    assert _run_posix_apply(r3, s3) == 0
+    assert "VER = 'new'" in (r3 / "app" / "src" / "pocket_agent" / "__init__.py").read_text(encoding="utf-8")
+    assert (r3 / "venv" / "site-packages" / "pkg.txt").read_text(encoding="utf-8") == "new-dep"
+    assert not (r3 / "app.bak").exists()
+    assert not (r3 / ".update_staging").exists()

@@ -114,6 +114,13 @@ find_python314() {
     return 1
 }
 
+is_commit_sha() {
+    case "$1" in
+        *[!0-9a-fA-F]*) return 1 ;;
+        *) [ "${#1}" -eq 40 ] ;;
+    esac
+}
+
 USE_UV=0
 SYS_PY=""
 if command -v uv >/dev/null 2>&1; then
@@ -138,6 +145,9 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+UPDATE_BRANCH="main"
+COMMIT_SHA=""
+
 if [ "$VERSION" = "latest" ]; then
     EFFECTIVE_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" || true)"
     case "$EFFECTIVE_URL" in
@@ -145,17 +155,41 @@ if [ "$VERSION" = "latest" ]; then
             TAG="${EFFECTIVE_URL##*/releases/tag/}"
             ARCHIVE_URL="https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz"
             DISPLAY_VER="$TAG"
+            UPDATE_BRANCH="main"
+            COMMIT_SHA="$(curl -fsSL -H 'Accept: application/vnd.github.sha' -H 'User-Agent: PocketAgent-Installer' "https://api.github.com/repos/$REPO/commits/$TAG" 2>/dev/null || true)"
             ;;
         *)
             echo "[WARN] Could not resolve latest release tag; falling back to main branch archive."
             ARCHIVE_URL="https://github.com/$REPO/archive/refs/heads/main.tar.gz"
             DISPLAY_VER="main"
+            UPDATE_BRANCH="main"
+            COMMIT_SHA="$(curl -fsSL -H 'Accept: application/vnd.github.sha' -H 'User-Agent: PocketAgent-Installer' "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null || true)"
             ;;
     esac
 else
     # 修正：使用 GitHub 通用 archive 路徑，同時支援 tag、branch 與 commit SHA
     ARCHIVE_URL="https://github.com/$REPO/archive/$VERSION.tar.gz"
     DISPLAY_VER="$VERSION"
+    case "$VERSION" in
+        v[0-9]*)
+            UPDATE_BRANCH="main"
+            ;;
+        *)
+            if is_commit_sha "$VERSION"; then
+                UPDATE_BRANCH="main"
+                COMMIT_SHA="$VERSION"
+            else
+                UPDATE_BRANCH="$VERSION"
+            fi
+            ;;
+    esac
+    if [ -z "$COMMIT_SHA" ]; then
+        COMMIT_SHA="$(curl -fsSL -H 'Accept: application/vnd.github.sha' -H 'User-Agent: PocketAgent-Installer' "https://api.github.com/repos/$REPO/commits/$VERSION" 2>/dev/null || true)"
+    fi
+fi
+
+if ! is_commit_sha "$COMMIT_SHA"; then
+    COMMIT_SHA=""
 fi
 
 ARCHIVE_FILE="$TMP_DIR/pocket-agent.tar.gz"
@@ -190,7 +224,7 @@ STAGE_DIR="$TMP_DIR/stage"
 STAGE_APP="$STAGE_DIR/app"
 mkdir -p "$STAGE_APP"
 
-for item in src mcp_servers subagents mcp_config.example.yaml .env.example requirements.txt; do
+for item in src mcp_servers commands subagents sandbox mcp_config.example.yaml .env.example requirements.txt; do
     if [ -e "$SRC_ROOT/$item" ]; then
         cp -R "$SRC_ROOT/$item" "$STAGE_APP/$item"
     fi
@@ -253,6 +287,46 @@ if [ "$VENV_OK" = "0" ]; then
     fi
 fi
 
+# 寫入 BUILD_INFO.json 供 /update 與 pocket update 追蹤來源與依賴雜湊
+PA_BI_REPO="$REPO" \
+PA_BI_BRANCH="$UPDATE_BRANCH" \
+PA_BI_COMMIT="$COMMIT_SHA" \
+PA_BI_VERSION="$DISPLAY_VER" \
+PA_BI_APP="$INSTALL_DIR/app" \
+PA_BI_PYPROJECT="$SRC_ROOT/pyproject.toml" \
+"$INSTALL_DIR/venv/bin/python" -c '
+import hashlib, json, os, re, sys, tomllib
+from pathlib import Path
+
+app_dir = Path(os.environ["PA_BI_APP"])
+req_file = app_dir / "requirements.txt"
+deps_sha = hashlib.sha256(req_file.read_bytes()).hexdigest() if req_file.is_file() else ""
+commit = os.environ.get("PA_BI_COMMIT", "").strip().lower()
+if not re.fullmatch(r"[0-9a-f]{40}", commit):
+    commit = ""
+ver = os.environ.get("PA_BI_VERSION", "").strip()
+if not ver or ver in ("main", "master") or (commit and ver.lower() == commit):
+    pyproject = Path(os.environ.get("PA_BI_PYPROJECT", ""))
+    ver = "0.1.0"
+    if pyproject.is_file():
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            parsed = str(data.get("project", {}).get("version") or "").strip()
+            if parsed:
+                ver = parsed
+        except Exception:
+            pass
+info = {
+    "version": ver,
+    "commit": commit,
+    "repo": os.environ.get("PA_BI_REPO", "").strip(),
+    "branch": os.environ.get("PA_BI_BRANCH", "main").strip() or "main",
+    "python_version": f"{sys.version_info[0]}.{sys.version_info[1]}",
+    "deps_sha256": deps_sha,
+}
+(app_dir / "BUILD_INFO.json").write_text(json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+'
+
 INSTALLING=0
 if [ "$MOVED_BACKUP" = "1" ] && [ -d "$BACKUP_DIR" ]; then
     rm -rf "$BACKUP_DIR"
@@ -265,7 +339,54 @@ write_launcher() {
 set -eu
 export PYTHONNOUSERSITE=1
 export PYTHONPATH="$INSTALL_DIR/app/src"
-exec "$INSTALL_DIR/venv/bin/python" -m pocket_agent "\$@"
+unset PYTHONHOME
+PA_HANDOFF_DIR="\${TMPDIR:-/tmp}"
+if [ ! -d "\$PA_HANDOFF_DIR" ]; then
+    PA_HANDOFF_DIR="$INSTALL_DIR"
+fi
+PA_RESUME=0
+while true; do
+    PA_HANDOFF_FILE="\$PA_HANDOFF_DIR/pocket_agent_handoff_\$\$.sh"
+    rm -f "\$PA_HANDOFF_FILE"
+    export PA_IN_PLACE_LAUNCHER=1
+    export PA_UPDATE_HANDOFF="\$PA_HANDOFF_FILE"
+    set +e
+    if [ "\$PA_RESUME" = "1" ]; then
+        "$INSTALL_DIR/venv/bin/python" -m pocket_agent --resume
+    else
+        "$INSTALL_DIR/venv/bin/python" -m pocket_agent "\$@"
+    fi
+    EXIT_CODE=\$?
+    set -e
+    unset PA_IN_PLACE_LAUNCHER PA_UPDATE_HANDOFF
+    if [ "\$EXIT_CODE" -eq 75 ]; then
+        if [ ! -f "\$PA_HANDOFF_FILE" ]; then
+            exit 1
+        fi
+        set +e
+        /bin/sh "\$PA_HANDOFF_FILE"
+        APPLY_EXIT=\$?
+        set -e
+        rm -f "\$PA_HANDOFF_FILE"
+        if [ "\$APPLY_EXIT" -ne 0 ]; then
+            exit "\$APPLY_EXIT"
+        fi
+        PA_RESUME=1
+        continue
+    elif [ "\$EXIT_CODE" -eq 76 ]; then
+        if [ ! -f "\$PA_HANDOFF_FILE" ]; then
+            exit 1
+        fi
+        set +e
+        /bin/sh "\$PA_HANDOFF_FILE"
+        APPLY_EXIT=\$?
+        set -e
+        rm -f "\$PA_HANDOFF_FILE"
+        exit "\$APPLY_EXIT"
+    fi
+    rm -f "\$PA_HANDOFF_FILE"
+    exit "\$EXIT_CODE"
+done
 EOF
     chmod +x "$1"
 }

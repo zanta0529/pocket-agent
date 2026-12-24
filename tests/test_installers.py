@@ -56,6 +56,7 @@ def test_posix_installer_is_portable_sh_and_enforces_python314():
     sh_path = INSTALLER_DIR / "install.sh"
     assert sh_path.is_file()
     text = sh_path.read_text(encoding="utf-8")
+    assert "\r" not in text
     first_line = text.splitlines()[0]
     assert first_line == "#!/bin/sh"
     assert "set -eu" in text
@@ -63,6 +64,13 @@ def test_posix_installer_is_portable_sh_and_enforces_python314():
     assert "(3, 14)" in text
     assert "uv venv" in text
     assert "PORTABLE" in text
+    assert "commands" in text
+    assert "sandbox" in text
+    assert "BUILD_INFO.json" in text
+    assert "PA_IN_PLACE_LAUNCHER=1" in text
+    assert "PA_UPDATE_HANDOFF" in text
+    assert "-eq 75" in text
+    assert "-eq 76" in text
     assert "POCKET_AGENT_INSTALLER_MANAGED" in text
     assert '"$BIN_DIR/pocket"' in text
     assert '"$BIN_DIR/pocket-agent"' in text

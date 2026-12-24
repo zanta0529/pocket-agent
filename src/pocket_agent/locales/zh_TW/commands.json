@@ -326,7 +326,7 @@
     "clean_ok_empty": "✓ 日誌與暫存目錄狀態良好，目前無任何日誌或暫存檔（門檻：暫存 {ttl} 天／日誌 {log_ttl} 天）。",
     "clean_tip": "💡 提示：/clean 僅清理日誌、暫存與備份；若要清理歷史對話紀錄，請使用 /prune。",
     "update_no_args": "/update 不接受參數",
-    "update_unsupported": "線上更新僅支援 Modern Portable 打包版；開發環境請直接使用 git pull 更新。",
+    "update_unsupported": "線上更新僅支援官方安裝版與 Modern Portable 打包版；開發環境請直接使用 git pull 更新。",
     "update_latest": "✓ 目前已是最新版本 ({label})。",
     "update_ready": "✓ 最新更新 ({sha}) 已準備就緒，正在自動儲存對話並重啟套用…",
     "update_failed": "✗ 檢查或下載更新失敗：{error}",

@@ -1,19 +1,15 @@
-r"""組裝可攜式發佈包：官方簽章的 python.exe + 原始碼 + 預裝套件。
+r"""Build the portable Windows distribution: signed CPython + app sources + trimmed deps.
 
-為什麼不用 PyInstaller：PyInstaller 產出的 exe 沒有程式碼簽章，
-且每次 build 的 hash 都是新的，會被 Symantec 之類的信譽式防毒判為
-Unproven.LowPrevalence 直接隔離。改用這個做法後，實際被執行的
-是 python.org 官方簽章、全球普及度極高的 pythonw.exe，繞開整個
-信譽判定；改版時也不會重新中一次。
+Ships the official signed CPython runtime instead of an unsigned PyInstaller binary to
+avoid reputation-based antivirus false positives (e.g., Symantec Unproven.LowPrevalence).
 
-產出結構：
+Output layout:
     PocketAgent/
-    ├── pocket.bat           啟動器（終端機下指令或雙擊皆可）
-    ├── PORTABLE             給 agent/paths.py 認的標記檔
-    ├── python/              CPython 複本（含 tkinter、tcl/tk）
-    └── app/                 原始碼與內建資源
+    ├── pocket.bat   Launcher script (CLI or double-click)
+    ├── python/      Trimmed CPython runtime with merged site-packages
+    └── app/         Application sources, assets, PORTABLE marker, and BUILD_INFO.json
 
-用法： venv\Scripts\python.exe build_scripts\build_portable.py
+Usage: venv\Scripts\python.exe build_scripts\build_portable.py
 """
 
 import hashlib
@@ -28,15 +24,15 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-# 因為本腳本放在 build_scripts/ 下，所以專案根目錄是上一層
+# Resolve repository root relative to build_scripts/.
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "dist" / "PocketAgent"
 
-# base_prefix 才是真正的 Python 安裝位置（venv 的 prefix 指向 venv 自己）
+# Use base_prefix to locate the base CPython installation rather than the active venv.
 BASE_PYTHON = Path(sys.base_prefix)
 VENV_SITE_PACKAGES = ROOT / "venv" / "Lib" / "site-packages"
 
-# 執行期用不到的 CPython 內部模組或大型目錄（含全域 site-packages，避免混入非 venv 套件）
+# Stdlib modules and directories unneeded at runtime (also skip global site-packages).
 PYTHON_EXCLUDES = {
     "Doc",
     "Tools",
@@ -55,9 +51,9 @@ PYTHON_EXCLUDES = {
     "site-packages",
 }
 
-# 開發、測試、打包工具與已排除之大型選用套件（不流入終端發布包）
-# 註 1：pip / setuptools / wheel 刻意保留，讓線上更新在 requirements.txt 變動時能原地補裝新套件。
-# 註 2：排除 pymupdf_layout / onnxruntime / numpy / networkx 後，pymupdf4llm 會自動降級使用純 pymupdf。
+# Exclude dev/test/build tooling and heavy optional packages from the release bundle.
+# Keep pip/setuptools/wheel so online updates can install changed requirements in place.
+# Drop pymupdf_layout/onnxruntime/numpy/networkx; pymupdf4llm falls back to pure pymupdf.
 DEV_PACKAGES = {
     "pytest",
     "_pytest",
@@ -89,7 +85,7 @@ DEV_PACKAGES = {
     "google",
 }
 
-# 應過濾的非執行期資料夾（例如套件內建的測試、範例與 C++ 開發標頭檔）
+# Non-runtime package subdirectories stripped during staging.
 UNWANTED_DIR_NAMES = {
     "__pycache__",
     "tests",
@@ -102,7 +98,7 @@ UNWANTED_DIR_NAMES = {
     "mupdf-devel",
 }
 
-# pymupdf 目錄下屬於 pymupdf-layout 的子目錄與擴充檔（排除後自動使用純 pymupdf）
+# Optional pymupdf-layout components stripped so pymupdf runs standalone.
 PYMUPDF_LAYOUT_ITEMS = {
     "layout",
     "_features.pyd",
@@ -111,7 +107,7 @@ PYMUPDF_LAYOUT_ITEMS = {
     "tgif.py",
 }
 
-# 應過濾的檔案後綴（除錯符號、靜態庫、C/C++/Cython 原始碼與標頭檔、型別標記檔）
+# Debug symbols, static libraries, C/C++/Cython sources, bytecode, and type stubs to omit.
 UNWANTED_EXTENSIONS = {
     ".pdb",
     ".lib",
@@ -128,7 +124,7 @@ UNWANTED_EXTENSIONS = {
     ".pyx",
 }
 
-# 要帶進 app/ 的原始碼與資源
+# Project sources and runtime assets copied into app/.
 APP_ITEMS = [
     "src",
     "mcp_servers",
@@ -137,7 +133,7 @@ APP_ITEMS = [
     "sandbox",
     "mcp_config.example.yaml",
     ".env.example",
-    "requirements.txt",  # 讓「自動更新」之後能對照/補裝新套件
+    "requirements.txt",  # Retained for dependency diffing during online updates
 ]
 
 POCKET_BAT = r"""@echo off
@@ -225,7 +221,7 @@ endlocal & exit /b %EXIT_CODE%
 
 
 def _ignore(path, names):
-    """複製時略過不需要的目錄、__pycache__、測試目錄與除錯符號。"""
+    """shutil.copytree ignore callback that filters non-runtime files and directories."""
     skip = set()
     is_pymupdf_root = Path(path).name.lower() == "pymupdf"
     for n in names:
@@ -328,11 +324,11 @@ def main() -> int:
             return 1
     OUT.mkdir(parents=True)
 
-    # 1. Python 本體
+    # 1. Bundle base CPython runtime
     print("[1/6] 複製 Python 執行環境 ...")
     shutil.copytree(BASE_PYTHON, OUT / "python", ignore=_ignore)
 
-    # 2. 套件（合併進 python/Lib/site-packages，執行期就不必設 PYTHONPATH）
+    # 2. Merge venv dependencies into python/Lib/site-packages
     print("[2/6] 複製已安裝套件 ...")
     target_sp = OUT / "python" / "Lib" / "site-packages"
     target_sp.mkdir(parents=True, exist_ok=True)
@@ -340,7 +336,7 @@ def main() -> int:
         item_lower = item.name.lower()
         if item_lower in {"__pycache__", "pyinstaller"} or item_lower.startswith("pyinstaller"):
             continue
-        # 排除開發與測試套件
+        # Skip dev/test/excluded distributions
         if any(
             item_lower == dev or item_lower.startswith(f"{dev}-") or item_lower.startswith(f"{dev}_")
             for dev in DEV_PACKAGES
@@ -357,7 +353,7 @@ def main() -> int:
         else:
             shutil.copy2(item, dest)
 
-    # 3. 原始碼
+    # 3. Stage application sources and assets
     print("[3/6] 複製程式碼 ...")
     app = OUT / "app"
     app.mkdir()
@@ -371,7 +367,7 @@ def main() -> int:
         else:
             shutil.copy2(src, app / name)
 
-    # 4. 啟動器與標記檔
+    # 4. Write launcher, portable marker, and build metadata
     print("[4/5] 產生啟動器與建置資訊 ...")
     build_info = _collect_build_info()
     (OUT / "pocket.bat").write_text(POCKET_BAT, encoding="ascii", newline="\r\n")
@@ -385,7 +381,7 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    # 5. 打包
+    # 5. Package distributable zip archive
     print("[5/5] 壓縮可攜式發佈包 ...")
     zip_path = ROOT / "dist" / "PocketAgent-portable.zip"
     zip_path.unlink(missing_ok=True)
