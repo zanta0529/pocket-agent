@@ -652,3 +652,165 @@ def test_openai_responses_stream_accept_header_and_prompt_cache_key():
             assert kw_copilot["extra_headers"] == {"Accept": "text/event-stream"}
 
     asyncio.run(_run())
+
+
+def test_is_codex_websocket_enabled_parsing():
+    """驗證 is_codex_websocket_enabled 預設為 True 且嚴格解析字串布林值。"""
+    from pocket_agent.system.config import is_codex_websocket_enabled
+
+    def _mgr(val):
+        return SimpleNamespace(get=lambda key, default=None: val)
+
+    assert is_codex_websocket_enabled(_mgr(True)) is True
+    assert is_codex_websocket_enabled(_mgr(False)) is False
+    assert is_codex_websocket_enabled(_mgr("false")) is False
+    assert is_codex_websocket_enabled(_mgr("0")) is False
+    assert is_codex_websocket_enabled(_mgr("no")) is False
+    assert is_codex_websocket_enabled(_mgr("true")) is True
+    assert is_codex_websocket_enabled(_mgr("1")) is True
+    assert is_codex_websocket_enabled(_mgr(None)) is True
+    assert is_codex_websocket_enabled(_mgr("unknown")) is True
+
+
+def test_openai_should_use_codex_websocket_guardrails():
+    """僅真實 AsyncOpenAI + chatgpt.com + 非空 api_key 且開關啟用時走 Codex WebSocket。"""
+    from openai import AsyncOpenAI
+
+    from pocket_agent.engines.github_copilot_engine import GitHubCopilotEngine
+    from pocket_agent.engines.openai_siwc_engine import OpenAISiwcEngine
+
+    async def _run():
+        codex_client = AsyncOpenAI(
+            api_key="eyJ.fake.jwt",
+            base_url="https://chatgpt.com/backend-api/codex",
+            default_headers={"originator": "pocket-agent", "chatgpt-account-id": "acc_1"},
+        )
+        api_client = AsyncOpenAI(api_key="sk-test", base_url="https://api.openai.com/v1")
+        try:
+            eng_codex = OpenAIResponsesEngine(client=codex_client, model="gpt-6.3-astra", provider=PROVIDER_OPENAI)
+            eng_api = OpenAIResponsesEngine(client=api_client, model="gpt-6.3-astra", provider=PROVIDER_OPENAI_API)
+            eng_mock = OpenAIResponsesEngine(
+                client=SimpleNamespace(api_key="eyJ.fake.jwt", base_url="https://chatgpt.com/backend-api/codex"),
+                model="gpt-6.3-astra",
+            )
+            eng_siwc = OpenAISiwcEngine(client=codex_client, model="gpt-6.3-astra")
+            eng_copilot = GitHubCopilotEngine(client=codex_client, model="gpt-5.4")
+
+            with patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=True):
+                assert eng_codex._should_use_codex_websocket() is True
+                assert eng_api._should_use_codex_websocket() is False
+                assert eng_mock._should_use_codex_websocket() is False
+                assert eng_siwc._should_use_codex_websocket() is False
+                assert eng_copilot._responses_engine is not None
+                assert eng_copilot._responses_engine._should_use_codex_websocket() is False
+
+            with patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=False):
+                assert eng_codex._should_use_codex_websocket() is False
+
+            eng_codex._ws_fallback_to_http = True
+            with patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=True):
+                assert eng_codex._should_use_codex_websocket() is False
+        finally:
+            await codex_client.close()
+            await api_client.close()
+
+    asyncio.run(_run())
+
+
+def test_openai_codex_websocket_stream_and_handshake_fallback():
+    """驗證 WS 成功消費新進度事件，以及握手失敗自動降級 HTTP SSE 並記住降級狀態。"""
+    from openai import AsyncOpenAI
+
+    from pocket_agent.engines.codex_ws import CodexWebSocketAPIError, CodexWebSocketHandshakeError
+
+    async def _run():
+        client = AsyncOpenAI(
+            api_key="eyJ.fake.jwt",
+            base_url="https://chatgpt.com/backend-api/codex",
+            default_headers={"originator": "pocket-agent", "chatgpt-account-id": "acc_1"},
+        )
+        try:
+            engine = OpenAIResponsesEngine(client=client, model="gpt-6.3-astra", provider=PROVIDER_OPENAI)
+            ws_stream = _ResponsesFakeStream(
+                [
+                    SimpleNamespace(type="codex.rate_limits"),
+                    SimpleNamespace(type="codex.response.metadata"),
+                    SimpleNamespace(type="response.output_text.delta", delta="WS"),
+                    SimpleNamespace(type="response.metadata"),
+                    SimpleNamespace(type="responsesapi.websocket_timing"),
+                    SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None)),
+                ]
+            )
+            with (
+                patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=True),
+                patch(
+                    "pocket_agent.engines.openai_engine.open_codex_ws_stream",
+                    new=AsyncMock(return_value=ws_stream),
+                ) as mock_ws,
+            ):
+                events = [ev async for ev in engine.stream_chat([], "sys", [], None)]
+
+            assert mock_ws.await_count == 1
+            assert [e.stage for e in events if isinstance(e, EventStreamProgress)] == [
+                "codex.rate_limits",
+                "codex.response.metadata",
+                "response.metadata",
+                "responsesapi.websocket_timing",
+            ]
+            assert [e for e in events if isinstance(e, EventText)] == [EventText("WS")]
+            assert ws_stream.closed is True
+
+            # 握手失敗自動降級 HTTP，且第二輪直接走 HTTP 不再重試 WS
+            http_stream = _ResponsesFakeStream(
+                [
+                    SimpleNamespace(type="response.output_text.delta", delta="HTTP"),
+                    SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None)),
+                ]
+            )
+            with (
+                patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=True),
+                patch(
+                    "pocket_agent.engines.openai_engine.open_codex_ws_stream",
+                    new=AsyncMock(side_effect=CodexWebSocketHandshakeError("HTTP 403", status_code=403)),
+                ) as mock_ws_fail,
+                patch.object(client.responses, "create", new=AsyncMock(return_value=http_stream)) as mock_http,
+            ):
+                ev1 = [ev async for ev in engine.stream_chat([], "sys", [], None)]
+                assert engine._ws_fallback_to_http is True
+                ev2 = [ev async for ev in engine.stream_chat([], "sys", [], None)]
+
+            assert mock_ws_fail.await_count == 1
+            assert mock_http.await_count == 2
+            assert [e for e in ev1 if isinstance(e, EventText)] == [EventText("HTTP")]
+            assert [e for e in ev2 if isinstance(e, EventText)] == [EventText("HTTP")]
+
+            # 驗證 WS 結構化 error 事件保留 status_code 與 body，相容既有限流／超載判斷
+            err_429 = engine._build_stream_failure_error(
+                "error",
+                SimpleNamespace(
+                    raw_payload={
+                        "type": "error",
+                        "status": 429,
+                        "error": {"code": "usage_limit_reached", "message": "limit"},
+                    }
+                ),
+            )
+            assert isinstance(err_429, CodexWebSocketAPIError)
+            assert isinstance(err_429, RuntimeError)
+            assert engine.is_non_retryable_error(err_429) is True
+
+            err_ctx = engine._build_stream_failure_error(
+                "error",
+                SimpleNamespace(
+                    raw_payload={
+                        "type": "error",
+                        "status": 400,
+                        "error": {"code": "context_length_exceeded", "message": "context length exceeded"},
+                    }
+                ),
+            )
+            assert engine.is_context_overflow(err_ctx) is True
+        finally:
+            await client.close()
+
+    asyncio.run(_run())

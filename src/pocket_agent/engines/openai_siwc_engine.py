@@ -15,6 +15,7 @@ class OpenAISiwcEngine(OpenAIResponsesEngine):
     """Sign in with ChatGPT 的 Responses API 路徑（api.openai.com，使用 ChatGPT 方案額度）。"""
 
     supports_image_generation = False
+    supports_codex_websocket = False
 
     _ERROR_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
         (("subscription_sharing_usage_limit_exceeded",), "quota.siwc_usage_limit"),

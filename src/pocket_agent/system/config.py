@@ -19,6 +19,7 @@ from pocket_agent.system.constants import (
     DEFAULT_AUTO_ROUTE_REVIEW_INTERVAL,
     DEFAULT_AUTO_ROUTE_SUBAGENT_ROLE,
     DEFAULT_CLI_TIMEOUT_SEC,
+    DEFAULT_CODEX_WEBSOCKET_ENABLED,
     DEFAULT_COMPACT_TARGET_RATIO,
     DEFAULT_EDIT_POLICY,
     DEFAULT_GIT_SNAPSHOT_ENABLED,
@@ -135,6 +136,7 @@ DEFAULT_CONFIG = {
         "cli_timeout_sec": DEFAULT_CLI_TIMEOUT_SEC,
         "stream_idle_timeout_sec": None,
         "http2": DEFAULT_HTTP2_ENABLED,
+        "codex_websocket": DEFAULT_CODEX_WEBSOCKET_ENABLED,
         "spillover_threshold_chars": None,
         "spillover_head_chars": DEFAULT_SPILLOVER_HEAD_CHARS,
         "spillover_tail_chars": DEFAULT_SPILLOVER_TAIL_CHARS,
@@ -276,6 +278,7 @@ class EnvConfigProvider(ConfigProvider):
         "system.cli_timeout_sec": "POCKET_AGENT_CLI_TIMEOUT_SEC",
         "system.stream_idle_timeout_sec": "POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC",
         "system.http2": "POCKET_AGENT_HTTP2",
+        "system.codex_websocket": "POCKET_AGENT_CODEX_WEBSOCKET",
         "system.repo_map_budget": "POCKET_AGENT_REPO_MAP_BUDGET",
         "system.housekeeping_enabled": "POCKET_AGENT_HOUSEKEEPING_ENABLED",
         "system.housekeeping_ttl_days": "POCKET_AGENT_HOUSEKEEPING_TTL_DAYS",
@@ -789,6 +792,21 @@ def is_http2_enabled(config_mgr: ConfigManager | None = None) -> bool:
     if isinstance(raw, str):
         return raw.strip().lower() in ("1", "true", "yes", "on")
     return False
+
+
+def is_codex_websocket_enabled(config_mgr: ConfigManager | None = None) -> bool:
+    """讀取是否啟用 Codex OAuth WebSocket 串流傳輸；預設 True，嚴格解析布林值。"""
+    mgr = config_mgr or config
+    raw = mgr.get("system.codex_websocket", DEFAULT_CODEX_WEBSOCKET_ENABLED)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in ("1", "true", "yes", "on"):
+            return True
+        if normalized in ("0", "false", "no", "off"):
+            return False
+    return DEFAULT_CODEX_WEBSOCKET_ENABLED
 
 
 def get_active_isolated_sandbox_mode(

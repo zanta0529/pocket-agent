@@ -265,6 +265,7 @@ class GitHubCopilotEngine(StandardChatCompletionsEngine):
         )
         if self._responses_engine is not None:
             self._responses_engine.supports_prompt_cache_key = False
+            self._responses_engine.supports_codex_websocket = False
 
     async def _ensure_resolved_model(self) -> str:
         """當 model='auto' 且尚無快取時，延遲向模型目錄解析帳戶預設模型。"""

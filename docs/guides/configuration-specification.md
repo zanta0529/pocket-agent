@@ -111,6 +111,7 @@ docker build -t pocket-agent-sandbox:python314 app/sandbox
 | `system.git_snapshot_enabled` | `boolean` | `true`          | `POCKET_AGENT_GIT_SNAPSHOT`     | 會話啟動時是否於 Prompt 靜態前綴注入一次性唯讀 Git 快照（非 Git 目錄自動略過，不啟動子行程）。           |
 | `system.stream_idle_timeout_sec` | `number` \| `null` | `null` | `POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC` | LLM 串流讀取與無實質事件閒置逾時秒數（有效範圍 `15`～`1800` 秒），同步套用於底層 HTTP Socket 讀取與事件流守衛。設為 `null` 時採用自動預設：雲端供應商 `120` 秒、本機 Ollama／loopback `300` 秒；當有效 `reasoning_effort` 為 `"high"` 且啟用推理參數時自動放寬至 `300` 秒。 |
 | `system.http2` | `boolean` | `false` | `POCKET_AGENT_HTTP2` | 是否對 LLM API 連線啟用 HTTP/2。預設關閉並採用穩定的 HTTP/1.1 連線池（搭配 TCP Keep-Alive 與 `max_retries=0`，由核心統一控管串流重試），避免 `httpcore` HTTP/2 單連線多工於長思考期遭遇斷線放大；設為 `true` 時將於下次啟動或 `/model` 重建連線生效（未安裝 `h2` 時自動回退 HTTP/1.1）。 |
+| `system.codex_websocket` | `boolean` | `true` | `POCKET_AGENT_CODEX_WEBSOCKET` | 是否對 OpenAI Codex OAuth（`chatgpt.com`）啟用 WebSocket（`wss://`）串流傳輸。預設啟用以繞過企業 SSL Proxy 對 HTTPS POST 的整包回應緩衝與 120 秒 TTFB 逾時，內建每 25 秒主動 Ping 保活；若握手失敗（如網路封鎖 `wss://`）將自動降級回 HTTP SSE。 |
 
 #### 串流閒置逾時診斷（`last_event` 說明）
 
