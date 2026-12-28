@@ -109,10 +109,11 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 ## 6. 開發環境、依賴發布與驗證規範
 
-- **環境限制與操作審查（條件式沙盒自動驗證）**：
+- **環境限制與操作審查（條件式沙盒自動驗證與修復閉環）**：
   - 開發環境預設為 Windows，**僅能執行 `cmd.exe`**（`PowerShell` 受群組原則封鎖，禁止繞過）；中文文件使用 UTF-8。
-  - 僅當執行代理確認 `run_command` 處於已啟用之隔離沙盒（如 PocketAgent 的 `system.use_sandbox` 為 `win-low-il`／`docker`，或外部代理平台提供之隔離沙盒）**且**經使用者明確授權或確認閘門核准時，可於修改程式碼後執行本機離線唯讀驗證命令（`ruff format --check`、`ruff check`、`check_imports.py`、`pytest`），並依結果提出修正建議；**隔離沙盒不等同於使用者授權**。
-  - **禁止**在未啟用隔離沙盒或未經使用者明確授權的本機環境自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交。
+  - 僅當執行代理確認 `run_command` 處於已啟用之隔離沙盒（如 PocketAgent 的 `system.use_sandbox` 為 `win-low-il`／`docker`，或外部代理平台提供之隔離沙盒）**且**經使用者明確授權或確認閘門核准時，可於修改程式碼後主動執行本機離線唯讀驗證閉環（`ruff format --check`、`ruff check`、`check_imports.py`、受影響測試或 `pytest tests/`）；**隔離沙盒不等同於使用者授權**。
+  - **沙盒內自動修復閉環**：驗證失敗時，代理應直接依錯誤輸出透過**原生檔案編輯工具**修正程式碼與測試，再重跑驗證至通過。於工作區唯讀沙盒（如 `win-low-il`）遇格式或 Lint 差異時，改跑唯讀的 `ruff format --diff .`／`ruff check --diff .` 取得差異後以原生工具套用，不直接執行會寫入工作區的 `ruff format .`／`ruff check --fix .`。同一問題自動修正並重驗上限為 **2～3 輪**，未收斂或涉及設計抉擇時應立即停止並回報。
+  - **禁止**在未啟用隔離沙盒或未經使用者明確授權的本機環境自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交；亦不得將 `pip install`、`pip-compile`、`build_portable.py` 或 Git 提交／推送納入自動閉環。
   - 若未啟用隔離沙盒、非支援平台、遭 EDR／權限阻擋或沙盒相容受限，一律降級退回第 6.2 節交付手動命令。
 - **依賴與發布維護**：
   - `requirements.in` 與 `requirements-dev.in` 為直接依賴來源，禁止手動修改 `pip-compile` 產出之 `.txt` 鎖定檔。
