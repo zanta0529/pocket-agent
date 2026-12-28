@@ -12,6 +12,7 @@ from pocket_agent.system.constants import (
     DEFAULT_READ_FILE_LINES,
     DEFAULT_SEARCH_MAX_RESULTS,
     DEFAULT_TOOL_OUTPUT_CHARS,
+    LINE_ENDING_SNIFF_BYTES,
     LIST_DIR_DEFAULT_DEPTH,
     LIST_DIR_MAX_DEPTH,
     LIST_DIR_MAX_ENTRIES,
@@ -50,6 +51,7 @@ from pocket_agent.tools.fs_security import (  # noqa: F401
     _is_sensitive_part,
     _should_skip_fs_confirm,
     _validate_safe_path,
+    check_windows_unsafe_path,
     classify_fs_write_risk,
     escape_external_content_tags,
     evaluate_fs_confirmation,
@@ -291,9 +293,11 @@ def is_scratch_tool(name: str) -> bool:
 
 def _resolve_scratch_note_path(filename: str) -> Path:
     """解析並驗證沙盒筆記路徑，強制隔離於 scratch_dir()/notes 之下。"""
-    cleaned = str(filename or "").strip().strip("'\"")
+    raw_orig = str(filename or "")
+    cleaned = raw_orig.strip().strip("'\"")
     if not cleaned:
         raise ValueError("filename 不可為空")
+    check_windows_unsafe_path(raw_orig, cleaned)
     rel = Path(cleaned)
     if rel.is_absolute() or bool(rel.drive) or bool(rel.root) or ".." in rel.parts:
         raise ValueError("安全限制：僅允許相對於沙盒筆記目錄的檔案路徑")
@@ -579,6 +583,18 @@ def _select_read_encoding(target: Path, rel_display_path: str) -> str:
         raise ValueError(f"無法以 UTF-8 解碼檔案（可能為二進位檔案或非 UTF-8 編碼）: {rel_display_path}") from None
 
 
+def _check_read_file_size_limit(target: Path, *, hint: str = "") -> str | None:
+    """檢查檔案大小是否超過 MAX_READ_FILE_BYTES，超限時回傳 [ERROR] 字串。"""
+    try:
+        fsize = target.stat().st_size
+        if isinstance(fsize, int) and fsize > MAX_READ_FILE_BYTES:
+            limit_mb = MAX_READ_FILE_BYTES // (1024 * 1024)
+            return f"[ERROR] 檔案過大 ({fsize:,} Bytes，超過 {limit_mb} MB 安全上限)。{hint}"
+    except OSError:
+        pass
+    return None
+
+
 def _tool_read_file(target: Path, rel_display_path: str, args: dict) -> str:
     """執行 read_file 工具。"""
     check_cancelled()
@@ -589,15 +605,9 @@ def _tool_read_file(target: Path, rel_display_path: str, args: dict) -> str:
     if not target.is_file():
         return f"[ERROR] 不是一般檔案: {rel_display_path}"
 
-    try:
-        fsize = target.stat().st_size
-        if isinstance(fsize, int) and fsize > MAX_READ_FILE_BYTES:
-            return (
-                f"[ERROR] 檔案過大 ({fsize:,} Bytes，超過 {MAX_READ_FILE_BYTES // (1024 * 1024)} MB 安全上限)。"
-                "請改用 `search_files` 進行關鍵字檢索。"
-            )
-    except OSError:
-        pass
+    size_err = _check_read_file_size_limit(target, hint="請改用 `search_files` 進行關鍵字檢索。")
+    if size_err is not None:
+        return size_err
 
     start = _coerce_fs_optional_int(args.get("start_line"), "start_line", min_value=1)
     end = _coerce_fs_optional_int(args.get("end_line"), "end_line", min_value=1)
@@ -723,11 +733,12 @@ class _FsToolContext:
 
 
 def _detect_line_ending(target: Path) -> str:
-    """偵測既有檔案的換行風格（CRLF 或 LF），新檔案預設回傳 LF。"""
+    """偵測既有檔案的換行風格（僅取樣檔頭有界位元組），新檔案預設回傳 LF。"""
     if not target.is_file():
         return "\n"
     try:
-        raw = target.read_bytes()
+        with target.open("rb") as f:
+            raw = f.read(LINE_ENDING_SNIFF_BYTES)
     except OSError:
         return "\n"
     crlf_count = raw.count(b"\r\n")
@@ -834,16 +845,28 @@ def _tool_replace_file_content(ctx: _FsToolContext) -> str:
     if not ctx.target.exists() or not ctx.target.is_file():
         return f"[ERROR] 檔案不存在: {ctx.target}"
 
+    size_err = _check_read_file_size_limit(ctx.target, hint="請縮小範圍或以指令工具處理。")
+    if size_err is not None:
+        return size_err
+
     target_str = ctx.args.get("target")
     replacement = ctx.args.get("replacement")
-    start_line = ctx.args.get("start_line")
-    end_line = ctx.args.get("end_line")
     allow_multiple = ctx.args.get("allow_multiple", False)
 
     if not isinstance(target_str, str) or not target_str:
         return "[ERROR] 缺少必填參數 'target'"
     if not isinstance(replacement, str):
         return "[ERROR] 缺少或無效的必填參數 'replacement'"
+    if not isinstance(allow_multiple, bool):
+        return "[ERROR] 參數 'allow_multiple' 必須為布林值"
+
+    try:
+        start_line = _coerce_fs_optional_int(ctx.args.get("start_line"), "start_line", min_value=1)
+        end_line = _coerce_fs_optional_int(ctx.args.get("end_line"), "end_line", min_value=1)
+    except ValueError as exc:
+        return f"[ERROR] {exc}"
+    if start_line is not None and end_line is not None and end_line < start_line:
+        return f"[ERROR] 無效的行號範圍：end_line ({end_line}) 不可小於 start_line ({start_line})。"
 
     newline_style = _detect_line_ending(ctx.target)
     try:
@@ -851,8 +874,11 @@ def _tool_replace_file_content(ctx: _FsToolContext) -> str:
     except UnicodeDecodeError:
         return f"[ERROR] 無法以 UTF-8 解碼檔案（可能為二進位檔案或非 UTF-8 編碼）: {ctx.rel_display_path}"
 
+    strip_bom = content.startswith("\ufeff") and not target_str.startswith("\ufeff")
+    match_content = content[1:] if strip_bom else content
+
     plan = _resolve_replace_content(
-        content,
+        match_content,
         target_str,
         replacement,
         start_line,
@@ -867,7 +893,8 @@ def _tool_replace_file_content(ctx: _FsToolContext) -> str:
     if refusal is not None:
         return refusal
 
-    _write_text_with_newline(ctx.target, plan.new_content, newline_style)
+    final_content = ("\ufeff" + plan.new_content) if strip_bom else plan.new_content
+    _write_text_with_newline(ctx.target, final_content, newline_style)
     return f"[SUCCESS] 成功替換檔案 {ctx.target} 的局部內容"
 
 

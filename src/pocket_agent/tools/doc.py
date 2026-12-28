@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
-from pocket_agent.core.cancellation import check_cancelled
+from pocket_agent.core.cancellation import OperationCancelled, check_cancelled
 from pocket_agent.system.i18n import t
 from pocket_agent.tools.fs_security import evaluate_fs_confirmation, validate_safe_path
 from pocket_agent.tools.image import next_available_path
@@ -120,15 +120,38 @@ def _clamp_heading_level(raw_level: Any) -> int:
     return min(max(val, 1), 4)
 
 
+def _validate_sequence_arg(raw: Any, name: str) -> list[Any]:
+    """驗證結構化清單參數（blocks / slides），拒絕字串或其他非序列型別。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(t("doc_tool.invalid_list_arg", name=name))
+    return list(raw)
+
+
+def _normalize_string_items(raw: Any) -> list[str]:
+    """將條列項目正規化為字串清單，防止單一字串被逐字元迭代。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw] if raw.strip() else []
+    if isinstance(raw, (list, tuple)):
+        return [str(item) for item in raw]
+    return []
+
+
 def _normalize_table_rows(raw_rows: Any) -> list[list[str]]:
-    """過濾並正規化表格列，剔除空列或非序列型別，避免為 0 欄時引發建表例外。"""
+    """過濾並正規化表格列，剔除空列並補齊至最大欄數，避免 ReportLab/python-docx 建表失敗。"""
     if not isinstance(raw_rows, (list, tuple)):
         return []
     rows: list[list[str]] = []
     for r in raw_rows:
         if isinstance(r, (list, tuple)) and len(r) > 0:
             rows.append([str(c if c is not None else "") for c in r])
-    return rows
+    if not rows:
+        return []
+    max_cols = max(len(r) for r in rows)
+    return [r + [""] * (max_cols - len(r)) if len(r) < max_cols else r for r in rows]
 
 
 def call_doc_tool(
@@ -155,6 +178,8 @@ def call_doc_tool(
             return t("doc_tool.cancelled"), None
         handler(args, path)
         return t("doc_tool.created", path=path), path
+    except OperationCancelled:
+        return t("doc_tool.cancelled"), None
     except Exception as e:
         return f"[ERROR] {type(e).__name__}: {e}", None
 
@@ -178,7 +203,7 @@ def _create_docx(args: dict, path: Path) -> Path:
     if args.get("title"):
         doc.add_heading(str(args["title"]), 0)
 
-    for b in args.get("blocks") or []:
+    for b in _validate_sequence_arg(args.get("blocks"), "blocks"):
         if not isinstance(b, dict):
             continue
         b_type = b.get("type")
@@ -187,8 +212,8 @@ def _create_docx(args: dict, path: Path) -> Path:
         elif b_type == "paragraph":
             doc.add_paragraph(str(b.get("text") or ""))
         elif b_type == "bullets":
-            for item in b.get("items") or []:
-                doc.add_paragraph(str(item), style="List Bullet")
+            for item in _normalize_string_items(b.get("items")):
+                doc.add_paragraph(item, style="List Bullet")
         elif b_type == "table":
             rows = _normalize_table_rows(b.get("rows"))
             if rows:
@@ -217,12 +242,12 @@ def _create_pptx(args: dict, path: Path) -> Path:
         if args.get("subtitle"):
             cover.placeholders[1].text = str(args["subtitle"])
 
-    for sl in args.get("slides") or []:
+    for sl in _validate_sequence_arg(args.get("slides"), "slides"):
         if not isinstance(sl, dict):
             continue
         s = prs.slides.add_slide(prs.slide_layouts[1])
         s.shapes.title.text = str(sl.get("title") or "")
-        bullets = [str(b) for b in (sl.get("bullets") or [])]
+        bullets = _normalize_string_items(sl.get("bullets"))
         if bullets:
             tf = s.placeholders[1].text_frame
             tf.text = bullets[0]
@@ -283,7 +308,7 @@ def _create_pdf(args: dict, path: Path) -> Path:
     if args.get("title"):
         story.append(Paragraph(_safe_escape(args["title"]), title_style))
 
-    for b in args.get("blocks") or []:
+    for b in _validate_sequence_arg(args.get("blocks"), "blocks"):
         if not isinstance(b, dict):
             continue
         b_type = b.get("type")
@@ -299,7 +324,7 @@ def _create_pdf(args: dict, path: Path) -> Path:
         elif b_type == "paragraph":
             story.append(Paragraph(_safe_escape(b.get("text")), body_style))
         elif b_type == "bullets":
-            for item in b.get("items") or []:
+            for item in _normalize_string_items(b.get("items")):
                 story.append(Paragraph("• " + _safe_escape(item), body_style))
         elif b_type == "table":
             rows = _normalize_table_rows(b.get("rows"))

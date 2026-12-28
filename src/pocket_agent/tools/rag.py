@@ -53,11 +53,18 @@ def _select_rag_candidates(
     *,
     allow_disk_index: bool,
     index: SearchCandidateIndex,
+    allow_prune: bool = True,
 ) -> list[ScannedFile]:
     """依門檻選擇直接掃描或 FTS5 預篩；啟用索引時一併保留僅路徑命中的檔案。"""
     if not allow_disk_index or len(scanned_files) <= SEARCH_FTS_THRESHOLD_FILES or any(len(term) < 3 for term in terms):
         return scanned_files
-    fts_candidates = index.sync_and_query_terms(scanned_files, roots, terms, read_text_file_safe)
+    fts_candidates = index.sync_and_query_terms(
+        scanned_files,
+        roots,
+        terms,
+        read_text_file_safe,
+        allow_prune=allow_prune,
+    )
     if fts_candidates is None:
         return scanned_files
     fts_paths = {sf.path for sf in fts_candidates}
@@ -176,8 +183,13 @@ def _build_snippet(
 def sync_codebase_index(workspace_dirs: list[str] | None = None) -> None:
     """將 workspace 中的純文字檔同步至統一 SQLite FTS5 Trigram 索引。"""
     roots = _resolve_workspace_roots(workspace_dirs)
-    scanned_files, _ = iter_workspace_files(roots, workspace_dirs)
-    default_search_index.sync_workspace(scanned_files, roots, read_text_file_safe)
+    scanned_files, scan_truncated = iter_workspace_files(roots, workspace_dirs)
+    default_search_index.sync_workspace(
+        scanned_files,
+        roots,
+        read_text_file_safe,
+        allow_prune=not scan_truncated,
+    )
 
 
 def sync_index_if_needed(workspace_dirs: list[str] | None = None) -> None:
@@ -215,7 +227,7 @@ def call_indexed_search(
 
     top_k = _resolve_top_k(args.get("top_k"))
     roots = _resolve_workspace_roots(workspace_dirs)
-    scanned_files, _ = iter_workspace_files(roots, workspace_dirs)
+    scanned_files, scan_truncated = iter_workspace_files(roots, workspace_dirs)
     if not scanned_files:
         return t("rag_tool.no_results", query=query)
 
@@ -228,6 +240,7 @@ def call_indexed_search(
         lower_terms,
         allow_disk_index=allow_disk_index,
         index=active_index,
+        allow_prune=not scan_truncated,
     )
 
     try:

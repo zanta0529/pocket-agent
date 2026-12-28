@@ -63,6 +63,7 @@
   "doc_tool": {
     "unknown_tool": "未知的文件產生工具: {name}",
     "missing_filename": "缺少必填參數 'filename'",
+    "invalid_list_arg": "參數 '{name}' 必須為陣列清單",
     "confirm_create": "產生文件：{path}",
     "cancelled": "[操作已由使用者取消，文件未寫入]",
     "created": "✓ 檔案已產生：{path}"

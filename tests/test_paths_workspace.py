@@ -157,3 +157,23 @@ def test_installed_package_paths_and_mode_precedence(tmp_path: Path, monkeypatch
     assert paths_mod.is_installed_package() is False
     assert paths_mod.is_packaged() is True
     assert paths_mod.bundle_dir() == meipass_dir
+
+
+def test_scan_workspace_paths_boundary_and_case_insensitive_global_dirs(tmp_path: Path, monkeypatch) -> None:
+    """CR-012: .gitignore 向上探索止於授權工作區邊界，且全域白名單子目錄比對不分大小寫。"""
+    from pocket_agent.tools.workspace_paths import _is_global_root_allowed, scan_workspace_paths
+
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    # 外層 .gitignore 忽略 target.py，但 inner 為獨立授權工作區根
+    (outer / ".gitignore").write_text("target.py\n", encoding="utf-8")
+    (inner / "target.py").write_text("ok = True\n", encoding="utf-8")
+
+    monkeypatch.chdir(inner)
+    res = scan_workspace_paths(inner.resolve(), [str(inner)])
+    assert any(entry.name == "target.py" for entry in res.entries)
+
+    fake_global = tmp_path / ".pocket-agent"
+    assert _is_global_root_allowed(fake_global / "Scratch", fake_global) == (True, False)
+    assert _is_global_root_allowed(fake_global / "sessions", fake_global) == (False, False)

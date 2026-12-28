@@ -14,10 +14,17 @@ from datetime import datetime
 from pathlib import Path
 
 from pocket_agent.core.cancellation import check_cancelled, run_sync
+from pocket_agent.system import paths
 from pocket_agent.system.auth import get_model, get_provider_client
 from pocket_agent.system.constants import MAX_IMAGE_INPUT_BYTES, MAX_IMAGE_INPUT_COUNT, PROVIDER_OPENAI
 from pocket_agent.system.i18n import t
-from pocket_agent.tools.fs_security import is_sensitive_part, validate_safe_path
+from pocket_agent.tools.fs_security import (
+    check_windows_unsafe_path,
+    get_protected_global_write_part,
+    is_sensitive_part,
+    is_unc_or_device_path,
+    validate_safe_path,
+)
 
 # gpt-image-2 支援的參數
 VALID_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536"}
@@ -59,16 +66,26 @@ def disable_model_param() -> None:
     _model_param_ok = False
 
 
-def _prepare_output_path(output_path: str | Path) -> Path:
-    """於遠端生圖或寫檔前預先驗證輸出目標路徑並確保父目錄存在。"""
-    raw = str(output_path if output_path is not None else "").strip()
-    if not raw or raw.startswith(("\\\\", "//")):
+def _prepare_output_path(output_path: str | Path, *, create_parent: bool = True) -> Path:
+    """於遠端生圖或寫檔前預先驗證輸出目標路徑並視需要確保父目錄存在。"""
+    raw_orig = str(output_path if output_path is not None else "")
+    raw = raw_orig.strip()
+    if not raw or is_unc_or_device_path(raw):
         raise ValueError(t("image_tool.invalid_output_path"))
+    check_windows_unsafe_path(raw_orig, raw)
 
     resolved = Path(raw).expanduser().resolve(strict=False)
     for part in resolved.parts:
         if is_sensitive_part(part):
             raise ValueError(t("image_tool.sensitive_output_path", part=part))
+
+    try:
+        global_user_dir: Path | None = paths.user_dir().resolve()
+    except Exception:
+        global_user_dir = None
+    blocked_part = get_protected_global_write_part(resolved, global_user_dir)
+    if blocked_part is not None:
+        raise ValueError(t("image_tool.sensitive_output_path", part=blocked_part))
 
     if resolved.exists() and resolved.is_dir():
         raise ValueError(
@@ -85,10 +102,11 @@ def _prepare_output_path(output_path: str | Path) -> Path:
                 raise ValueError(t("image_tool.parent_not_dir", parent=parent))
             break
 
-    try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise ValueError(t("image_tool.mkdir_failed", parent=resolved.parent, error=exc)) from exc
+    if create_parent:
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(t("image_tool.mkdir_failed", parent=resolved.parent, error=exc)) from exc
 
     return resolved
 
@@ -192,11 +210,12 @@ async def generate_image(
     if len(imgs) > MAX_IMAGE_INPUT_COUNT:
         raise ValueError(t("image_tool.too_many_refs", max_count=MAX_IMAGE_INPUT_COUNT))
 
-    # 送出網路請求前先預檢輸出目的地並整批驗證參考圖
-    target_output = _prepare_output_path(output_path)
+    # 送出網路請求前先預檢輸出目的地（不先建目錄）並整批驗證參考圖
+    _prepare_output_path(output_path, create_parent=False)
     content: list[dict] = [{"type": "input_text", "text": prompt}]
     for img in imgs:
         content.append(_image_part(img, workspace_dirs=workspace_dirs))
+    target_output = _prepare_output_path(output_path, create_parent=True)
 
     client = await run_sync(get_provider_client, PROVIDER_OPENAI)
     from pocket_agent.system.config import config

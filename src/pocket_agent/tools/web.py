@@ -202,6 +202,8 @@ def _search_ddg_snippets(
     except OperationCancelled:
         raise
     except Exception as curl_e:
+        if _is_timeout_error(curl_e):
+            return [], f"[ERROR] 網路操作失敗 (curl_cffi 逾時: {curl_e})"
         curl_error = curl_e
         log.debug("search_web: curl_cffi 失敗，降級 httpx: %s", curl_e)
         try:
@@ -223,27 +225,41 @@ def _search_ddg_snippets(
     return _parse_ddg_html(html_text, max_results), None
 
 
+_404_LOCAL_HINT = (
+    "\n\n[提示] 目標網頁不存在或路徑已改版。請優先使用 `search_web` 取得真實存在的網址，切勿憑記憶猜測深層文件路徑。"
+)
+
+
+def _should_skip_404_fallback(hostname: str, resolved_ip: str) -> bool:
+    """白名單內網／企業代理網域或解析為非公開 IP 時，禁止向第三方搜尋引擎外洩路徑。"""
+    if _is_allowed_domain(hostname):
+        return True
+    try:
+        return _is_blocked_ip(ipaddress.ip_address(resolved_ip))
+    except ValueError:
+        return False
+
+
 def _format_404_fallback(url: str, headers: dict) -> str:
     """當讀取網址遭遇 HTTP 404 時，自動以網址關鍵字檢索相近頁面並包裹 <external_content>。"""
     check_cancelled()
     fallback_query = _build_404_fallback_query(url)
-    hint = (
-        "\n\n[提示] 目標網頁不存在或路徑已改版。請優先使用 `search_web` 取得真實存在的網址，"
-        "切勿憑記憶猜測深層文件路徑。"
-    )
     if not fallback_query:
-        return hint
+        return _404_LOCAL_HINT
     try:
         results, err = _search_ddg_snippets(fallback_query, headers, max_results=DEFAULT_WEB_FALLBACK_MAX_RESULTS)
         if not err and results:
             safe_query = escape_external_content_tags(fallback_query)
             wrapped_results = wrap_external_content("\n\n".join(results))
-            return f"\n\n[404 自動退避檢索] 系統已自動以「{safe_query}」搜尋該站點相近頁面：\n\n{wrapped_results}{hint}"
+            return (
+                f"\n\n[404 自動退避檢索] 系統已自動以「{safe_query}」搜尋該站點相近頁面：\n\n"
+                f"{wrapped_results}{_404_LOCAL_HINT}"
+            )
     except OperationCancelled:
         raise
     except Exception as e:
         log.debug("404 fallback search failed: %s", e)
-    return hint
+    return _404_LOCAL_HINT
 
 
 class _MLStripper(HTMLParser):
@@ -538,6 +554,8 @@ def _read_url(url: str, headers: dict) -> str:
             continue
 
         if status == 404:
+            if _should_skip_404_fallback(hostname, ip):
+                return f"[ERROR] 網路操作失敗: HTTP 404{_404_LOCAL_HINT}"
             fallback_block = _format_404_fallback(current_url, headers)
             return f"[ERROR] 網路操作失敗: HTTP 404{fallback_block}"
 

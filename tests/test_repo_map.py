@@ -344,3 +344,48 @@ def test_repo_map_scoped_prune_bounded_cache_and_cwd_key(tmp_path: Path, monkeyp
     for i in range(REPO_MAP_MEMORY_CACHE_MAX_ENTRIES + 5):
         gen.build_repo_map([proj], budget_tokens=200 + i)
     assert len(gen._map_cache) <= REPO_MAP_MEMORY_CACHE_MAX_ENTRIES
+
+
+def test_repo_map_regex_bounded_and_db_error_and_mtime_ns_invalidation(tmp_path: Path) -> None:
+    """CR-003 & CR-008: 長行不觸發回溯、損毀 DB 降級即時解析、亞毫秒等長覆寫使 SQLite 快取失效。"""
+    import os
+    import time
+
+    from pocket_agent.tools.repo_map import _extract_regex_skeleton
+
+    # 1. CR-003: 超長 Java/PHP 無括號修飾詞行快速完成
+    evil_java = "public " + ("static " * 200) + ("Foo " * 200) + "bar;"
+    t0 = time.monotonic()
+    assert _extract_regex_skeleton(evil_java, ".java") == ""
+    assert _extract_regex_skeleton("public static " + "a " * 400 + "function;", ".php") == ""
+    assert (time.monotonic() - t0) < 0.5
+
+    # 2. CR-008: 損毀的 SQLite 資料庫應降級即時解析而不崩潰
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    mod = proj / "mod.py"
+    mod.write_text("def old_fn() -> int:\n    return 1\n", encoding="utf-8")
+
+    corrupt_db = tmp_path / "corrupt_repo_map.db"
+    corrupt_db.write_bytes(b"not a sqlite database at all")
+    gen_corrupt = RepoMapGenerator(db_path=corrupt_db)
+    res_corrupt = gen_corrupt.build_repo_map([proj], budget_tokens=500)
+    assert "def old_fn() -> int: ..." in res_corrupt
+
+    # 3. CR-008: 相同大小、亞毫秒 mtime_ns 變動時 SQLite 快取應重新解析
+    good_db = tmp_path / "ns_repo_map.db"
+    gen = RepoMapGenerator(db_path=good_db)
+    res_v1 = gen.build_repo_map([proj], budget_tokens=500)
+    assert "def old_fn() -> int: ..." in res_v1
+
+    orig_ns = mod.stat().st_mtime_ns
+    new_body = "def new_fn() -> int:\n    return 1\n"
+    assert len(new_body) == len("def old_fn() -> int:\n    return 1\n")
+    mod.write_text(new_body, encoding="utf-8")
+    target_ns = orig_ns + 500_000
+    os.utime(mod, ns=(target_ns, target_ns))
+    if mod.stat().st_mtime_ns != orig_ns:
+        gen2 = RepoMapGenerator(db_path=good_db)
+        res_v2 = gen2.build_repo_map([proj], budget_tokens=500)
+        assert "def new_fn() -> int: ..." in res_v2
+        assert "def old_fn() -> int: ..." not in res_v2

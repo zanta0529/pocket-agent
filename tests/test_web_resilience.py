@@ -372,3 +372,41 @@ def test_web_ddg_parser_html_stripper_allowlist_and_cancel():
     finally:
         current_scope.reset(token)
     assert res_cancel.startswith("[ERROR]") and "操作已取消" in res_cancel
+
+
+def test_web_404_skips_external_fallback_for_allowlisted_or_private_ip():
+    """CR-006: 白名單網域或解析為非公開 IP 時，404 不可將路徑外洩至 DuckDuckGo。"""
+    from pocket_agent.tools.web import _read_url
+
+    with (
+        patch("pocket_agent.tools.web._resolve_public_ip", return_value="10.0.0.10"),
+        patch("pocket_agent.tools.web._fetch_pinned", return_value=(404, {}, b"Not Found", False, False)),
+        patch("pocket_agent.tools.web._search_ddg_snippets") as mock_search,
+    ):
+        res_priv = _read_url("https://github.com/private/repo", headers={})
+    mock_search.assert_not_called()
+    assert res_priv.startswith("[ERROR] 網路操作失敗: HTTP 404")
+    assert "[404 自動退避檢索]" not in res_priv
+
+
+def test_search_ddg_snippets_does_not_retry_httpx_on_timeout():
+    """CR-014: curl_cffi 逾時時應直接回報逾時錯誤，不重複降級 httpx。"""
+    import sys
+    from types import ModuleType
+
+    from pocket_agent.tools.web import _search_ddg_snippets
+
+    fake_c_req = MagicMock()
+    fake_c_req.post.side_effect = TimeoutError("connect timed out")
+    fake_curl = ModuleType("curl_cffi")
+    fake_curl.requests = fake_c_req
+
+    with (
+        patch.dict(sys.modules, {"curl_cffi": fake_curl}),
+        patch("pocket_agent.tools.web.httpx.Client") as mock_httpx,
+    ):
+        results, err = _search_ddg_snippets("query", headers={})
+
+    assert results == []
+    assert err is not None and "逾時" in err
+    mock_httpx.assert_not_called()

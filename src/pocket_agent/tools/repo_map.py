@@ -21,6 +21,7 @@ from pocket_agent.system.config import config
 from pocket_agent.system.constants import (
     DEFAULT_REPO_MAP_BUDGET_TOKENS,
     MAX_FILE_SEARCH_SIZE_BYTES,
+    REPO_MAP_MAX_REGEX_LINE_CHARS,
     REPO_MAP_MAX_SCAN_FILES,
     REPO_MAP_MEMORY_CACHE_MAX_ENTRIES,
     REPO_MAP_PAGERANK_DAMPING,
@@ -95,12 +96,12 @@ _LANG_SKELETON_PATTERNS: tuple[tuple[frozenset[str], tuple[re.Pattern[str], ...]
         _JVM_CS_EXTENSIONS,
         (
             re.compile(
-                r"^\s*(?:public|private|protected|internal|abstract|final|sealed|static|data|open|\s)*"
+                r"^\s*(?:(?:public|private|protected|internal|abstract|final|sealed|static|data|open)\s+)*"
                 r"(?:class|interface|enum|record|struct)\s+[A-Za-z_]\w*(?:<[^>{}]+>)?"
             ),
             re.compile(
-                r"^\s*(?:public|protected|internal|private|static|async|override|virtual|suspend|fun|\s)+"
-                r"(?:[\w.<>\[\]?,\s]+\s+)?[A-Za-z_]\w*\s*\([^;{}]*\)"
+                r"^\s*(?:(?:public|protected|internal|private|static|async|override|virtual|suspend|fun)\s+)+"
+                r"(?:[\w.<>\[\]?,]+\s+)?[A-Za-z_]\w*\s*\([^;{}]*\)"
             ),
         ),
     ),
@@ -122,7 +123,7 @@ _LANG_SKELETON_PATTERNS: tuple[tuple[frozenset[str], tuple[re.Pattern[str], ...]
         _PHP_EXTENSIONS,
         (
             re.compile(r"^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+[A-Za-z_]\w*"),
-            re.compile(r"^\s*(?:public|protected|private|static|\s)*function\s+[A-Za-z_]\w*\s*\([^)]*\)"),
+            re.compile(r"^\s*(?:(?:public|protected|private|static)\s+)*function\s+[A-Za-z_]\w*\s*\([^)]*\)"),
         ),
     ),
 )
@@ -184,8 +185,9 @@ def _extract_regex_skeleton(source: str, suffix: str) -> str:
     for raw_line in source.splitlines():
         if not raw_line.strip():
             continue
+        candidate_line = raw_line[:REPO_MAP_MAX_REGEX_LINE_CHARS]
         for pat in patterns:
-            match = pat.match(raw_line)
+            match = pat.match(candidate_line)
             if match:
                 sig = match.group(0).strip().rstrip("{").strip()
                 if sig and sig not in seen and len(sig) <= 160:
@@ -358,13 +360,20 @@ class RepoMapGenerator:
                         CREATE TABLE IF NOT EXISTS file_ast_cache (
                             path TEXT PRIMARY KEY,
                             mtime REAL,
-                            skeleton TEXT
+                            skeleton TEXT,
+                            mtime_ns INTEGER,
+                            size INTEGER
                         )
                         """
                     )
+                    cols = {row[1] for row in conn.execute("PRAGMA table_info(file_ast_cache)").fetchall()}
+                    if "mtime_ns" not in cols:
+                        conn.execute("ALTER TABLE file_ast_cache ADD COLUMN mtime_ns INTEGER")
+                    if "size" not in cols:
+                        conn.execute("ALTER TABLE file_ast_cache ADD COLUMN size INTEGER")
                     conn.commit()
                 self._initialized_db_path = path
-            except sqlite3.OperationalError as e:
+            except sqlite3.Error as e:
                 log.warning("Repo Map 快取資料庫初始化異常: %s", e)
             return path
 
@@ -395,9 +404,9 @@ class RepoMapGenerator:
         scanned_path_set: set[str],
         *,
         allow_prune: bool,
-    ) -> dict[str, tuple[float, str]]:
+    ) -> dict[str, tuple[float, str, int | None, int | None]]:
         """僅載入並清理本次 root_paths 範圍內的快取列，避免跨專案全表 Path.exists() 掃描。"""
-        db_cache: dict[str, tuple[float, str]] = {}
+        db_cache: dict[str, tuple[float, str, int | None, int | None]] = {}
         stale_paths: list[tuple[str]] = []
         seen_keys: set[str] = set()
 
@@ -406,21 +415,26 @@ class RepoMapGenerator:
                 prefix = str(rp).rstrip("\\/") + os.sep
                 upper = prefix[:-1] + chr(ord(os.sep) + 1)
                 rows = conn.execute(
-                    "SELECT path, mtime, skeleton FROM file_ast_cache WHERE path >= ? AND path < ?",
+                    "SELECT path, mtime, skeleton, mtime_ns, size FROM file_ast_cache WHERE path >= ? AND path < ?",
                     (prefix, upper),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT path, mtime, skeleton FROM file_ast_cache WHERE path = ?",
+                    "SELECT path, mtime, skeleton, mtime_ns, size FROM file_ast_cache WHERE path = ?",
                     (str(rp),),
                 ).fetchall()
 
-            for p_str, mtime, skeleton in rows:
+            for p_str, mtime, skeleton, mtime_ns, size in rows:
                 if p_str in seen_keys:
                     continue
                 seen_keys.add(p_str)
                 if p_str in scanned_path_set:
-                    db_cache[p_str] = (mtime, skeleton)
+                    db_cache[p_str] = (
+                        mtime,
+                        skeleton,
+                        int(mtime_ns) if mtime_ns is not None else None,
+                        int(size) if size is not None else None,
+                    )
                 elif allow_prune:
                     try:
                         p_obj = Path(p_str)
@@ -437,33 +451,56 @@ class RepoMapGenerator:
         self,
         file_path: Path,
         conn: sqlite3.Connection,
-        db_cache: dict[str, tuple[float, str]] | None = None,
+        db_cache: dict[str, tuple[float, str, int | None, int | None]] | None = None,
         current_mtime: float | None = None,
+        current_mtime_ns: int | None = None,
+        current_size: int | None = None,
     ) -> str:
         str_path = str(file_path.resolve())
-        if current_mtime is None:
+        if current_mtime is None or current_mtime_ns is None or current_size is None:
             try:
-                current_mtime = file_path.stat().st_mtime
+                st = file_path.stat()
+                if current_mtime is None:
+                    current_mtime = st.st_mtime
+                if current_mtime_ns is None:
+                    current_mtime_ns = st.st_mtime_ns
+                if current_size is None:
+                    current_size = st.st_size
             except OSError:
                 return ""
 
+        cached_row: tuple[float, str, int | None, int | None] | None = None
         if db_cache is not None and str_path in db_cache:
-            cached_mtime, cached_skeleton = db_cache[str_path]
-            if abs(cached_mtime - current_mtime) < 0.001:
-                return cached_skeleton
+            cached_row = db_cache[str_path]
         else:
-            cursor = conn.execute("SELECT mtime, skeleton FROM file_ast_cache WHERE path = ?", (str_path,))
+            cursor = conn.execute(
+                "SELECT mtime, skeleton, mtime_ns, size FROM file_ast_cache WHERE path = ?",
+                (str_path,),
+            )
             row = cursor.fetchone()
-            if row and abs(row[0] - current_mtime) < 0.001:
-                return row[1]
+            if row is not None:
+                cached_row = (
+                    row[0],
+                    row[1],
+                    int(row[2]) if row[2] is not None else None,
+                    int(row[3]) if row[3] is not None else None,
+                )
+
+        if cached_row is not None:
+            cached_mtime, cached_skeleton, cached_mtime_ns, cached_size = cached_row
+            if cached_mtime_ns is not None and cached_size is not None:
+                if cached_mtime_ns == current_mtime_ns and cached_size == current_size:
+                    return cached_skeleton
+            elif abs(cached_mtime - current_mtime) < 0.001:
+                return cached_skeleton
 
         skeleton = extract_file_skeleton(file_path)
         conn.execute(
-            "INSERT OR REPLACE INTO file_ast_cache (path, mtime, skeleton) VALUES (?, ?, ?)",
-            (str_path, current_mtime, skeleton),
+            "INSERT OR REPLACE INTO file_ast_cache (path, mtime, skeleton, mtime_ns, size) VALUES (?, ?, ?, ?, ?)",
+            (str_path, current_mtime, skeleton, current_mtime_ns, current_size),
         )
         if db_cache is not None:
-            db_cache[str_path] = (current_mtime, skeleton)
+            db_cache[str_path] = (current_mtime, skeleton, current_mtime_ns, current_size)
         return skeleton
 
     def prune_stale_entries(self, *, vacuum: bool = False) -> int:
@@ -483,7 +520,7 @@ class RepoMapGenerator:
                 self._map_cache.clear()
                 log.info("Repo Map 已清除 %d 筆孤兒快取紀錄", deleted)
                 return deleted
-            except sqlite3.OperationalError as e:
+            except sqlite3.Error as e:
                 log.warning("Repo Map 孤兒快取清理失敗: %s", e)
                 return 0
 
@@ -585,6 +622,7 @@ class RepoMapGenerator:
 
         filtered_files.sort(key=file_rank)
         file_mtimes: list[tuple[Path, float]] = [(sf.path, sf.mtime) for sf in filtered_files]
+        sf_stats: dict[Path, tuple[int | None, int]] = {sf.path: (sf.mtime_ns, sf.size) for sf in filtered_files}
         scanned_path_set = {str(sf.path) for sf in scanned_files}
 
         with self._lock:
@@ -612,10 +650,12 @@ class RepoMapGenerator:
                             conn,
                             db_cache=db_cache,
                             current_mtime=mt,
+                            current_mtime_ns=sf_stats[f][0],
+                            current_size=sf_stats[f][1],
                         ),
                     )
                     conn.commit()
-            except sqlite3.OperationalError as e:
+            except sqlite3.Error as e:
                 log.warning("Repo Map 快取存取失敗，使用即時解析: %s", e)
                 result_map = self._collect_blocks_within_budget(
                     file_mtimes,

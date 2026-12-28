@@ -2,6 +2,8 @@ import contextlib
 import io
 import logging
 import re
+import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -62,13 +64,23 @@ def is_document_tool(name: str) -> bool:
     return any(tool["name"] == name for tool in DOCUMENT_TOOLS)
 
 
-def _import_pymupdf4llm():
-    """靜音匯入 pymupdf4llm，避免啟動建議訊息寫入終端機 stdout/stderr。"""
-    sink = io.StringIO()
-    with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-        import pymupdf4llm  # type: ignore
+_PYMUPDF4LLM_LOCK = threading.Lock()
 
-    return pymupdf4llm
+
+def _import_pymupdf4llm():
+    """單次安全靜音匯入 pymupdf4llm，避免平行執行緒交錯改寫全域 stdout/stderr。"""
+    cached = sys.modules.get("pymupdf4llm")
+    if cached is not None:
+        return cached
+    with _PYMUPDF4LLM_LOCK:
+        cached = sys.modules.get("pymupdf4llm")
+        if cached is not None:
+            return cached
+        sink = io.StringIO()
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            import pymupdf4llm  # type: ignore
+
+        return pymupdf4llm
 
 
 def _coerce_optional_int(raw: object, name: str, *, min_value: int) -> int | None:

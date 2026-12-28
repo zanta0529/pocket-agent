@@ -860,3 +860,180 @@ def test_fs_write_validation_read_args_and_schema_name(tmp_path: Path):
 
     res_oob = call_fs_tool("read_file", {"path": str(target), "start_line": 99}, None, ws)
     assert "超出檔案總行數" in res_oob
+
+
+def test_replace_content_bounds_bom_size_and_line_ending_sniff(tmp_path: Path, monkeypatch) -> None:
+    """CR-004 & CR-005: BOM 檔首行替換、大檔阻擋、有界取樣、無效行號範圍與遠端越界不擴展全檔。"""
+    from unittest.mock import patch
+
+    from pocket_agent.system.constants import LINE_ENDING_SNIFF_BYTES, MAX_READ_FILE_BYTES
+    from pocket_agent.tools import fs as fs_mod
+
+    monkeypatch.chdir(tmp_path)
+    ws = [str(tmp_path)]
+
+    # 1. CR-004: _detect_line_ending 只讀取有界樣本
+    sample = tmp_path / "eol.txt"
+    sample.write_bytes(b"a\nb\n" * 10)
+    read_sizes: list[int] = []
+    real_open = Path.open
+
+    def _spy_open(self, mode="r", *a, **kw):
+        fh = real_open(self, mode, *a, **kw)
+        if self == sample and mode == "rb":
+            orig_read = fh.read
+
+            def _read(size=-1):
+                read_sizes.append(size)
+                return orig_read(size)
+
+            fh.read = _read
+        return fh
+
+    with patch.object(Path, "open", _spy_open):
+        assert fs_mod._detect_line_ending(sample) == "\n"
+    assert read_sizes == [LINE_ENDING_SNIFF_BYTES]
+
+    # 2. CR-004: UTF-8 BOM 首行可精確替換且保留 BOM
+    bom_file = tmp_path / "bom.py"
+    bom_file.write_bytes("\ufefffirst = 1\nsecond = 2\n".encode("utf-8"))
+    res_bom = call_fs_tool(
+        "replace_file_content",
+        {"path": str(bom_file), "target": "first = 1", "replacement": "first = 9"},
+        on_confirm=lambda _m: True,
+        workspace_dirs=ws,
+    )
+    assert res_bom.startswith("[SUCCESS]")
+    assert bom_file.read_bytes() == "\ufefffirst = 9\nsecond = 2\n".encode("utf-8")
+
+    # 3. CR-004: replace_file_content 拒絕超過 MAX_READ_FILE_BYTES 的大檔
+    real_stat = Path.stat
+
+    class _FakeBigStat:
+        st_size = MAX_READ_FILE_BYTES + 1
+        st_mtime = 0.0
+        st_mode = 0o100644
+
+    with patch.object(
+        Path,
+        "stat",
+        lambda self, *a, **kw: _FakeBigStat() if self == bom_file else real_stat(self, *a, **kw),
+    ):
+        res_big = call_fs_tool(
+            "replace_file_content",
+            {"path": str(bom_file), "target": "first = 9", "replacement": "first = 0"},
+            on_confirm=lambda _m: True,
+            workspace_dirs=ws,
+        )
+    assert res_big.startswith("[ERROR]") and "MB" in res_big
+
+    # 4. CR-005: 拒絕倒置／布林行號範圍與字串 allow_multiple；遠端越界不可自動擴展至整檔
+    short_file = tmp_path / "short.py"
+    short_file.write_text("line1 = 1\nline2 = 2\nline3 = 3\n", encoding="utf-8")
+    assert call_fs_tool(
+        "replace_file_content",
+        {"path": str(short_file), "target": "line1 = 1", "replacement": "x", "start_line": 3, "end_line": 1},
+        on_confirm=lambda _m: True,
+        workspace_dirs=ws,
+    ).startswith("[ERROR]")
+    assert call_fs_tool(
+        "replace_file_content",
+        {"path": str(short_file), "target": "line1 = 1", "replacement": "x", "start_line": True},
+        on_confirm=lambda _m: True,
+        workspace_dirs=ws,
+    ).startswith("[ERROR]")
+    assert call_fs_tool(
+        "replace_file_content",
+        {"path": str(short_file), "target": "line1 = 1", "replacement": "x", "allow_multiple": "false"},
+        on_confirm=lambda _m: True,
+        workspace_dirs=ws,
+    ).startswith("[ERROR]")
+
+    res_far = call_fs_tool(
+        "replace_file_content",
+        {"path": str(short_file), "target": "line1 = 1", "replacement": "CHANGED", "start_line": 50, "end_line": 60},
+        on_confirm=lambda _m: True,
+        workspace_dirs=ws,
+    )
+    assert res_far.startswith("[TARGET_NOT_FOUND]")
+    assert "50-60" in res_far
+    assert "line1 = 1" in short_file.read_text(encoding="utf-8")
+
+
+def test_edit_recovery_detects_crlf_lf_and_scratch_blocks_win_unsafe(tmp_path: Path, monkeypatch) -> None:
+    """CR-007 & CR-009: Edit Recovery 正確識別 CRLF/LF 差異；write_scratch_note 阻擋 Windows 危險路徑。"""
+    from pocket_agent.tools.edit_recovery import build_edit_recovery
+    from pocket_agent.tools.fs import _resolve_scratch_note_path
+
+    # CR-009: CRLF vs LF
+    content_crlf = "alpha_identifier = 100\r\nbeta_identifier = 200\r\n"
+    search_lf = "alpha_identifier = 100\nbeta_identifier = 200"
+    payload = build_edit_recovery(content_crlf, search_lf)
+    assert payload.status == "candidate_found"
+    assert payload.candidates[0].match_kind == "line_endings"
+    assert "line_endings_crlf_lf" in payload.candidates[0].differences
+
+    # CR-007: scratch note blocks ADS / reserved device / trailing dot
+    monkeypatch.setattr("pocket_agent.tools.fs_security.os.name", "nt")
+    for bad in ("note.md:stream", "CON.md", "note."):
+        try:
+            _resolve_scratch_note_path(bad)
+            raise AssertionError(f"Expected ValueError for {bad!r}")
+        except ValueError:
+            pass
+
+
+def test_fs_backup_normcase_truncation_and_partial_restore_resilience(tmp_path: Path, monkeypatch) -> None:
+    """CR-013: TurnSnapshot 去重不分大小寫、長檔名備份截斷不失敗、單檔 OSError 不中斷其餘還原。"""
+    from unittest.mock import patch
+
+    from pocket_agent.tools import fs_backup
+
+    fake_user = tmp_path / "user"
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: fake_user)
+
+    # 1. 長檔名截斷保留副檔名（避開 Windows tmp_path 完整路徑觸發 MAX_PATH 260 限制）
+    truncated_leaf = fs_backup._truncate_backup_leaf("a" * 240 + ".txt", ".txt")
+    assert len(truncated_leaf) == fs_backup.BACKUP_FILENAME_MAX_NAME_CHARS
+    assert truncated_leaf.endswith(".txt")
+
+    sample_file = tmp_path / "very_long_sample_filename_for_backup_truncation.txt"
+    sample_file.write_text("hello", encoding="utf-8")
+    with monkeypatch.context() as m:
+        m.setattr(fs_backup, "BACKUP_FILENAME_MAX_NAME_CHARS", 24)
+        bk = fs_backup.backup_file(sample_file)
+    assert bk is not None and bk.is_file()
+    assert bk.name.endswith(".txt")
+    # 備份前綴格式為 YYYYMMDD_HHMMSS_<8 hex>_<8 hex>_ (共 34 字元)
+    assert len(bk.name) <= 34 + 24
+
+    # 2. TurnSnapshot 在 Windows 下對大小寫差異去重
+    monkeypatch.setattr(fs_backup.os.path, "normcase", lambda s: s.lower())
+    snap = fs_backup.TurnSnapshot(turn_id="t1", prompt_preview="p", history_index=0)
+    snap.record_file_once(tmp_path / "Foo.txt", existed_before=False, backup_path=None)
+    snap.record_file_once(tmp_path / "foo.txt", existed_before=True, backup_path=bk)
+    assert len(snap.file_changes) == 1
+    assert snap.file_changes[0].existed_before is False
+
+    # 3. restore_turn_files 遭遇單檔 OSError 時繼續還原其他檔案
+    f_bad = tmp_path / "bad.txt"
+    f_good = tmp_path / "good.txt"
+    f_bad.write_text("new_bad", encoding="utf-8")
+    f_good.write_text("new_good", encoding="utf-8")
+    bk_good = fs_backup.backup_file(f_good)
+    f_good.write_text("modified_good", encoding="utf-8")
+    records = [
+        fs_backup.TurnFileRecord(path=str(f_bad), existed_before=True, backup_path=str(bk)),
+        fs_backup.TurnFileRecord(path=str(f_good), existed_before=True, backup_path=str(bk_good)),
+    ]
+    real_copy2 = fs_backup.shutil.copy2
+
+    def _flaky_copy2(src, dst):
+        if Path(dst) == f_bad:
+            raise PermissionError("locked")
+        return real_copy2(src, dst)
+
+    with patch.object(fs_backup.shutil, "copy2", side_effect=_flaky_copy2):
+        restored, _ = fs_backup.restore_turn_files(records)
+    assert str(f_good) in restored
+    assert f_good.read_text(encoding="utf-8") == "new_good"

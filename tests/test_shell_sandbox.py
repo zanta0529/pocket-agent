@@ -795,3 +795,30 @@ def test_shell_confirm_panel_multiline_bullet_layout(tmp_path):
     assert "預計執行：[高風險 Git 操作警示：" not in caution_text
     assert "[高風險 Git 操作警示：" in caution_text
     assert "  • 執行方式：Windows Low-IL 核心唯讀沙盒" in caution_text
+
+
+def test_shell_decode_truncated_cp950_and_attach_failure_cleanup(tmp_path):
+    """CR-011: 截斷的 CP950 多位元組輸出不變成亂碼；attach 失敗時終止程序並清理 Docker 容器。"""
+    from pocket_agent.tools import shell as shell_mod
+
+    raw_cp950 = "繁體中文測試".encode("cp950")
+    truncated_cp950 = raw_cp950[:-1]
+    with patch.object(shell_mod, "_decode_candidates", return_value=("utf-8-sig", "cp950")):
+        decoded = shell_mod._decode(truncated_cp950, truncated=True)
+    assert decoded == "繁體中文測"
+
+    mock_proc = MagicMock()
+    mock_proc.stdout = io.BytesIO(b"")
+    mock_strategy = MagicMock()
+    mock_strategy.attach.side_effect = RuntimeError("attach boom")
+    with (
+        patch.dict(os.environ, {"USE_SANDBOX": "docker"}),
+        patch("pocket_agent.tools.shell.subprocess.Popen", return_value=mock_proc),
+        patch("pocket_agent.tools.shell._create_containment_strategy", return_value=mock_strategy),
+        patch("pocket_agent.tools.shell._cleanup_sandbox_container", return_value=True) as mock_rm,
+    ):
+        res = call_shell_tool("run_command", {"command": "echo hi", "cwd": str(tmp_path)}, confirm=lambda _: True)
+    assert res.startswith("[ERROR]") and "attach boom" in res
+    mock_proc.kill.assert_called_once()
+    mock_strategy.cleanup.assert_called_once()
+    mock_rm.assert_called_once_with(mock_proc)

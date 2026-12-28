@@ -728,6 +728,7 @@ def search_files_in_targets(
             valid_targets,
             query,
             read_text_file_safe,
+            allow_prune=not scan_truncated,
         )
         if fts_candidates is not None:
             if file_pattern:

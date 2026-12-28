@@ -104,14 +104,14 @@ def _classify_candidate(
     normalized_match: bool,
 ) -> tuple[str, tuple[str, ...]]:
     diffs: list[str] = []
-    has_crlf_diff = any(line.endswith("\r") for line in raw_actual_lines) != any(
-        line.endswith("\r") for line in raw_search_lines
+    has_crlf_diff = any(line.endswith(("\r\n", "\r")) for line in raw_actual_lines) != any(
+        line.endswith(("\r\n", "\r")) for line in raw_search_lines
     )
     if has_crlf_diff:
         diffs.append("line_endings_crlf_lf")
 
-    actual_nonblank = [line.rstrip("\r") for line in raw_actual_lines if line.strip()]
-    search_nonblank = [line.rstrip("\r") for line in raw_search_lines if line.strip()]
+    actual_nonblank = [line.rstrip("\r\n") for line in raw_actual_lines if line.strip()]
+    search_nonblank = [line.rstrip("\r\n") for line in raw_search_lines if line.strip()]
     if len(raw_actual_lines) != len(raw_search_lines) or len(actual_nonblank) != len(raw_actual_lines):
         diffs.append("blank_lines_differ")
 
@@ -148,8 +148,10 @@ def build_edit_recovery(file_content: str, target_str: str) -> EditRecoveryPaylo
     if len(_SIGNAL_RE.findall(target_str)) < EDIT_RECOVERY_MIN_SIGNAL_CHARS:
         return EditRecoveryPayload(status="no_candidate", candidates=(), next_action=default_action)
 
-    raw_lines = file_content.splitlines()
-    search_lines = target_str.splitlines()
+    raw_lines_keepends = file_content.splitlines(keepends=True)
+    search_lines_keepends = target_str.splitlines(keepends=True)
+    raw_lines = [line.rstrip("\r\n") for line in raw_lines_keepends]
+    search_lines = [line.rstrip("\r\n") for line in search_lines_keepends]
     wanted = [line.strip() for line in search_lines if line.strip()]
     if not wanted:
         return EditRecoveryPayload(status="no_candidate", candidates=(), next_action=default_action)
@@ -203,10 +205,15 @@ def build_edit_recovery(file_content: str, target_str: str) -> EditRecoveryPaylo
 
         first_idx = nonblank[start][0]
         last_idx = nonblank[start + win_len - 1][0]
+        span_lines_keepends = raw_lines_keepends[first_idx : last_idx + 1]
         span_lines = raw_lines[first_idx : last_idx + 1]
-        match_kind, diffs = _classify_candidate(span_lines, search_lines, normalized_match=normalized_match)
+        match_kind, diffs = _classify_candidate(
+            span_lines_keepends,
+            search_lines_keepends,
+            normalized_match=normalized_match,
+        )
         too_tall = len(span_lines) > EDIT_RECOVERY_MAX_SEARCH_LINES
-        actual_text = None if too_tall else "\n".join(line.rstrip("\r") for line in span_lines)
+        actual_text = None if too_tall else "\n".join(span_lines)
         ranked.append(
             (
                 avg_score,
