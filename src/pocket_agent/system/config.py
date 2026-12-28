@@ -26,6 +26,7 @@ from pocket_agent.system.constants import (
     DEFAULT_HOUSEKEEPING_MAX_FILES,
     DEFAULT_HOUSEKEEPING_MAX_SIZE_MB,
     DEFAULT_HOUSEKEEPING_TTL_DAYS,
+    DEFAULT_HTTP2_ENABLED,
     DEFAULT_LOCAL_JOB_ACTIVE_PROCESSES,
     DEFAULT_LOCAL_JOB_MEMORY_MB,
     DEFAULT_LOCAL_JOB_UI_RESTRICTIONS,
@@ -133,6 +134,7 @@ DEFAULT_CONFIG = {
         "read_file_lines": DEFAULT_READ_FILE_LINES,
         "cli_timeout_sec": DEFAULT_CLI_TIMEOUT_SEC,
         "stream_idle_timeout_sec": None,
+        "http2": DEFAULT_HTTP2_ENABLED,
         "spillover_threshold_chars": None,
         "spillover_head_chars": DEFAULT_SPILLOVER_HEAD_CHARS,
         "spillover_tail_chars": DEFAULT_SPILLOVER_TAIL_CHARS,
@@ -273,6 +275,7 @@ class EnvConfigProvider(ConfigProvider):
         "system.read_file_lines": "POCKET_AGENT_READ_FILE_LINES",
         "system.cli_timeout_sec": "POCKET_AGENT_CLI_TIMEOUT_SEC",
         "system.stream_idle_timeout_sec": "POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC",
+        "system.http2": "POCKET_AGENT_HTTP2",
         "system.repo_map_budget": "POCKET_AGENT_REPO_MAP_BUDGET",
         "system.housekeeping_enabled": "POCKET_AGENT_HOUSEKEEPING_ENABLED",
         "system.housekeeping_ttl_days": "POCKET_AGENT_HOUSEKEEPING_TTL_DAYS",
@@ -775,6 +778,17 @@ def resolve_stream_timeout_sec(default: float, *, config_mgr: ConfigManager | No
     if configured is not None:
         return configured
     return float(default)
+
+
+def is_http2_enabled(config_mgr: ConfigManager | None = None) -> bool:
+    """讀取是否啟用 LLM HTTP/2 連線；預設 False，嚴格解析布林值。"""
+    mgr = config_mgr or config
+    raw = mgr.get("system.http2", DEFAULT_HTTP2_ENABLED)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return False
 
 
 def get_active_isolated_sandbox_mode(

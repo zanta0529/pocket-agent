@@ -5,7 +5,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from pocket_agent.system.config import config, resolve_stream_timeout_sec
-from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
+from pocket_agent.system.constants import DEFAULT_SDK_MAX_RETRIES, DEFAULT_STREAM_READ_TIMEOUT_SEC
 from pocket_agent.system.providers.base import BaseProvider
 
 log = logging.getLogger("pocket-agent")
@@ -46,6 +46,7 @@ class OllamaCloudProvider(BaseProvider):
             default_headers={},
             http_client=http_client,
             timeout=timeout,
+            max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
     def fetch_models(self) -> List[str]:

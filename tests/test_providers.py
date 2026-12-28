@@ -601,6 +601,7 @@ def test_explicit_ollama_client_uses_config_or_env_fallback(use_config_override:
         default_headers={},
         http_client=http.return_value,
         timeout=ANY,
+        max_retries=0,
     )
     assert result is client.return_value
 
@@ -624,6 +625,7 @@ def test_explicit_openai_client_preserves_headers():
                 "chatgpt-account-id": "mock-account",
             },
             timeout=ANY,
+            max_retries=0,
         )
         assert isinstance(client.call_args.kwargs["http_client"], httpx.AsyncClient)
 
@@ -654,6 +656,7 @@ def test_openai_compatible_providers_instantiate_real_async_openai_client(provid
         assert isinstance(client, AsyncOpenAI)
         assert isinstance(client.timeout, OpenAITimeout)
         assert client.timeout.read == DEFAULT_STREAM_READ_TIMEOUT_SEC
+        assert client.max_retries == 0
     finally:
         asyncio.run(client.close())
 
@@ -856,3 +859,110 @@ def test_openrouter_fetch_models_prioritizes_free_models_preserving_order():
         "openai/gpt-4o",
         "anthropic/claude-sonnet-4",
     ]
+
+
+def test_is_http2_enabled_parsing_and_env(monkeypatch):
+    """驗證 system.http2 嚴格布林解析與 POCKET_AGENT_HTTP2 環境變數覆寫。"""
+    from pocket_agent.system.config import is_http2_enabled
+
+    with patch.object(config, "get", return_value=None):
+        assert is_http2_enabled() is False
+
+    for false_val in (False, "false", "0", "no", "off", "openai", "", 1):
+        with patch.object(config, "get", return_value=false_val):
+            assert is_http2_enabled() is False
+
+    for true_val in (True, "true", "TRUE", "1", "yes", "on", " True "):
+        with patch.object(config, "get", return_value=true_val):
+            assert is_http2_enabled() is True
+
+    monkeypatch.setenv("POCKET_AGENT_HTTP2", "true")
+    assert EnvConfigProvider().get("system.http2") == "true"
+    assert is_http2_enabled() is True
+
+
+def test_build_async_http_client_http2_toggle_fallback_and_keepalive_proxy(monkeypatch):
+    """驗證預設 HTTP/1.1、可切換 HTTP/2、缺 h2 安全回退，以及保留代理與 TCP Keep-Alive。"""
+    import socket
+
+    timeout = httpx.Timeout(timeout=120.0, connect=10.0, read=120.0)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.internal:8080")
+
+    with patch("pocket_agent.system.providers.base.is_http2_enabled", return_value=False):
+        c_h1 = BaseProvider.build_async_http_client(timeout)
+    with (
+        patch("pocket_agent.system.providers.base.is_http2_enabled", return_value=True),
+        patch("pocket_agent.system.providers.base.importlib.util.find_spec", return_value=object()),
+    ):
+        c_h2 = BaseProvider.build_async_http_client(timeout)
+    with (
+        patch("pocket_agent.system.providers.base.is_http2_enabled", return_value=True),
+        patch("pocket_agent.system.providers.base.importlib.util.find_spec", return_value=None),
+    ):
+        c_fallback = BaseProvider.build_async_http_client(timeout)
+
+    try:
+        assert isinstance(c_h1, httpx.AsyncClient)
+        assert c_h1._transport._pool._http2 is False
+        assert c_h2._transport._pool._http2 is True
+        assert c_fallback._transport._pool._http2 is False
+
+        proxy_transports = [t for t in c_h1._mounts.values() if t is not None]
+        assert len(proxy_transports) >= 1
+        expected_opt = (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        assert expected_opt in (c_h1._transport._pool._socket_options or ())
+        for p_transport in proxy_transports:
+            assert expected_opt in (p_transport._pool._socket_options or ())
+    finally:
+        for client in (c_h1, c_h2, c_fallback):
+            asyncio.run(client.aclose())
+
+
+def test_remaining_providers_disable_sdk_retries():
+    """驗證非 OpenAICompatibleProvider 子類與自訂 Client 建置皆設 max_retries=0。"""
+    from pocket_agent.system.providers.github_copilot_provider import GitHubCopilotProvider
+    from pocket_agent.system.providers.ollama_cloud import OllamaCloudProvider
+    from pocket_agent.system.providers.openai_provider import OpenAIProvider
+    from pocket_agent.system.providers.openai_siwc_provider import OpenAISiwcProvider
+    from pocket_agent.system.providers.openrouter import OpenRouterProvider
+
+    mapping = {
+        "providers.openrouter.base_url": "https://openrouter.ai/api/v1",
+        "providers.openrouter.api_key": "or-key",
+        "providers.ollama_cloud.base_url": "https://ollama.com/v1",
+        "providers.ollama_cloud.api_key": "oc-key",
+        "providers.azure.endpoint": "https://my-res.openai.azure.com",
+        "providers.azure.api_key": "az-key",
+        "providers.azure.api_version": "",
+        "providers.openai_compatible.base_url": "http://127.0.0.1:1234/v1",
+        "providers.openai_compatible.api_key": "",
+    }
+    clients = []
+    with (
+        patch("pocket_agent.system.config.config.get", side_effect=lambda k, d=None: mapping.get(k, d)),
+        patch("pocket_agent.system.auth.get_access_token", return_value="codex-tok"),
+        patch("pocket_agent.system.auth._extract_account_id", return_value="acc-1"),
+        patch("pocket_agent.system.siwc.get_access_token", return_value="siwc-tok"),
+        patch(
+            "pocket_agent.system.providers.github_copilot_provider.get_copilot_api_credentials",
+            return_value=("cp-tok", "https://api.githubcopilot.com"),
+        ),
+        patch("pocket_agent.system.providers.github_copilot_provider.fetch_copilot_model_catalog"),
+    ):
+        clients.extend(
+            [
+                OpenAIProvider().get_client(),
+                OpenAISiwcProvider().get_client(),
+                GitHubCopilotProvider().get_client(),
+                OpenRouterProvider().get_client(),
+                AzureOpenAIProvider().get_client(),
+                OllamaCloudProvider().get_client(),
+                OpenAICompatibleCustomProvider().get_client(),
+            ]
+        )
+    try:
+        for client in clients:
+            assert client.max_retries == 0
+    finally:
+        for client in clients:
+            asyncio.run(client.close())

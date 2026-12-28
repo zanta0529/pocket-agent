@@ -11,6 +11,7 @@ from rich.prompt import Confirm
 from pocket_agent.system.config import AuthException, RequireMasterPasswordException, resolve_stream_timeout_sec
 from pocket_agent.system.constants import (
     DEFAULT_NETWORK_TIMEOUT_SEC,
+    DEFAULT_SDK_MAX_RETRIES,
     DEFAULT_STREAM_READ_TIMEOUT_SEC,
     GITHUB_COPILOT_AUTO_MODEL,
     MAX_STREAM_READ_TIMEOUT_SEC,
@@ -98,6 +99,7 @@ class GitHubCopilotProvider(BaseProvider):
                 connect=DEFAULT_NETWORK_TIMEOUT_SEC,
                 read=read_timeout,
             ),
+            max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
     def fetch_models(self) -> List[str]:

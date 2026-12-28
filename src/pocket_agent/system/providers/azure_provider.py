@@ -10,6 +10,7 @@ from openai import AsyncAzureOpenAI as _DefaultAsyncAzureOpenAI
 from openai import AsyncOpenAI as _DefaultAsyncOpenAI
 
 from pocket_agent.system.config import MissingKeyException, config, resolve_stream_timeout_sec
+from pocket_agent.system.constants import DEFAULT_SDK_MAX_RETRIES
 from pocket_agent.system.i18n import t
 from pocket_agent.system.providers.base import OpenAICompatibleProvider
 
@@ -114,6 +115,7 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
                 api_version=api_version,
                 http_client=http_client,
                 timeout=timeout,
+                max_retries=DEFAULT_SDK_MAX_RETRIES,
             )
 
         v1_base_url = _normalize_v1_base_url(endpoint)
@@ -123,6 +125,7 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
             base_url=v1_base_url,
             http_client=http_client,
             timeout=timeout,
+            max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
     def fetch_models(self) -> List[str]:

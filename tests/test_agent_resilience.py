@@ -984,3 +984,71 @@ def test_agent_run_loop_uses_resolved_stream_idle_timeout(monkeypatch):
     assert len(resolve_calls) == 1
     assert resolve_calls[0][0] == "high"
     assert recorded_timeouts == [300.0]
+
+
+def test_format_error_summary_expands_cause_chain():
+    """format_error_summary 應展開 __cause__ 鏈，且 OpenRouterEngine 非 JSON 錯誤亦沿用。"""
+    import httpx
+    from openai import APIConnectionError
+
+    from pocket_agent.engines.openrouter_engine import OpenRouterEngine
+
+    base_engine = BaseEngine(client=MagicMock(), model="gpt-6.3-astra")
+    or_engine = OpenRouterEngine(client=MagicMock(), model="openai/gpt-5")
+
+    plain_exc = RuntimeError("simple failure")
+    assert base_engine.format_error_summary(plain_exc) == "simple failure"
+
+    req = httpx.Request("POST", "https://chatgpt.com/backend-api/codex/responses")
+    root = RuntimeError("socket reset by peer")
+    proto = httpx.RemoteProtocolError("Server disconnected without sending a response.")
+    proto.__cause__ = root
+    conn_exc = APIConnectionError(request=req)
+    conn_exc.__cause__ = proto
+
+    summary = base_engine.format_error_summary(conn_exc)
+    assert "Connection error." in summary
+    assert "caused by RemoteProtocolError: Server disconnected without sending a response." in summary
+    assert "<- RuntimeError: socket reset by peer" in summary
+    assert or_engine.format_error_summary(conn_exc) == summary
+
+
+def test_round_limit_notice_not_duplicated_on_stream_retry(monkeypatch):
+    """最後一輪遭遇串流重試時，輪次上限通知僅應注入一次且工具清單維持清空。"""
+
+    def _round_fn(round_no, _items, _inst, _tools):
+        if round_no == 1:
+            return [
+                EventToolCallStart("c1", "read_file"),
+                EventToolCallDone("c1", "read_file", '{"path": "a.txt"}'),
+            ]
+        if round_no == 2:
+            raise ConnectionError("transient disconnect")
+        return [EventText("最終收斂摘要。")]
+
+    engine = _ScriptedEngine(_round_fn, model="gpt-6.3-astra")
+    mock_mcp = MagicMock()
+    mock_mcp.openai_tools.return_value = []
+    monkeypatch.setattr("pocket_agent.core.agent.call_fs_tool", lambda *args, **kwargs: "file ok")
+
+    agent = Agent(
+        client=MagicMock(),
+        mcp=mock_mcp,
+        model="gpt-6.3-astra",
+        max_tool_rounds=2,
+        provider="openai",
+    )
+    agent.stream_retry_base_sec = 0.0
+    monkeypatch.setattr(Agent, "engine", property(lambda self: engine))
+
+    _thinking, reply, _usage = asyncio.run(agent.chat("檢視專案"))
+    assert reply == "最終收斂摘要。"
+    assert engine.call_count == 3
+    assert engine.received_tools[1] == []
+    assert engine.received_tools[2] == []
+    limit_notices = [
+        m
+        for m in engine.received_messages[2]
+        if isinstance(m, dict) and "[系統通知] 本階段已達工具呼叫輪次上限" in str(m.get("content", ""))
+    ]
+    assert len(limit_notices) == 1

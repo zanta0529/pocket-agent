@@ -10,7 +10,7 @@ import httpx
 from openai import AsyncOpenAI as _DefaultAsyncOpenAI
 
 from pocket_agent.system.config import MissingKeyException, config, resolve_stream_timeout_sec
-from pocket_agent.system.constants import DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC
+from pocket_agent.system.constants import DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC, DEFAULT_SDK_MAX_RETRIES
 from pocket_agent.system.i18n import t
 from pocket_agent.system.providers.base import OpenAICompatibleProvider
 
@@ -106,6 +106,7 @@ class OpenAICompatibleCustomProvider(OpenAICompatibleProvider):
             base_url=base_url,
             http_client=http_client,
             timeout=timeout,
+            max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
     def fetch_models(self) -> List[str]:

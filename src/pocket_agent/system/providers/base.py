@@ -1,15 +1,101 @@
+import functools
 import importlib.util
 import logging
+import socket
 from abc import ABC, abstractmethod
 from typing import Any, List
 from urllib.parse import urlparse
 
 import httpx
 
-from pocket_agent.system.config import resolve_stream_timeout_sec
-from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC
+from pocket_agent.system.config import is_http2_enabled, resolve_stream_timeout_sec
+from pocket_agent.system.constants import (
+    DEFAULT_SDK_MAX_RETRIES,
+    DEFAULT_STREAM_READ_TIMEOUT_SEC,
+    TCP_KEEPALIVE_COUNT,
+    TCP_KEEPALIVE_IDLE_SEC,
+    TCP_KEEPALIVE_INTERVAL_SEC,
+)
 
 log = logging.getLogger("pocket-agent")
+
+
+@functools.lru_cache(maxsize=1)
+def _tcp_keepalive_socket_options() -> tuple[tuple[int, int, int], ...]:
+    """探測並回傳目前作業系統支援的 TCP Keep-Alive socket 選項。"""
+    candidates: list[tuple[int, int, int]] = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    if hasattr(socket, "TCP_KEEPIDLE"):
+        candidates.append((socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, TCP_KEEPALIVE_IDLE_SEC))
+    elif hasattr(socket, "TCP_KEEPALIVE"):
+        candidates.append((socket.IPPROTO_TCP, socket.TCP_KEEPALIVE, TCP_KEEPALIVE_IDLE_SEC))
+    if hasattr(socket, "TCP_KEEPINTVL"):
+        candidates.append((socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, TCP_KEEPALIVE_INTERVAL_SEC))
+    if hasattr(socket, "TCP_KEEPCNT"):
+        candidates.append((socket.IPPROTO_TCP, socket.TCP_KEEPCNT, TCP_KEEPALIVE_COUNT))
+
+    supported: list[tuple[int, int, int]] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            for level, optname, value in candidates:
+                try:
+                    probe.setsockopt(level, optname, value)
+                    supported.append((level, optname, value))
+                except OSError:
+                    continue
+    except OSError:
+        return ()
+    return tuple(supported)
+
+
+class _KeepAliveAsyncClient(httpx.AsyncClient):
+    """為直連與 Proxy Transport 同步注入 TCP Keep-Alive，保留 trust_env 代理設定。"""
+
+    def __init__(self, *args: Any, socket_options: Any = None, **kwargs: Any) -> None:
+        self._socket_options = tuple(socket_options) if socket_options else None
+        super().__init__(*args, **kwargs)
+
+    def _init_transport(
+        self,
+        verify: Any = True,
+        cert: Any = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: httpx.Limits = httpx.Limits(),
+        transport: Any = None,
+    ) -> Any:
+        if transport is not None:
+            return transport
+        return httpx.AsyncHTTPTransport(
+            verify=verify,
+            cert=cert,
+            trust_env=trust_env,
+            http1=http1,
+            http2=http2,
+            limits=limits,
+            socket_options=self._socket_options,
+        )
+
+    def _init_proxy_transport(
+        self,
+        proxy: httpx.Proxy,
+        verify: Any = True,
+        cert: Any = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: httpx.Limits = httpx.Limits(),
+    ) -> Any:
+        return httpx.AsyncHTTPTransport(
+            verify=verify,
+            cert=cert,
+            trust_env=trust_env,
+            http1=http1,
+            http2=http2,
+            limits=limits,
+            proxy=proxy,
+            socket_options=self._socket_options,
+        )
 
 
 class BaseProvider(ABC):
@@ -218,11 +304,26 @@ class BaseProvider(ABC):
             console.print(f"[red]{t('provider_setup.invalid_base_url')}[/red]")
 
     @staticmethod
-    def build_async_http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
-        """建立具備連線池與可選 HTTP/2 支援的共用非同步 HTTP Client。"""
-        has_h2 = importlib.util.find_spec("h2") is not None
+    def build_async_http_client(
+        timeout: httpx.Timeout,
+        *,
+        trust_env: bool = True,
+        http2: bool | None = None,
+    ) -> httpx.AsyncClient:
+        """建立具備連線池、TCP Keep-Alive 與可選 HTTP/2 支援的共用非同步 HTTP Client。"""
+        want_h2 = is_http2_enabled() if http2 is None else bool(http2)
+        use_h2 = want_h2
+        if want_h2 and importlib.util.find_spec("h2") is None:
+            log.warning("已啟用 system.http2，但環境未安裝 h2 套件，自動回退 HTTP/1.1。")
+            use_h2 = False
         limits = httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=60.0)
-        return httpx.AsyncClient(timeout=timeout, limits=limits, http2=has_h2)
+        return _KeepAliveAsyncClient(
+            timeout=timeout,
+            limits=limits,
+            http2=use_h2,
+            trust_env=trust_env,
+            socket_options=_tcp_keepalive_socket_options(),
+        )
 
     @staticmethod
     def build_sdk_timeout(
@@ -355,6 +456,7 @@ class OpenAICompatibleProvider(BaseProvider):
             "api_key": api_key,
             "http_client": http_client,
             "timeout": sdk_timeout,
+            "max_retries": DEFAULT_SDK_MAX_RETRIES,
         }
         resolved_base_url = self._resolve_base_url()
         if resolved_base_url:

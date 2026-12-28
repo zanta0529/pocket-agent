@@ -114,6 +114,11 @@ DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC = 300.0  # 本機推論（Ollama / loopbac
 DEFAULT_HIGH_REASONING_STREAM_TIMEOUT_SEC = 300.0  # 高推理強度（reasoning_effort="high"）首段思考期串流逾時秒數
 MIN_STREAM_READ_TIMEOUT_SEC = 15.0  # 使用者自訂串流讀取／閒置逾時最小允許秒數
 MAX_STREAM_READ_TIMEOUT_SEC = 1800.0  # 使用者自訂串流讀取／閒置逾時最大允許秒數
+DEFAULT_HTTP2_ENABLED = False  # 預設採 HTTP/1.1 連線池；使用者可透過 system.http2 切換 HTTP/2
+DEFAULT_SDK_MAX_RETRIES = 0  # 停用 OpenAI SDK 內層靜默重試，統一由 TurnLoopRunner 控管
+TCP_KEEPALIVE_IDLE_SEC = 30  # TCP Keep-Alive 開始探測前之閒置秒數
+TCP_KEEPALIVE_INTERVAL_SEC = 10  # TCP Keep-Alive 探測封包間隔秒數
+TCP_KEEPALIVE_COUNT = 6  # TCP Keep-Alive 判定斷線前之最大探測次數
 
 # 網站與網路診斷 MCP (netdiag) 限流與安全常數
 NETDIAG_DEFAULT_TIMEOUT_SEC = 10.0  # netdiag 單階段預設逾時秒數

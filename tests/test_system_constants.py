@@ -50,6 +50,13 @@ def test_default_config_maps_to_constants():
     assert config.EnvConfigProvider.ENV_MAP["system.stream_idle_timeout_sec"] == (
         "POCKET_AGENT_STREAM_IDLE_TIMEOUT_SEC"
     )
+    assert sys_cfg["http2"] is constants.DEFAULT_HTTP2_ENABLED
+    assert constants.DEFAULT_HTTP2_ENABLED is False
+    assert config.EnvConfigProvider.ENV_MAP["system.http2"] == "POCKET_AGENT_HTTP2"
+    assert constants.DEFAULT_SDK_MAX_RETRIES == 0
+    assert constants.TCP_KEEPALIVE_IDLE_SEC == 30
+    assert constants.TCP_KEEPALIVE_INTERVAL_SEC == 10
+    assert constants.TCP_KEEPALIVE_COUNT == 6
     assert constants.DEFAULT_HIGH_REASONING_STREAM_TIMEOUT_SEC == 300.0
     assert constants.MIN_STREAM_READ_TIMEOUT_SEC == 15.0
     assert constants.MAX_STREAM_READ_TIMEOUT_SEC == 1800.0
