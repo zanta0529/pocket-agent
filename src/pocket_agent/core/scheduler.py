@@ -434,8 +434,19 @@ class ScheduleManager:
             except Exception:
                 log.debug("scheduler on_triggered 回呼失敗", exc_info=True)
 
+    def _has_running_child_job(self, job: ScheduledJob) -> bool:
+        """判斷排程關聯的最後一次背景子代理工作是否仍在執行中。"""
+        if not job.last_job_id or not hasattr(self._parent, "get_background_job"):
+            return False
+        child = self._parent.get_background_job(job.last_job_id)
+        return child is not None and getattr(child, "status", None) == "running"
+
+    def _is_cancellable(self, job: ScheduledJob) -> bool:
+        """排程仍在待命／暫停，或雖已完成觸發但關聯子代理仍在執行時，皆可透過排程 ID 取消。"""
+        return job.status in ("active", "paused") or self._has_running_child_job(job)
+
     def _prune_history(self) -> None:
-        finished = [s for s in self._schedules.values() if s.status not in ("active", "paused")]
+        finished = [s for s in self._schedules.values() if not self._is_cancellable(s)]
         if len(finished) <= self._max_history:
             return
         finished.sort(key=lambda s: s.created_at)
@@ -733,21 +744,24 @@ class ScheduleManager:
 
     async def cancel(self, schedule_id: str) -> bool:
         job = self.get(schedule_id)
-        if job is None or job.status not in ("active", "paused"):
+        if job is None or not self._is_cancellable(job):
             return False
-        job.status = "cancelled"
-        job.finished_at = time.time()
-        job.next_run_at = None
-        job._pause_event.set()
-        job._wake_event.set()
-        if job.scope is not None:
-            job.scope.cancel()
-        if job.asyncio_task is not None and not job.asyncio_task.done():
-            job.asyncio_task.cancel()
-            try:
-                await asyncio.wait_for(asyncio.shield(job.asyncio_task), timeout=1.0)
-            except asyncio.TimeoutError, asyncio.CancelledError, Exception:
-                pass
+        was_active = job.status in ("active", "paused")
+        if was_active:
+            job.status = "cancelled"
+            job.finished_at = time.time()
+            job.next_run_at = None
+            job._pause_event.set()
+            job._wake_event.set()
+            if job.scope is not None:
+                job.scope.cancel()
+            if job.asyncio_task is not None and not job.asyncio_task.done():
+                job.asyncio_task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(job.asyncio_task), timeout=1.0)
+                except asyncio.TimeoutError, asyncio.CancelledError, Exception:
+                    pass
+        child_cancelled = False
         if (
             job.last_job_id
             and hasattr(self._parent, "get_background_job")
@@ -756,14 +770,18 @@ class ScheduleManager:
             child = self._parent.get_background_job(job.last_job_id)
             if child is not None and getattr(child, "status", None) == "running":
                 try:
-                    await self._parent.cancel_background_job(job.last_job_id)
+                    child_cancelled = bool(await self._parent.cancel_background_job(job.last_job_id))
                 except Exception:
                     log.debug("取消排程關聯背景子代理失敗：%s", job.last_job_id, exc_info=True)
-        self._finalize_schedule(job, status="cancelled")
-        return True
+        if was_active:
+            self._finalize_schedule(job, status="cancelled")
+            return True
+        if child_cancelled:
+            self._notify_state_change()
+        return child_cancelled
 
     async def cancel_all(self) -> int:
-        targets = [s.schedule_id for s in self._schedules.values() if s.status in ("active", "paused")]
+        targets = [s.schedule_id for s in self._schedules.values() if self._is_cancellable(s)]
         cancelled = 0
         for sid in targets:
             if await self.cancel(sid):
@@ -771,7 +789,7 @@ class ScheduleManager:
         return cancelled
 
     def clear_finished(self) -> int:
-        finished_ids = [sid for sid, s in self._schedules.items() if s.status not in ("active", "paused")]
+        finished_ids = [sid for sid, s in self._schedules.items() if not self._is_cancellable(s)]
         for sid in finished_ids:
             self._schedules.pop(sid, None)
         if finished_ids:

@@ -954,3 +954,59 @@ def test_openai_ws_handshake_429_raises_api_error_without_http_fallback():
             await client.close()
 
     asyncio.run(_run())
+
+
+def test_openai_ws_send_error_does_not_fallback_to_http_or_auto_retry():
+    """WS 請求送出後發生 CodexWebSocketSendError 時，不得降級 HTTP SSE 亦不得由 TurnLoopRunner 自動重試。"""
+    from openai import AsyncOpenAI
+
+    from pocket_agent.core.agent import Agent
+    from pocket_agent.engines.codex_ws import CodexWebSocketSendError
+
+    async def _run():
+        client = AsyncOpenAI(
+            api_key="eyJ.fake.jwt",
+            base_url="https://chatgpt.com/backend-api/codex",
+            default_headers={"originator": "pocket-agent", "chatgpt-account-id": "acc_1"},
+        )
+        try:
+            engine = OpenAIResponsesEngine(client=client, model="gpt-6.3-astra", provider=PROVIDER_OPENAI)
+            with (
+                patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=True),
+                patch(
+                    "pocket_agent.engines.openai_engine.open_codex_ws_stream",
+                    new=AsyncMock(side_effect=CodexWebSocketSendError("drain failed")),
+                ) as mock_ws,
+                patch.object(client.responses, "create", new=AsyncMock()) as mock_http_create,
+            ):
+                with pytest.raises(CodexWebSocketSendError):
+                    async for _ in engine.stream_chat([], "sys", [], None):
+                        pass
+
+            assert mock_ws.await_count == 1
+            assert mock_http_create.await_count == 0
+            assert engine._ws_fallback_to_http is False
+
+            # 驗證 TurnLoopRunner 也不會對 retryable=False 的送出後例外自動重試
+            mock_mcp = Mock()
+            mock_mcp.openai_tools.return_value = []
+            mock_mcp.list_lazy_activatable_servers.return_value = []
+            agent = Agent(client=client, mcp=mock_mcp, model="gpt-6.3-astra", provider=PROVIDER_OPENAI)
+            agent.max_stream_retries = 3
+            agent.stream_retry_base_sec = 0.0
+            stream_calls = 0
+
+            async def _failing_stream(*_args, **_kwargs):
+                nonlocal stream_calls
+                stream_calls += 1
+                raise CodexWebSocketSendError("drain failed after write")
+                yield  # pragma: no cover
+
+            agent.engine.stream_chat = _failing_stream  # type: ignore[method-assign]
+            with pytest.raises(CodexWebSocketSendError):
+                await agent.chat("hello")
+            assert stream_calls == 1
+        finally:
+            await client.close()
+
+    asyncio.run(_run())

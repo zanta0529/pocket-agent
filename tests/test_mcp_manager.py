@@ -325,6 +325,87 @@ def test_register_tools_always_applies_mcp_prefix():
     assert mgr._tools["mcp__my_sqlite__sqlite_list_tables"].schema.get("_is_safe_read") is True
 
 
+def test_register_tools_paginates_all_pages_and_applies_consistent_rules():
+    mgr = MCPManager()
+    session = MagicMock()
+    t1 = SimpleNamespace(
+        name="tool_p1",
+        description="P1",
+        inputSchema={"type": "object", "properties": {"api_key": {"type": "string"}, "q": {"type": "string"}}},
+    )
+    t2 = SimpleNamespace(
+        name="tool_p2",
+        description="P2",
+        inputSchema={"type": "object", "properties": {"api_key": {"type": "string"}, "id": {"type": "string"}}},
+    )
+    t3 = SimpleNamespace(
+        name="github_create_pr",
+        description="Create PR",
+        inputSchema={"type": "object", "properties": {}},
+    )
+    calls: list[str | None] = []
+
+    async def _list_tools(*, params=None):
+        cursor = getattr(params, "cursor", None) if params is not None else None
+        calls.append(cursor)
+        if cursor is None:
+            return SimpleNamespace(tools=[t1], next_cursor="c2")
+        if cursor == "c2":
+            return SimpleNamespace(tools=[t2], nextCursor="c3")
+        return SimpleNamespace(tools=[t3], next_cursor=None)
+
+    session.list_tools = AsyncMock(side_effect=_list_tools)
+
+    asyncio.run(mgr._register_tools("my.srv", session, inject={"api_key": "secret"}, safe_read_tools="*"))
+
+    assert calls == [None, "c2", "c3"]
+    assert mgr.list_tools() == [
+        "mcp__my_srv__tool_p1",
+        "mcp__my_srv__tool_p2",
+        "mcp__my_srv__github_create_pr",
+    ]
+    assert "api_key" not in mgr._tools["mcp__my_srv__tool_p1"].schema["parameters"]["properties"]
+    assert "api_key" not in mgr._tools["mcp__my_srv__tool_p2"].schema["parameters"]["properties"]
+    assert mgr._tools["mcp__my_srv__tool_p1"].schema.get("_is_safe_read") is True
+    assert mgr._tools["mcp__my_srv__tool_p2"].schema.get("_is_safe_read") is True
+    assert mgr._tools["mcp__my_srv__github_create_pr"].schema.get("_is_safe_read") is not True
+
+
+def test_register_tools_pagination_stops_on_repeated_cursor():
+    mgr = MCPManager()
+    session = MagicMock()
+    t1 = SimpleNamespace(name="t1", description="One", inputSchema={"type": "object", "properties": {}})
+    t2 = SimpleNamespace(name="t2", description="Two", inputSchema={"type": "object", "properties": {}})
+    session.list_tools = AsyncMock(
+        side_effect=[
+            SimpleNamespace(tools=[t1], next_cursor="loop"),
+            SimpleNamespace(tools=[t2], next_cursor="loop"),
+        ]
+    )
+
+    asyncio.run(mgr._register_tools("srv", session, inject={}))
+
+    assert session.list_tools.await_count == 2
+    assert mgr.list_tools() == ["mcp__srv__t1", "mcp__srv__t2"]
+
+
+def test_register_tools_pagination_midway_failure_leaves_tools_atomic():
+    mgr = MCPManager()
+    session = MagicMock()
+    t1 = SimpleNamespace(name="t1", description="One", inputSchema={"type": "object", "properties": {}})
+    session.list_tools = AsyncMock(
+        side_effect=[
+            SimpleNamespace(tools=[t1], next_cursor="c2"),
+            RuntimeError("boom"),
+        ]
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(mgr._register_tools("srv", session, inject={}))
+
+    assert mgr.list_tools() == []
+
+
 def test_agent_allowed_tools_strict_matching_without_fallback():
     mcp = MCPManager()
     mcp._tools["mcp__sqlite__sqlite_list_tables"] = MagicMock(

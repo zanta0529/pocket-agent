@@ -196,6 +196,48 @@ def test_session_load_not_found():
     assert agent.history == ["original"]
 
 
+def test_session_load_current_session_is_noop_and_preserves_newer_history():
+    """/session load <目前 id> 應為 no-op，不得以舊快照覆蓋較新記憶體歷史或清除敏感旗標。"""
+    agent = Mock()
+    newer_history = [{"role": "user", "content": "A"}, {"role": "assistant", "content": "B"}]
+    agent.history = list(newer_history)
+    agent.is_sensitive_session = True
+    state = CliState("openai", "model")
+    state.session_id = "20260909-120000-cur"
+    renderer = Mock()
+    handler = _make_handler(agent=agent, state=state, renderer=renderer)
+
+    with (
+        patch("pocket_agent.core.sessions.load_session") as mock_load,
+        patch("pocket_agent.core.sessions.save_session") as mock_save,
+    ):
+        asyncio.run(handler.dispatch("/session load 20260909-120000-cur"))
+
+    mock_load.assert_not_called()
+    mock_save.assert_not_called()
+    assert agent.history == newer_history
+    assert agent.is_sensitive_session is True
+    assert "目前已位於此會話" in renderer.message.call_args.args[0]
+
+    # 載入不同會話 ID 仍維持既有先存後載流程（非敏感會話）
+    agent.is_sensitive_session = False
+    other_data = {
+        "id": "20260909-130000-other",
+        "title": "其他對話",
+        "history": [{"role": "user", "content": "other"}],
+    }
+    with (
+        patch("pocket_agent.core.sessions.load_session", return_value=other_data) as mock_load_other,
+        patch("pocket_agent.core.sessions.save_session") as mock_save_other,
+    ):
+        asyncio.run(handler.dispatch("/session load 20260909-130000-other"))
+
+    mock_load_other.assert_called_once_with("20260909-130000-other")
+    mock_save_other.assert_called_once_with("20260909-120000-cur", newer_history)
+    assert agent.history == other_data["history"]
+    assert state.session_id == "20260909-130000-other"
+
+
 def test_session_save_ok():
     """有 history 時 /session save 呼叫 save_session。"""
     agent = Mock()

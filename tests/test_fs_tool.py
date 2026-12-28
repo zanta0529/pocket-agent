@@ -517,6 +517,34 @@ def test_replace_file_content_far_or_ambiguous_returns_target_not_found_with_loc
         assert total_hint in res_missing
 
 
+def test_replace_diagnostic_locations_linear_and_bounded():
+    """CR-008: _find_exact_match_locations 線性累加行號正確，且診斷收集提早停止避免 O(n^2) 退化。"""
+    import time
+
+    from pocket_agent.tools.fs_replace import _find_exact_match_locations, resolve_replace_content
+
+    sample = "aa\nX\nbb\nX\nY\ncc\nX\nY\n"
+    assert _find_exact_match_locations(sample, "X") == [(2, 2), (4, 4), (7, 7)]
+    assert _find_exact_match_locations(sample, "X\nY") == [(4, 5), (7, 8)]
+    assert _find_exact_match_locations(sample, "X\n", max_matches=2) == [(2, 2), (4, 4)]
+
+    # 大量重複行且指定行範圍未命中時，應快速回傳前 5 筆位置與 "..."
+    big_content = ("header\n" * 30) + ("dup_token = 1\n" * 30_000)
+    t0 = time.monotonic()
+    plan = resolve_replace_content(
+        big_content,
+        target_str="dup_token = 1",
+        replacement="dup_token = 2",
+        start_line=1,
+        end_line=5,
+        allow_multiple=False,
+    )
+    elapsed = time.monotonic() - t0
+    assert plan.matched is False
+    assert "L31, L32, L33, L34, L35, ..." in plan.diagnostic
+    assert elapsed < 1.0
+
+
 def test_scratch_dir_write_append_replace_auto_allowed_only_for_current_workspace(tmp_path: Path, monkeypatch):
     """開啟 auto_allow_scratch 時，僅目前工作區 scratch_dir 內免確認；專案與其他全域目錄仍須確認。"""
     from pocket_agent.system.paths import scratch_dir, user_dir

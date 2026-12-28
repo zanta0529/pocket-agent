@@ -197,17 +197,25 @@ def is_text_file(path: Path) -> bool:
         return False
 
 
-def read_text_file_safe(path: Path) -> tuple[str | None, str | None]:
-    """安全讀取純文字檔內容，略過二進位與過大檔案，回傳 (內容, 使用編碼)。"""
+def read_text_file_for_index(path: Path) -> tuple[str | None, str | None]:
+    """供全文索引同步使用的讀取函式：二進位／過大／無法解碼回傳 (None, None)，I/O 錯誤則拋出 OSError。"""
     if path.suffix.lower() in _BINARY_EXTENSIONS:
         return None, None
+    if path.stat().st_size > MAX_FILE_SEARCH_SIZE_BYTES:
+        return None, None
+    raw = path.read_bytes()
+    return _decode_text_bytes(raw)
+
+
+def read_text_file_safe(path: Path) -> tuple[str | None, str | None]:
+    """安全讀取純文字檔內容，略過二進位、過大與讀取失敗檔案，回傳 (內容, 使用編碼)。"""
     try:
-        if path.stat().st_size > MAX_FILE_SEARCH_SIZE_BYTES:
-            return None, None
-        raw = path.read_bytes()
+        return read_text_file_for_index(path)
     except OSError:
         return None, None
-    return _decode_text_bytes(raw)
+
+
+_DEFAULT_READ_TEXT_FILE_SAFE = read_text_file_safe
 
 
 def _subsequence_span(needle: str, haystack: str) -> int | None:
@@ -723,11 +731,14 @@ def search_files_in_targets(
     active_index = search_index if search_index is not None else default_search_index
     effective_threshold = SEARCH_FTS_THRESHOLD_FILES if fts_threshold is None else fts_threshold
     if allow_disk_index and not is_regex and len(query.strip()) >= 3 and len(filtered_files) > effective_threshold:
+        index_reader = (
+            read_text_file_for_index if read_text_file_safe is _DEFAULT_READ_TEXT_FILE_SAFE else read_text_file_safe
+        )
         fts_candidates = active_index.sync_and_query_candidates(
             scanned_files,
             valid_targets,
             query,
-            read_text_file_safe,
+            index_reader,
             allow_prune=not scan_truncated,
         )
         if fts_candidates is not None:

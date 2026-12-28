@@ -435,7 +435,11 @@ class TurnLoopRunner:
                         continue
 
                 # 額度／用量類錯誤重試無意義；上下文超載亦不可偷偷自動重送，應立即向外拋出交由外層處理
-                if engine.is_non_retryable_error(e) or engine.is_context_overflow(e):
+                if (
+                    engine.is_non_retryable_error(e)
+                    or engine.is_context_overflow(e)
+                    or getattr(e, "retryable", True) is False
+                ):
                     raise
 
                 self.state.stream_consecutive_errors += 1

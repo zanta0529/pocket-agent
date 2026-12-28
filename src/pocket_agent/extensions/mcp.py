@@ -1429,6 +1429,52 @@ class MCPManager:
         self._exit_stack_closers.append(cm.__aexit__)
         return *result, cm.__aexit__
 
+    async def _fetch_all_session_tools(self, server_name: str, session: ClientSession) -> list[Any]:
+        """拉取 MCP server 所有分頁的 tools/list 回應，並防範重複游標與無窮分頁。"""
+        from mcp import types as mcp_types
+
+        from pocket_agent.system.constants import MCP_LIST_TOOLS_MAX_PAGES
+
+        all_tools: list[Any] = []
+        seen_cursors: set[str] = set()
+        pages = 1
+        response = await session.list_tools()
+        all_tools.extend(getattr(response, "tools", None) or ())
+
+        while True:
+            raw_cursor = getattr(response, "next_cursor", None)
+            if raw_cursor is None:
+                raw_cursor = getattr(response, "nextCursor", None)
+            if not isinstance(raw_cursor, str) or not raw_cursor:
+                break
+            if raw_cursor in seen_cursors:
+                from pocket_agent.core.agent import log
+
+                log.warning(
+                    "MCP server '%s' returned repeated tools/list cursor %r; stopping pagination.",
+                    server_name,
+                    raw_cursor,
+                )
+                break
+            if pages >= MCP_LIST_TOOLS_MAX_PAGES:
+                from pocket_agent.core.agent import log
+
+                log.warning(
+                    "MCP server '%s' exceeded tools/list page limit (%d); stopping pagination.",
+                    server_name,
+                    MCP_LIST_TOOLS_MAX_PAGES,
+                )
+                break
+            seen_cursors.add(raw_cursor)
+            try:
+                response = await session.list_tools(params=mcp_types.PaginatedRequestParams(cursor=raw_cursor))
+            except TypeError:
+                response = await session.list_tools(cursor=raw_cursor)
+            pages += 1
+            all_tools.extend(getattr(response, "tools", None) or ())
+
+        return all_tools
+
     async def _register_tools(
         self,
         server_name: str,
@@ -1438,8 +1484,8 @@ class MCPManager:
         is_sensitive: bool = False,
         is_trusted: bool = False,
     ) -> None:
-        response = await session.list_tools()
-        for tool in response.tools:
+        all_tools = await self._fetch_all_session_tools(server_name, session)
+        for tool in all_tools:
             # 從 schema 移除 inject 參數——模型不需要知道這些
             schema_attr = getattr(tool, "inputSchema", getattr(tool, "input_schema", None))
             raw_params = schema_attr or {"type": "object", "properties": {}}

@@ -371,7 +371,18 @@ class ScheduleCommand(CliCommand):
     async def _handle_cancel(self, ctx: CommandContext, target: str) -> CommandResult:
         sid = target
         if not sid:
-            candidates = ctx.agent.list_active_schedules()
+            candidates = list(ctx.agent.list_active_schedules())
+            seen_ids = {s.schedule_id for s in candidates}
+            list_all_fn = getattr(ctx.agent, "list_schedules", None)
+            get_bg_fn = getattr(ctx.agent, "get_background_job", None)
+            if callable(list_all_fn) and callable(get_bg_fn):
+                for s in list_all_fn():
+                    if s.schedule_id in seen_ids or not getattr(s, "last_job_id", None):
+                        continue
+                    child = get_bg_fn(s.last_job_id)
+                    if child is not None and getattr(child, "status", None) == "running":
+                        candidates.append(s)
+                        seen_ids.add(s.schedule_id)
             if not candidates:
                 ctx.renderer.message(t("schedule_cmd.none_to_cancel"))
                 return CommandResult("handled")

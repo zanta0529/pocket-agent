@@ -20,18 +20,30 @@ class ReplacePlan:
     diagnostic: str = ""
 
 
-def _find_exact_match_locations(content: str, target_str: str) -> list[tuple[int, int]]:
-    """回傳 target_str 在全文中所有精確匹配的 (start_line, end_line)（1-based）。"""
+def _find_exact_match_locations(
+    content: str,
+    target_str: str,
+    *,
+    max_matches: int | None = None,
+) -> list[tuple[int, int]]:
+    """回傳 target_str 在全文中精確匹配的 (start_line, end_line)（1-based），線性累加行號。"""
+    if not target_str:
+        return []
     locations: list[tuple[int, int]] = []
     pos = 0
-    step = max(len(target_str), 1)
+    step = len(target_str)
+    last_idx = 0
+    current_line = 1
+    target_newlines = target_str[: max(step - 1, 0)].count("\n")
     while True:
         idx = content.find(target_str, pos)
         if idx == -1:
             break
-        start_ln = content.count("\n", 0, idx) + 1
-        end_ln = content.count("\n", 0, idx + max(len(target_str) - 1, 0)) + 1
-        locations.append((start_ln, max(start_ln, end_ln)))
+        current_line += content.count("\n", last_idx, idx)
+        last_idx = idx
+        locations.append((current_line, current_line + target_newlines))
+        if max_matches is not None and len(locations) >= max_matches:
+            break
         pos = idx + step
     return locations
 
@@ -141,9 +153,15 @@ def _format_match_locations(locations: list[tuple[int, int]]) -> str:
     return ", ".join(shown) + suffix
 
 
-def _find_all_match_locations(content: str, lines: list[str], target_str: str) -> list[tuple[int, int]]:
+def _find_all_match_locations(
+    content: str,
+    lines: list[str],
+    target_str: str,
+    *,
+    max_matches: int | None = None,
+) -> list[tuple[int, int]]:
     """搜尋全文所有精確或忽略行尾空白匹配的 1-based 行號區間。"""
-    exact_locs = _find_exact_match_locations(content, target_str)
+    exact_locs = _find_exact_match_locations(content, target_str, max_matches=max_matches)
     if exact_locs:
         return exact_locs
     return [(s_idx + 1, e_idx) for s_idx, e_idx in _find_trailing_ws_spans(lines, target_str)]
@@ -228,7 +246,12 @@ def resolve_replace_content(
 
         report_start = norm_start if norm_start is not None else 1
         report_end = norm_end if norm_end is not None else total_lines
-        locations = _find_all_match_locations(content, lines, target_str)
+        locations = _find_all_match_locations(
+            content,
+            lines,
+            target_str,
+            max_matches=REPLACE_DIAGNOSTIC_MAX_MATCHES + 1,
+        )
         if locations:
             msg = t(
                 "fs_tool.replace_target_not_found_elsewhere",

@@ -17,6 +17,7 @@ from pocket_agent.system.constants import (
 from pocket_agent.system.i18n import t
 from pocket_agent.tools.fs_search import (
     iter_workspace_files,
+    read_text_file_for_index,
     read_text_file_safe,
     resolve_workspace_roots,
 )
@@ -26,6 +27,7 @@ from pocket_agent.tools.search_index import ScannedFile, SearchCandidateIndex, d
 log = logging.getLogger("pocket-agent")
 
 _TERM_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+")
+_DEFAULT_READ_TEXT_FILE_SAFE = read_text_file_safe
 
 
 def _resolve_workspace_roots(workspace_dirs: list[str] | None) -> list[Path]:
@@ -58,11 +60,14 @@ def _select_rag_candidates(
     """依門檻選擇直接掃描或 FTS5 預篩；啟用索引時一併保留僅路徑命中的檔案。"""
     if not allow_disk_index or len(scanned_files) <= SEARCH_FTS_THRESHOLD_FILES or any(len(term) < 3 for term in terms):
         return scanned_files
+    index_reader = (
+        read_text_file_for_index if read_text_file_safe is _DEFAULT_READ_TEXT_FILE_SAFE else read_text_file_safe
+    )
     fts_candidates = index.sync_and_query_terms(
         scanned_files,
         roots,
         terms,
-        read_text_file_safe,
+        index_reader,
         allow_prune=allow_prune,
     )
     if fts_candidates is None:
@@ -184,10 +189,13 @@ def sync_codebase_index(workspace_dirs: list[str] | None = None) -> None:
     """將 workspace 中的純文字檔同步至統一 SQLite FTS5 Trigram 索引。"""
     roots = _resolve_workspace_roots(workspace_dirs)
     scanned_files, scan_truncated = iter_workspace_files(roots, workspace_dirs)
+    index_reader = (
+        read_text_file_for_index if read_text_file_safe is _DEFAULT_READ_TEXT_FILE_SAFE else read_text_file_safe
+    )
     default_search_index.sync_workspace(
         scanned_files,
         roots,
-        read_text_file_safe,
+        index_reader,
         allow_prune=not scan_truncated,
     )
 

@@ -389,3 +389,29 @@ def test_repo_map_regex_bounded_and_db_error_and_mtime_ns_invalidation(tmp_path:
         res_v2 = gen2.build_repo_map([proj], budget_tokens=500)
         assert "def new_fn() -> int: ..." in res_v2
         assert "def old_fn() -> int: ..." not in res_v2
+
+
+def test_repo_map_cache_key_distinguishes_root_paths_and_order(tmp_path: Path, monkeypatch) -> None:
+    """CR-010: 相同檔案集合但不同 root_paths（含順序差異）時，快取鍵須區分以避免相對路徑污染。"""
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+    parent = tmp_path / "parent"
+    pkg = parent / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "mod.py").write_text("def ext_fn() -> None:\n    pass\n", encoding="utf-8")
+
+    monkeypatch.chdir(other_cwd)
+    gen = RepoMapGenerator(db_path=tmp_path / "roots_key.db")
+
+    res_parent = gen.build_repo_map([parent], budget_tokens=500)
+    res_pkg = gen.build_repo_map([pkg], budget_tokens=500)
+    nested_rel = str(Path("pkg") / "mod.py")
+    assert nested_rel in res_parent
+    assert nested_rel not in res_pkg
+    assert "mod.py" in res_pkg
+
+    res_order_a = gen.build_repo_map([parent, pkg], budget_tokens=500)
+    res_order_b = gen.build_repo_map([pkg, parent], budget_tokens=500)
+    assert nested_rel in res_order_a
+    assert nested_rel not in res_order_b
+    assert "mod.py" in res_order_b

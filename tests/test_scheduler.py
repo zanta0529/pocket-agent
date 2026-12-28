@@ -942,6 +942,123 @@ def test_background_job_defers_terminal_status_until_drain_and_shutdown_waits(mo
     asyncio.run(_run())
 
 
+def test_background_job_cancel_during_drain_does_not_interrupt_drain(monkeypatch) -> None:
+    """工作已進入 drain() 期間執行單筆 cancel() 不得取消 runner Task 或提前發布終態。"""
+
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.background_jobs is not None
+        finished_callbacks: list[tuple[str, str]] = []
+        terminal_callbacks: list[tuple[str, str]] = []
+        agent.background_jobs.on_job_finished = lambda j: finished_callbacks.append((j.job_id, j.status))
+        agent.background_jobs._on_job_terminal = lambda j: terminal_callbacks.append((j.job_id, j.status))
+
+        drain_entered = asyncio.Event()
+        release_drain = asyncio.Event()
+
+        async def _fake_chat(_self_sub, _task: str):
+            return "", "bg result", "0s"
+
+        async def _gated_drain(_self_scope):
+            drain_entered.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(Agent, "chat", _fake_chat)
+        monkeypatch.setattr("pocket_agent.core.cancellation.CancellationScope.drain", _gated_drain)
+
+        job = agent.start_background_subagent("researcher", "cancel during drain")
+        await asyncio.wait_for(drain_entered.wait(), timeout=1.0)
+
+        cancel_task = asyncio.create_task(agent.cancel_background_job(job.job_id))
+        await asyncio.sleep(0.05)
+
+        assert job.asyncio_task is not None and not job.asyncio_task.done()
+        assert job.status == "running"
+        assert finished_callbacks == []
+        assert terminal_callbacks == []
+
+        release_drain.set()
+        await asyncio.wait_for(cancel_task, timeout=2.0)
+        await asyncio.wait_for(job.asyncio_task, timeout=1.0)
+
+        assert job.status == "completed"
+        assert finished_callbacks == [(job.job_id, "completed")]
+        assert terminal_callbacks == [(job.job_id, "completed")]
+
+    asyncio.run(_run())
+
+
+def test_schedule_cancel_after_oneshot_and_final_cron_fire_cancels_running_child(monkeypatch) -> None:
+    """單次與末次 Cron 排程觸發後轉為 completed，只要關聯子代理仍在執行仍須可由排程 ID 取消。"""
+
+    async def _run() -> None:
+        agent = _make_agent()
+        assert agent.scheduler is not None
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _slow_chat(_self_sub, _task: str):
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                raise
+            return "", "done", "0s"
+
+        async def _fire_once(self_mgr, job):
+            if job.run_count > 0:
+                return False
+            return True
+
+        monkeypatch.setattr(Agent, "chat", _slow_chat)
+        monkeypatch.setattr(ScheduleManager, "_sleep_until_fire", _fire_once)
+
+        # 1. 單次排程觸發後轉 completed，但關聯背景子代理仍在執行中
+        once_job = agent.create_schedule(
+            prompt="check status",
+            duration_seconds=60,
+            mode="subagent",
+            subagent_name="researcher",
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        if once_job.asyncio_task is not None:
+            await asyncio.wait_for(once_job.asyncio_task, timeout=1.0)
+        assert once_job.status == "completed"
+        assert once_job.last_job_id is not None
+        child = agent.get_background_job(once_job.last_job_id)
+        assert child is not None and child.status == "running"
+
+        # 關聯子代理尚未結束前，clear_finished_schedules 不得提前移除紀錄
+        assert agent.clear_finished_schedules() == 0
+        assert await agent.cancel_schedule(once_job.schedule_id) is True
+        assert child.status == "cancelled"
+        assert await agent.cancel_schedule(once_job.schedule_id) is False
+
+        # 2. 末次 Cron（max_iterations=1）觸發後亦可由 cancel_all_schedules() 連帶取消子代理
+        started.clear()
+        cron_job = agent.create_schedule(
+            prompt="final cron run",
+            cron_expression="* * * * *",
+            mode="subagent",
+            subagent_name="researcher",
+            max_iterations=1,
+            exact_timing=True,
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        if cron_job.asyncio_task is not None:
+            await asyncio.wait_for(cron_job.asyncio_task, timeout=1.0)
+        assert cron_job.status == "completed"
+        assert cron_job.last_job_id is not None
+        cron_child = agent.get_background_job(cron_job.last_job_id)
+        assert cron_child is not None and cron_child.status == "running"
+
+        assert await agent.cancel_all_schedules() == 1
+        assert cron_child.status == "cancelled"
+        await agent.shutdown(timeout=1.0)
+
+    asyncio.run(_run())
+
+
 def test_schedule_immediate_cancel_enforces_max_history_without_other_runners() -> None:
     """同一事件迴圈回合立即取消排程時，不依賴其他 runner 收尾亦須遵守 max_history 上限。"""
 
