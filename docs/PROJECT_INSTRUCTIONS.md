@@ -111,8 +111,8 @@ _`.agents/skills/` 為開發代理技能，`tests/` 為回歸測試，`docs/` �
 
 - **環境限制與操作審查（條件式沙盒自動驗證）**：
   - 開發環境預設為 Windows，**僅能執行 `cmd.exe`**（`PowerShell` 受群組原則封鎖，禁止繞過）；中文文件使用 UTF-8。
-  - 僅當執行代理確認 `run_command` 處於已啟用之核心隔離沙盒（`system.use_sandbox` 為 Windows 下的 `win-low-il` 或 `docker`）**且**經使用者或確認閘門核准時，可於修改程式碼後接續執行唯讀驗證命令（`pytest`、`ruff check`、`ruff format --check`、`check_imports.py`、`npm run test:run`）並依測試結果提出修正建議。
-  - **禁止**在未啟用隔離沙盒的本機環境自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交；不經上述隔離沙盒之外部代理，未經使用者明確授權亦不得自動執行命令。
+  - 僅當執行代理確認 `run_command` 處於已啟用之隔離沙盒（如 PocketAgent 的 `system.use_sandbox` 為 `win-low-il`／`docker`，或外部代理平台提供之隔離沙盒）**且**經使用者明確授權或確認閘門核准時，可於修改程式碼後執行本機離線唯讀驗證命令（`ruff format --check`、`ruff check`、`check_imports.py`、`pytest`），並依結果提出修正建議；**隔離沙盒不等同於使用者授權**。
+  - **禁止**在未啟用隔離沙盒或未經使用者明確授權的本機環境自動執行測試、Lint、建置、安裝依賴、啟動服務或 Git 提交。
   - 若未啟用隔離沙盒、非支援平台、遭 EDR／權限阻擋或沙盒相容受限，一律降級退回第 6.2 節交付手動命令。
 - **依賴與發布維護**：
   - `requirements.in` 與 `requirements-dev.in` 為直接依賴來源，禁止手動修改 `pip-compile` 產出之 `.txt` 鎖定檔。
@@ -149,3 +149,10 @@ venv\Scripts\python.exe scripts\check_imports.py src scripts --req requirements.
 venv\Scripts\python.exe scripts\check_imports.py tests --req requirements.in --req requirements-dev.in
 venv\Scripts\python.exe -m pytest tests/
 ```
+
+| 變更類型 | 建議驗證項目與指令 | 執行環境需求與邊界 |
+| --- | --- | --- |
+| **純文件變更** | 靜態回讀檢閱、`pytest tests/test_docs_links.py`，並留意 `.markdownlint-cli2.jsonc` 規則（CI `docs-lint`） | `test_docs_links.py` 為純本機離線；`markdownlint-cli2` 視本機是否已安裝 |
+| **核心程式碼／工具／i18n／MCP 變更** | 上述 5 項 `cmd.exe` 標準驗證（含 `ruff`、`check_imports.py`、`pytest tests/`） | 純本機離線唯讀驗證（適合於已授權之隔離沙盒執行） |
+| **效能最佳化或可攜版打包變更** | 上述標準驗證 ＋ `scripts/benchmark_baseline.py`（效能對照）或 `build_scripts/build_portable.py` 打包與解壓冒煙 | 基準腳本為純本機離線；打包會寫入 `dist/` 並可能下載可攜式 Python，須視網路與人工確認執行 |
+| **依賴鎖定或外部整合驗證** | `pip-compile`、`pip install`、真實 OAuth／雲端 LLM／遠端 MCP／終端機互動（TUI、Spinner、快捷鍵）驗證 | **需要網路連線或真實終端機互動**，不得於斷網隔離沙盒自動執行，須由使用者手動操作驗證 |

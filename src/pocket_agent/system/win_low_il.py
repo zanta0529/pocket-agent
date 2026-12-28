@@ -1,7 +1,8 @@
 """Windows Restricted Token + Low Integrity Level (S-1-16-4096) 唯讀沙盒。
 
 純標準庫 ctypes 實作，不需系統管理員權限、不需 PowerShell，也不修改專案 ACL：
-- 僅對 ~/.pocket-agent/scratch/<session_id>/sandbox_tmp/<run_id> 套用 Low IL。
+- 僅對 <system_temp>/pocket_agent_sandbox_tmp/<run_id> 套用 Low IL（避免路徑含
+  .pocket-agent 隱藏目錄與檔案安全規則或掃描工具衝突）。
 - 自動重導向 TEMP、TMP、PYTHONDONTWRITEBYTECODE、RUFF_CACHE_DIR、MYPY_CACHE_DIR
   與 PYTEST_ADDOPTS，使 pytest 可在核心唯讀隔離中開箱執行。
 - 透過 CREATE_SUSPENDED 啟動，供外層先綁定 Windows Job Object 後再 Resume。
@@ -16,14 +17,15 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
-from pocket_agent.system import paths
-
 log = logging.getLogger("pocket-agent")
+
+LOW_IL_SANDBOX_TMP_DIR_NAME = "pocket_agent_sandbox_tmp"
 
 TOKEN_ASSIGN_PRIMARY = 0x0001
 TOKEN_DUPLICATE = 0x0002
@@ -281,14 +283,23 @@ def apply_low_integrity_label(target_dir: Path) -> None:
             k32.LocalFree(p_sd)
 
 
+def get_low_il_sandbox_tmp_root() -> Path:
+    """回傳 win-low-il 沙盒暫存根目錄（位於系統暫存區，避免路徑含隱藏目錄 .pocket-agent）。"""
+    return Path(tempfile.gettempdir()) / LOW_IL_SANDBOX_TMP_DIR_NAME
+
+
 def prepare_low_il_sandbox_tmp() -> Path:
-    """在 ~/.pocket-agent/scratch/<session_id>/sandbox_tmp 建立獨立 Low-IL 暫存區。"""
-    base = paths.scratch_dir(create=True) / "sandbox_tmp" / uuid.uuid4().hex[:12]
+    """在系統暫存區建立獨立 Low-IL 暫存目錄，並先套用標籤再建立子目錄以確保繼承。"""
+    root = get_low_il_sandbox_tmp_root()
+    if root.is_symlink():
+        raise OSError(f"Refusing to use symlink sandbox temp root: {root}")
+    root.mkdir(parents=True, exist_ok=True)
+    base = root / uuid.uuid4().hex[:12]
     try:
-        base.mkdir(parents=True, exist_ok=True)
+        base.mkdir(parents=False, exist_ok=False)
+        apply_low_integrity_label(base)
         (base / "pytest_cache").mkdir(parents=True, exist_ok=True)
         (base / "basetemp").mkdir(parents=True, exist_ok=True)
-        apply_low_integrity_label(base)
         return base
     except Exception:
         shutil.rmtree(base, ignore_errors=True)
@@ -296,12 +307,12 @@ def prepare_low_il_sandbox_tmp() -> Path:
 
 
 def cleanup_low_il_sandbox_tmp(sandbox_tmp: Path | None) -> None:
-    """安全清除單次 Low-IL 執行暫存目錄，若父目錄 sandbox_tmp/ 已空則一併移除。"""
+    """安全清除單次 Low-IL 執行暫存目錄，若受管父目錄已空則一併移除。"""
     if sandbox_tmp is None:
         return
     shutil.rmtree(sandbox_tmp, ignore_errors=True)
     parent = sandbox_tmp.parent
-    if parent.name == "sandbox_tmp":
+    if parent.name in ("sandbox_tmp", LOW_IL_SANDBOX_TMP_DIR_NAME):
         try:
             parent.rmdir()
         except OSError:

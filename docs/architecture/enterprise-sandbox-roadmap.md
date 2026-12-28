@@ -68,7 +68,7 @@
 1. **`win-low-il`（已實作：Restricted Token ＋ Low Integrity Level）**
    - 實作於 `src/pocket_agent/system/win_low_il.py`（純標準庫 `ctypes`、零新依賴、免管理員、免 PowerShell、不改動專案 ACL）。
    - 使用 `CreateRestrictedToken`（`DISABLE_MAX_PRIVILEGE`）與 `SetTokenInformation(TokenIntegrityLevel, S-1-16-4096)`，並以 `CREATE_SUSPENDED` → 綁定 Windows Job Object → `ResumeThread` 啟動 `cmd.exe /d /s /c`。
-   - 自動在 `~/.pocket-agent/scratch/<session_id>/sandbox_tmp/<run_id>` 建立並標記 Low-IL 專屬暫存區（`S:(ML;OICI;NW;;;LW)`），重導向 `TEMP`、`TMP`、`PYTHONDONTWRITEBYTECODE=1`、`RUFF_CACHE_DIR`、`MYPY_CACHE_DIR`、`PYTEST_ADDOPTS`、`npm_config_cache`、`npm_config_logs_dir` 與 `XDG_CACHE_HOME`，使 `pytest`、`ruff`、`mypy`、`npm` 等工具可直接開箱於唯讀核心隔離下執行；結束後立即自動清除（含已空的 `sandbox_tmp/` 父目錄），異常中止殘留則由 `Housekeeper`（自動管家與 `/clean`）逾時回收。
+   - 自動在系統暫存區 `<system_temp>/pocket_agent_sandbox_tmp/<run_id>` 建立並標記 Low-IL 專屬暫存區（`S:(ML;OICI;NW;;;LW)`；避開 `.pocket-agent` 隱藏目錄以免與檔案安全規則或掃描工具衝突），先套用標籤再建立子目錄，並重導向 `TEMP`、`TMP`、`PYTHONDONTWRITEBYTECODE=1`、`RUFF_CACHE_DIR`、`MYPY_CACHE_DIR`、`PYTEST_ADDOPTS`、`npm_config_cache`、`npm_config_logs_dir` 與 `XDG_CACHE_HOME`，使 `pytest`、`ruff`、`mypy`、`npm` 等工具可直接開箱於唯讀核心隔離下執行；結束後立即自動清除（含已空父目錄），異常中止殘留則由 `Housekeeper`（自動管家與 `/clean`）逾時回收。
    - **跨平台保護**：`wintypes` 與 Win32 結構皆受 `if sys.platform == "win32":` 保護；非 Windows 主機若設定 `win-low-il` 仍可正常啟動並於狀態列顯示 `SB: LOW-IL!`，呼叫 `run_command` 時則採 fail-closed 拒絕執行，不靜默退回本機。
    - **與原生檔案工具分工及可視化**：`win-low-il` 僅隔離 `run_command` 子行程，日常透過原生檔案工具修改程式碼無須關閉沙盒；啟動畫面與底部狀態列會即時顯示目前沙盒狀態。
    - **定位與限制**：作業系統 MIC 強制阻擋寫入 Medium IL 位置（專案工作區、`~/.pocket-agent/`、`%USERPROFILE%`、HKCU），並以 UIPI 阻斷對桌面視窗之訊息注入；惟 `NO_WRITE_UP` 不阻止讀取一般使用者可讀之檔案，亦無核心級斷網。

@@ -2,6 +2,7 @@ import io
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -573,6 +574,40 @@ def test_win_low_il_env_and_cmd_line_redirection(tmp_path):
     exe, cmdline = build_cmd_command_line('echo "hello"', comspec=r"C:\Windows\System32\cmd.exe")
     assert exe == r"C:\Windows\System32\cmd.exe"
     assert cmdline == r'"C:\Windows\System32\cmd.exe" /d /s /c "echo "hello""'
+
+
+def test_prepare_low_il_sandbox_tmp_avoids_pocket_agent_dir_and_labels_first(tmp_path, monkeypatch):
+    """回歸測試：sandbox_tmp 路徑不含 .pocket-agent，且先套用 Low-IL 標籤再建立子目錄。"""
+    from pocket_agent.system import win_low_il
+
+    default_root = win_low_il.get_low_il_sandbox_tmp_root()
+    assert default_root.name == win_low_il.LOW_IL_SANDBOX_TMP_DIR_NAME
+    assert ".pocket-agent" not in {p.lower() for p in default_root.parts}
+
+    custom_root = tmp_path / win_low_il.LOW_IL_SANDBOX_TMP_DIR_NAME
+    label_events: list[tuple[Path, bool, bool]] = []
+
+    def _fake_label(target_dir: Path) -> None:
+        label_events.append(
+            (
+                target_dir,
+                (target_dir / "pytest_cache").exists(),
+                (target_dir / "basetemp").exists(),
+            )
+        )
+
+    monkeypatch.setattr(win_low_il, "get_low_il_sandbox_tmp_root", lambda: custom_root)
+    monkeypatch.setattr(win_low_il, "apply_low_integrity_label", _fake_label)
+
+    base = win_low_il.prepare_low_il_sandbox_tmp()
+    assert base.parent == custom_root
+    assert (base / "pytest_cache").is_dir()
+    assert (base / "basetemp").is_dir()
+    assert label_events == [(base, False, False)]
+
+    win_low_il.cleanup_low_il_sandbox_tmp(base)
+    assert not base.exists()
+    assert not custom_root.exists()
 
 
 def test_win_low_il_fails_closed_on_non_windows(monkeypatch):

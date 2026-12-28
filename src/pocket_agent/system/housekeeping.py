@@ -29,6 +29,7 @@ from pocket_agent.system.constants import (
     SEARCH_FTS_MAX_DB_SIZE_MB,
 )
 from pocket_agent.system.paths import log_dir, scratch_dir, user_dir
+from pocket_agent.system.win_low_il import get_low_il_sandbox_tmp_root
 
 log = logging.getLogger("pocket-agent")
 
@@ -616,13 +617,11 @@ class Housekeeper:
         total_freed += b_tmp
         return (total_cleaned, total_freed)
 
-    def clean_sandbox_tmp(self, max_age_sec: int | None = None) -> tuple[int, int]:
-        """清理異常中止殘留的 win-low-il sandbox_tmp/ 子項目；保護尚未逾時的執行中目錄。"""
-        sandbox_root = self.scratch_dir / "sandbox_tmp"
+    def _clean_sandbox_tmp_root(self, sandbox_root: Path, eff_max_age: int) -> tuple[int, int]:
+        """清理單一 sandbox_tmp 根目錄下逾時殘留項目；保護尚未逾時的執行中目錄。"""
         if sandbox_root.is_symlink() or not sandbox_root.is_dir():
             return (0, 0)
 
-        eff_max_age = DEFAULT_SANDBOX_TMP_STALE_SECONDS if max_age_sec is None else max(0, int(max_age_sec))
         now = time.time()
         deleted_files = 0
         freed_bytes = 0
@@ -673,6 +672,16 @@ class Housekeeper:
         except OSError:
             pass
 
+        return (deleted_files, freed_bytes)
+
+    def clean_sandbox_tmp(self, max_age_sec: int | None = None) -> tuple[int, int]:
+        """清理異常中止殘留的 win-low-il 暫存目錄；保護尚未逾時的執行中目錄。"""
+        eff_max_age = DEFAULT_SANDBOX_TMP_STALE_SECONDS if max_age_sec is None else max(0, int(max_age_sec))
+        deleted_files, freed_bytes = self._clean_sandbox_tmp_root(self.scratch_dir / "sandbox_tmp", eff_max_age)
+        if not self._is_custom_scratch:
+            sys_deleted, sys_freed = self._clean_sandbox_tmp_root(get_low_il_sandbox_tmp_root(), eff_max_age)
+            deleted_files += sys_deleted
+            freed_bytes += sys_freed
         return (deleted_files, freed_bytes)
 
     def clean_all_session_scratches(
