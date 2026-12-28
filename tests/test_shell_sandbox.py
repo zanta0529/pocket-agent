@@ -2,6 +2,7 @@ import io
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -575,9 +576,47 @@ def test_win_low_il_env_and_cmd_line_redirection(tmp_path):
     assert cmdline == r'"C:\Windows\System32\cmd.exe" /d /s /c "echo "hello""'
 
 
+def test_prepare_low_il_sandbox_tmp_avoids_pocket_agent_dir_and_labels_first(tmp_path, monkeypatch):
+    """回歸測試：sandbox_tmp 路徑不含 .pocket-agent，且先套用 Low-IL 標籤再建立子目錄。"""
+    from pocket_agent.system import win_low_il
+
+    default_root = win_low_il.get_low_il_sandbox_tmp_root()
+    assert default_root.name == win_low_il.LOW_IL_SANDBOX_TMP_DIR_NAME
+    assert ".pocket-agent" not in {p.lower() for p in default_root.parts}
+
+    custom_root = tmp_path / win_low_il.LOW_IL_SANDBOX_TMP_DIR_NAME
+    label_events: list[tuple[Path, bool, bool]] = []
+
+    def _fake_label(target_dir: Path) -> None:
+        label_events.append(
+            (
+                target_dir,
+                (target_dir / "pytest_cache").exists(),
+                (target_dir / "basetemp").exists(),
+            )
+        )
+
+    monkeypatch.setattr(win_low_il, "get_low_il_sandbox_tmp_root", lambda: custom_root)
+    monkeypatch.setattr(win_low_il, "apply_low_integrity_label", _fake_label)
+
+    base = win_low_il.prepare_low_il_sandbox_tmp()
+    assert base.parent == custom_root
+    assert (base / "pytest_cache").is_dir()
+    assert (base / "basetemp").is_dir()
+    assert label_events == [(base, False, False)]
+
+    win_low_il.cleanup_low_il_sandbox_tmp(base)
+    assert not base.exists()
+    assert not custom_root.exists()
+
+
 def test_win_low_il_fails_closed_on_non_windows(monkeypatch):
     """驗證非 Windows 平台啟用 win-low-il 會於確認前拒絕且不執行子行程。"""
+    from pocket_agent.system import win_low_il
+
     monkeypatch.setattr("pocket_agent.tools.shell.sys.platform", "linux")
+    monkeypatch.setattr(win_low_il.sys, "platform", "linux")
+    assert win_low_il.is_current_process_low_integrity() is False
     called: list[str] = []
     with (
         patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
@@ -677,6 +716,11 @@ def test_win_low_il_confirm_context_and_fail_closed_no_fallback(tmp_path, monkey
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Low-IL kernel test")
 def test_win_low_il_real_kernel_blocks_workspace_write_and_allows_temp(tmp_path):
     """實機驗證 Windows Low-IL 核心強制阻擋寫入工作區，同時允許寫入隔離 TEMP 與 pytest 重導向。"""
+    from pocket_agent.system.win_low_il import is_current_process_low_integrity
+
+    if is_current_process_low_integrity():
+        pytest.skip("Already running inside a Low-IL sandbox; tmp_path inherits Low IL")
+
     target_blocked = tmp_path / "should_fail.txt"
     code = (
         "import os, pathlib; "

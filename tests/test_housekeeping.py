@@ -543,3 +543,24 @@ def test_housekeeper_cleans_stale_sandbox_tmp_and_preserves_active_runs(tmp_path
     assert (tmp_path / "s" / "sandbox_tmp").is_dir()
     cleanup_low_il_sandbox_tmp(run2)
     assert not (tmp_path / "s" / "sandbox_tmp").exists()
+
+    # 系統暫存區 pocket_agent_sandbox_tmp 逾時回收與執行中保護
+    sys_sb_root = tmp_path / "sys_tmp" / "pocket_agent_sandbox_tmp"
+    sys_stale = sys_sb_root / "stale_sys"
+    sys_stale_file = sys_stale / "tmp.dat"
+    sys_stale.mkdir(parents=True)
+    sys_stale_file.write_bytes(b"s" * 30)
+    os.utime(sys_stale_file, (stale_ts, stale_ts))
+    os.utime(sys_stale, (stale_ts, stale_ts))
+
+    sys_active = sys_sb_root / "active_sys"
+    sys_active_file = sys_active / "live.dat"
+    sys_active.mkdir(parents=True)
+    sys_active_file.write_bytes(b"a" * 20)
+
+    monkeypatch.setattr("pocket_agent.system.housekeeping.get_low_il_sandbox_tmp_root", lambda: sys_sb_root)
+    default_hk = Housekeeper(cwd=tmp_path, timestamp_file=tmp_path / "ts_sys")
+    cleaned_sys, freed_sys = default_hk.clean_sandbox_tmp()
+    assert (cleaned_sys, freed_sys) == (1, 30)
+    assert not sys_stale.exists()
+    assert sys_active_file.is_file()
