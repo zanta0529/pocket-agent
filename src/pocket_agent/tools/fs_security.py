@@ -89,6 +89,30 @@ def has_windows_trailing_dot_or_space(raw_path: str, *, is_windows: bool | None 
     return False
 
 
+def check_windows_unsafe_path(raw_orig: str, raw: str | None = None) -> None:
+    """檢查並阻擋 NTFS ADS、Windows 保留裝置名稱及尾隨句點／空白。"""
+    cleaned = raw if raw is not None else str(raw_orig or "").strip()
+    if has_windows_ads(cleaned):
+        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="NTFS ADS", path=cleaned))
+    if has_windows_reserved_device_name(cleaned):
+        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="reserved device name", path=cleaned))
+    if has_windows_trailing_dot_or_space(raw_orig):
+        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="trailing dot or space", path=cleaned))
+
+
+def get_protected_global_write_part(target: Path, global_user_dir: Path | None) -> str | None:
+    """若寫入目標落在 ~/.pocket-agent 受保護根目錄或唯讀子目錄，回傳被阻擋的區段名稱。"""
+    if global_user_dir is None or not target.is_relative_to(global_user_dir):
+        return None
+    rel = target.relative_to(global_user_dir)
+    top_sub = rel.parts[0].lower() if rel.parts else ""
+    if not top_sub or top_sub not in _ALLOWED_GLOBAL_SUBDIRS:
+        return USER_DATA_DIR_NAME
+    if top_sub in _READONLY_GLOBAL_SUBDIRS:
+        return rel.parts[0]
+    return None
+
+
 def is_sensitive_part(part: str) -> bool:
     """不分大小寫檢查路徑區段是否為敏感版本控制或環境變數檔案（.git、.git:* 或 .env*）。"""
     cleaned = part.rstrip(" .").lower()
@@ -139,12 +163,7 @@ def validate_safe_path(
     raw = raw_orig.strip()
     if is_unc_or_device_path(raw):
         raise ValueError(t("fs_tool.unc_path_blocked", path=raw))
-    if has_windows_ads(raw):
-        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="NTFS ADS", path=raw))
-    if has_windows_reserved_device_name(raw):
-        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="reserved device name", path=raw))
-    if has_windows_trailing_dot_or_space(raw_orig):
-        raise ValueError(t("fs_tool.windows_unsafe_path_blocked", reason="trailing dot or space", path=raw))
+    check_windows_unsafe_path(raw_orig, raw)
 
     try:
         # 使用 strict=False 允許解析尚不存在的檔案路徑
@@ -163,12 +182,15 @@ def validate_safe_path(
     # 全域目錄 (~/.pocket-agent) 中僅允許 workspaces, scratch, backups, skills 等沙盒與產物
     # 根目錄下的系統設定檔 (如 allowlist.json, mcp_config.yaml, config.json) 均屬敏感保護範圍
     if is_in_global and global_user_dir is not None:
-        rel = target.relative_to(global_user_dir)
-        top_sub = rel.parts[0].lower() if rel.parts else ""
-        if not top_sub or top_sub not in _ALLOWED_GLOBAL_SUBDIRS:
-            raise ValueError(t("fs_tool.sensitive_path_blocked", part=USER_DATA_DIR_NAME))
-        if is_write and top_sub in _READONLY_GLOBAL_SUBDIRS:
-            raise ValueError(t("fs_tool.sensitive_path_blocked", part=rel.parts[0]))
+        if is_write:
+            blocked_part = get_protected_global_write_part(target, global_user_dir)
+            if blocked_part is not None:
+                raise ValueError(t("fs_tool.sensitive_path_blocked", part=blocked_part))
+        else:
+            rel = target.relative_to(global_user_dir)
+            top_sub = rel.parts[0].lower() if rel.parts else ""
+            if not top_sub or top_sub not in _ALLOWED_GLOBAL_SUBDIRS:
+                raise ValueError(t("fs_tool.sensitive_path_blocked", part=USER_DATA_DIR_NAME))
 
     user_dir_name_lower = USER_DATA_DIR_NAME.lower()
     parts_lower = [p.lower() for p in target.parts]

@@ -190,3 +190,37 @@ def test_image_output_path_blocks_sensitive_names_and_supports_i18n(tmp_path):
         image_tool_mod.save_image_b64(payload, tmp_path / ".git" / "out.png")
     with pytest.raises(ValueError, match="Output path cannot be a directory"):
         image_tool_mod._prepare_output_path(tmp_path)
+
+
+def test_image_output_blocks_windows_unsafe_and_global_protected_dirs(tmp_path, monkeypatch):
+    """CR-007: _prepare_output_path 阻擋受保護的全域目錄與 Windows 危險路徑，且參考圖無效時不預建父目錄。"""
+    fake_user = tmp_path / ".pocket-agent"
+    fake_user.mkdir()
+    (fake_user / "backups").mkdir()
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: fake_user)
+
+    with pytest.raises(ValueError, match="禁止將圖片輸出至敏感目錄"):
+        image_tool_mod._prepare_output_path(fake_user / "config.png", create_parent=False)
+    with pytest.raises(ValueError, match="禁止將圖片輸出至敏感目錄"):
+        image_tool_mod._prepare_output_path(fake_user / "backups" / "x.png", create_parent=False)
+
+    monkeypatch.setattr("pocket_agent.tools.fs_security.os.name", "nt")
+    with pytest.raises(ValueError, match="NTFS ADS"):
+        image_tool_mod._prepare_output_path(tmp_path / "img.png:ads", create_parent=False)
+    with pytest.raises(ValueError, match="reserved device name"):
+        image_tool_mod._prepare_output_path(tmp_path / "CON.png", create_parent=False)
+
+    nested_out = tmp_path / "should_not_exist" / "out.png"
+    missing_ref = tmp_path / "missing_ref.png"
+    with patch("pocket_agent.tools.image.get_provider_client") as mock_client:
+        with pytest.raises(FileNotFoundError):
+            asyncio.run(
+                image_tool_mod.generate_image(
+                    "cat",
+                    output_path=nested_out,
+                    input_images=[str(missing_ref)],
+                    workspace_dirs=[str(tmp_path)],
+                )
+            )
+        mock_client.assert_not_called()
+    assert not nested_out.parent.exists()

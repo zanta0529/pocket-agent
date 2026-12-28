@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from pocket_agent.core.cancellation import check_cancelled
 from pocket_agent.system.constants import (
@@ -65,6 +66,8 @@ class SearchCandidateIndex(Protocol):
         roots: list[Path],
         query: str,
         read_text_fn: Callable[[Path], tuple[str | None, str | None]],
+        *,
+        allow_prune: bool = True,
     ) -> list[ScannedFile] | None: ...
 
     def sync_and_query_terms(
@@ -73,6 +76,8 @@ class SearchCandidateIndex(Protocol):
         roots: list[Path],
         terms: list[str],
         read_text_fn: Callable[[Path], tuple[str | None, str | None]],
+        *,
+        allow_prune: bool = True,
     ) -> list[ScannedFile] | None: ...
 
 
@@ -169,35 +174,90 @@ class WorkspaceSearchIndex:
         paths_to_del = [(p,) for p, _rowid in entries]
         conn.executemany("DELETE FROM file_meta WHERE path = ?", paths_to_del)
 
+    @staticmethod
+    def _row_to_meta(
+        r: tuple[Any, ...],
+    ) -> tuple[int, int, int, int, float, int | None]:
+        return (int(r[1]), int(r[2]), int(r[3]), int(r[4]), float(r[5]), int(r[6]) if r[6] is not None else None)
+
+    @classmethod
+    def _load_scope_meta_rows(
+        cls,
+        conn: sqlite3.Connection,
+        roots: list[Path],
+        root_strs: list[str],
+    ) -> dict[str, tuple[int, int, int, int, float, int | None]]:
+        """載入屬於指定 root 標籤或其路徑前綴範圍內的既有 file_meta 列。"""
+        placeholders = ",".join("?" for _ in root_strs)
+        clauses: list[str] = [f"root IN ({placeholders})"]
+        params: list[str] = list(root_strs)
+        for rp in roots:
+            if rp.is_dir():
+                prefix = str(rp).rstrip("\\/") + os.sep
+                upper = prefix[:-1] + chr(ord(os.sep) + 1)
+                clauses.append("(path >= ? AND path < ?)")
+                params.extend([prefix, upper])
+            else:
+                clauses.append("path = ?")
+                params.append(str(rp))
+        rows = conn.execute(
+            "SELECT path, mtime, size, is_text, indexed_complete, last_seen, fts_rowid "
+            f"FROM file_meta WHERE {' OR '.join(clauses)}",
+            params,
+        ).fetchall()
+        return {r[0]: cls._row_to_meta(r) for r in rows}
+
+    @classmethod
+    def _load_meta_rows_by_paths(
+        cls,
+        conn: sqlite3.Connection,
+        paths_list: list[str],
+    ) -> dict[str, tuple[int, int, int, int, float, int | None]]:
+        """依路徑清單分批查詢既有的 file_meta 列，供跨根目錄重疊檔案複用。"""
+        found: dict[str, tuple[int, int, int, int, float, int | None]] = {}
+        chunk_size = 500
+        for idx in range(0, len(paths_list), chunk_size):
+            chunk = paths_list[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                "SELECT path, mtime, size, is_text, indexed_complete, last_seen, fts_rowid "
+                f"FROM file_meta WHERE path IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                found[r[0]] = cls._row_to_meta(r)
+        return found
+
     def _sync_files_in_conn(
         self,
         conn: sqlite3.Connection,
         scanned_files: list[ScannedFile],
+        roots: list[Path],
         root_strs: list[str],
         read_text_fn: Callable[[Path], tuple[str | None, str | None]],
         *,
         max_file_bytes: int,
         max_indexed_files: int,
         sync_budget_sec: float,
+        allow_prune: bool = True,
     ) -> None:
         """在既有 SQLite 連線交易內執行單次增量索引同步。"""
-        placeholders = ",".join("?" for _ in root_strs)
-        existing_rows = conn.execute(
-            f"SELECT path, mtime, size, is_text, indexed_complete, last_seen, fts_rowid "
-            f"FROM file_meta WHERE root IN ({placeholders})",
-            root_strs,
-        ).fetchall()
-        existing_map: dict[str, tuple[int, int, int, int, float, int | None]] = {
-            r[0]: (int(r[1]), int(r[2]), int(r[3]), int(r[4]), float(r[5]), int(r[6]) if r[6] is not None else None)
-            for r in existing_rows
-        }
+        existing_map = self._load_scope_meta_rows(conn, roots, root_strs)
 
         scanned_map: dict[str, ScannedFile] = {str(sf.path): sf for sf in scanned_files}
-        stale_entries = [(p, meta[5]) for p, meta in existing_map.items() if p not in scanned_map]
+        stale_entries = (
+            [(p, meta[5]) for p, meta in existing_map.items() if p not in scanned_map] if allow_prune else []
+        )
         self._delete_entries(conn, stale_entries)
 
         total_meta_rows = conn.execute("SELECT COUNT(*) FROM file_meta").fetchone()[0]
         has_other_roots = total_meta_rows > (len(existing_map) - len(stale_entries))
+        other_root_map: dict[str, tuple[int, int, int, int, float, int | None]] = {}
+        if has_other_roots:
+            unmatched_paths = [p for p in scanned_map if p not in existing_map]
+            if unmatched_paths:
+                other_root_map = self._load_meta_rows_by_paths(conn, unmatched_paths)
+
         total_indexed = conn.execute(
             "SELECT COUNT(*) FROM file_meta WHERE is_text = 1 AND indexed_complete = 1"
         ).fetchone()[0]
@@ -208,7 +268,7 @@ class WorkspaceSearchIndex:
         for str_path, sf in scanned_map.items():
             check_cancelled()
             sf_mtime_ns = _resolve_mtime_ns(sf)
-            prev = existing_map.get(str_path)
+            prev = existing_map.get(str_path) or other_root_map.get(str_path)
             if (
                 prev is not None
                 and sf_mtime_ns >= 0
@@ -226,13 +286,7 @@ class WorkspaceSearchIndex:
                 or time.monotonic() > deadline
                 or (total_indexed >= max_indexed_files and not was_counted)
             )
-            if prev is not None:
-                old_fts_rowid = prev[5]
-            elif has_other_roots:
-                row_other = conn.execute("SELECT fts_rowid FROM file_meta WHERE path = ?", (str_path,)).fetchone()
-                old_fts_rowid = int(row_other[0]) if (row_other is not None and row_other[0] is not None) else None
-            else:
-                old_fts_rowid = None
+            old_fts_rowid = prev[5] if prev is not None else None
 
             if old_fts_rowid is not None:
                 conn.execute("DELETE FROM file_content_fts WHERE rowid = ?", (old_fts_rowid,))
@@ -315,6 +369,7 @@ class WorkspaceSearchIndex:
         max_indexed_files: int,
         max_db_size_mb: int,
         sync_budget_sec: float,
+        allow_prune: bool = True,
     ) -> list[ScannedFile] | None:
         """同步索引並執行 FTS5 MATCH 預篩（含未完整索引之補掃聯集）。"""
         root_strs = [str(r) for r in roots]
@@ -333,21 +388,20 @@ class WorkspaceSearchIndex:
                     self._sync_files_in_conn(
                         conn,
                         scanned_files,
+                        roots,
                         root_strs,
                         read_text_fn,
                         max_file_bytes=max_file_bytes,
                         max_indexed_files=max_indexed_files,
                         sync_budget_sec=sync_budget_sec,
+                        allow_prune=allow_prune,
                     )
-                    placeholders = ",".join("?" for _ in root_strs)
                     fts_rows = conn.execute(
                         "SELECT path FROM file_content_fts WHERE file_content_fts MATCH ?",
                         (fts_match_expr,),
                     ).fetchall()
                     incomplete_rows = conn.execute(
-                        f"SELECT path FROM file_meta "
-                        f"WHERE root IN ({placeholders}) AND is_text = 1 AND indexed_complete = 0",
-                        root_strs,
+                        "SELECT path FROM file_meta WHERE is_text = 1 AND indexed_complete = 0"
                     ).fetchall()
                     conn.commit()
 
@@ -376,6 +430,7 @@ class WorkspaceSearchIndex:
         max_indexed_files: int = SEARCH_FTS_MAX_INDEXED_FILES,
         max_db_size_mb: int = SEARCH_FTS_MAX_DB_SIZE_MB,
         sync_budget_sec: float = SEARCH_FTS_SYNC_BUDGET_SEC,
+        allow_prune: bool = True,
     ) -> list[ScannedFile] | None:
         """增量同步並以 Trigram 預篩候選檔案；不適用或異常時回傳 None 降級 Stage 2。"""
         stripped = query.strip()
@@ -391,6 +446,7 @@ class WorkspaceSearchIndex:
             max_indexed_files=max_indexed_files,
             max_db_size_mb=max_db_size_mb,
             sync_budget_sec=sync_budget_sec,
+            allow_prune=allow_prune,
         )
 
     def sync_and_query_terms(
@@ -404,6 +460,7 @@ class WorkspaceSearchIndex:
         max_indexed_files: int = SEARCH_FTS_MAX_INDEXED_FILES,
         max_db_size_mb: int = SEARCH_FTS_MAX_DB_SIZE_MB,
         sync_budget_sec: float = SEARCH_FTS_SYNC_BUDGET_SEC,
+        allow_prune: bool = True,
     ) -> list[ScannedFile] | None:
         """增量同步並以多關鍵字 OR 預篩候選檔案；任一詞小於 3 字元或異常時回傳 None 降級。"""
         clean_terms = [term.strip() for term in terms if term and term.strip()]
@@ -419,6 +476,7 @@ class WorkspaceSearchIndex:
             max_indexed_files=max_indexed_files,
             max_db_size_mb=max_db_size_mb,
             sync_budget_sec=sync_budget_sec,
+            allow_prune=allow_prune,
         )
 
     def sync_workspace(
@@ -431,6 +489,7 @@ class WorkspaceSearchIndex:
         max_indexed_files: int = SEARCH_FTS_MAX_INDEXED_FILES,
         max_db_size_mb: int = SEARCH_FTS_MAX_DB_SIZE_MB,
         sync_budget_sec: float = SEARCH_FTS_SYNC_BUDGET_SEC,
+        allow_prune: bool = True,
     ) -> int:
         """僅同步工作區檔案至統一索引庫（供顯式同步介面使用），回傳掃描檔案數。"""
         if not roots:
@@ -448,11 +507,13 @@ class WorkspaceSearchIndex:
                     self._sync_files_in_conn(
                         conn,
                         scanned_files,
+                        roots,
                         root_strs,
                         read_text_fn,
                         max_file_bytes=max_file_bytes,
                         max_indexed_files=max_indexed_files,
                         sync_budget_sec=sync_budget_sec,
+                        allow_prune=allow_prune,
                     )
                     conn.commit()
                 return len(scanned_files)

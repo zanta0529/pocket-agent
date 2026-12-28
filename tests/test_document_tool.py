@@ -124,3 +124,44 @@ def test_missing_dependencies_raise_clean_error(
     if ext == ".pdf":
         with pytest.raises(RuntimeError, match="pymupdf4llm"):
             extract_pdf_bytes_text(b"%PDF-1.4")
+
+
+def test_import_pymupdf4llm_fast_path_and_thread_safe_stdio(monkeypatch) -> None:
+    """CR-001: 已載入時走無鎖快速路徑不重導向 stdout/stderr；並發匯入後還原原始串流。"""
+    import contextlib
+    import sys
+    import types
+    from concurrent.futures import ThreadPoolExecutor
+
+    sentinel_mod = types.ModuleType("pymupdf4llm")
+    redirect_calls: list[bool] = []
+    real_redirect = contextlib.redirect_stdout
+
+    def _spy_redirect(new_target):
+        redirect_calls.append(True)
+        return real_redirect(new_target)
+
+    monkeypatch.setattr(contextlib, "redirect_stdout", _spy_redirect)
+    monkeypatch.setitem(sys.modules, "pymupdf4llm", sentinel_mod)
+
+    assert doc_mod._import_pymupdf4llm() is sentinel_mod
+    assert redirect_calls == []
+
+    # 移除快取並模擬多執行緒同時呼叫，確認 stdout/stderr 不被污染
+    orig_out, orig_err = sys.stdout, sys.stderr
+    monkeypatch.delitem(sys.modules, "pymupdf4llm", raising=False)
+    real_import = builtins.__import__
+
+    def _fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "pymupdf4llm":
+            sys.modules["pymupdf4llm"] = sentinel_mod
+            return sentinel_mod
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _fake_import)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: doc_mod._import_pymupdf4llm(), range(4)))
+    assert all(r is sentinel_mod for r in results)
+    assert len(redirect_calls) == 1
+    assert sys.stdout is orig_out
+    assert sys.stderr is orig_err

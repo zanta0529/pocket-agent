@@ -149,6 +149,21 @@ def _find_all_match_locations(content: str, lines: list[str], target_str: str) -
     return [(s_idx + 1, e_idx) for s_idx, e_idx in _find_trailing_ws_spans(lines, target_str)]
 
 
+def _validate_line_bound(raw: object, name: str) -> tuple[int | None, str | None]:
+    """嚴格驗證 start_line / end_line，拒絕布林值、非整數與小於 1 的數值。"""
+    if raw is None:
+        return None, None
+    if isinstance(raw, bool):
+        return None, f"[ERROR] 參數 '{name}' 必須為整數"
+    try:
+        val = int(raw)  # type: ignore[arg-type]
+    except TypeError, ValueError:
+        return None, f"[ERROR] 參數 '{name}' 必須為整數"
+    if val < 1:
+        return None, f"[ERROR] 參數 '{name}' 不可小於 1"
+    return val, None
+
+
 def resolve_replace_content(
     content: str,
     target_str: str,
@@ -158,12 +173,28 @@ def resolve_replace_content(
     allow_multiple: bool,
 ) -> ReplacePlan:
     """依序執行精確、容錯空白、有界偏移自動對齊與診斷回報四階段策略。"""
+    if not isinstance(allow_multiple, bool):
+        return ReplacePlan(matched=False, diagnostic="[ERROR] 參數 'allow_multiple' 必須為布林值")
+    norm_start, err_s = _validate_line_bound(start_line, "start_line")
+    if err_s is not None:
+        return ReplacePlan(matched=False, diagnostic=err_s)
+    norm_end, err_e = _validate_line_bound(end_line, "end_line")
+    if err_e is not None:
+        return ReplacePlan(matched=False, diagnostic=err_e)
+    if norm_start is not None and norm_end is not None and norm_end < norm_start:
+        return ReplacePlan(
+            matched=False,
+            diagnostic=f"[ERROR] 無效的行號範圍：end_line ({norm_end}) 不可小於 start_line ({norm_start})。",
+        )
+
     lines = content.splitlines(keepends=True)
     total_lines = len(lines)
 
-    if start_line or end_line:
-        start_idx = min(total_lines, max(0, int(start_line) - 1)) if start_line else 0
-        end_idx = min(total_lines, max(start_idx, int(end_line))) if end_line else total_lines
+    if norm_start is not None or norm_end is not None:
+        req_start_idx = (norm_start - 1) if norm_start is not None else 0
+        req_end_idx = norm_end if norm_end is not None else total_lines
+        start_idx = min(total_lines, max(0, req_start_idx))
+        end_idx = min(total_lines, max(start_idx, req_end_idx))
 
         new_content, err = _apply_replace_in_slice(
             lines,
@@ -178,10 +209,11 @@ def resolve_replace_content(
         if new_content is not None:
             return ReplacePlan(matched=True, new_content=new_content)
 
-        # 指定行數未命中時，僅於非多重替換且上下有界偏移範圍內唯一相符才自動對齊
-        exp_start = max(0, start_idx - REPLACE_SCOPE_DRIFT_LINES)
-        exp_end = min(total_lines, end_idx + REPLACE_SCOPE_DRIFT_LINES)
-        if not allow_multiple and (exp_start, exp_end) != (start_idx, end_idx):
+        # 指定行數未命中時，先依未夾限原始邊界展開 ±REPLACE_SCOPE_DRIFT_LINES 再夾限，
+        # 避免遠超出檔尾的請求靜默放大到整份檔案
+        exp_start = min(total_lines, max(0, req_start_idx - REPLACE_SCOPE_DRIFT_LINES))
+        exp_end = min(total_lines, max(exp_start, req_end_idx + REPLACE_SCOPE_DRIFT_LINES))
+        if not allow_multiple and exp_start < exp_end and (exp_start, exp_end) != (start_idx, end_idx):
             aligned_content, _ = _apply_replace_in_slice(
                 lines,
                 exp_start,
@@ -194,12 +226,14 @@ def resolve_replace_content(
             if aligned_content is not None:
                 return ReplacePlan(matched=True, new_content=aligned_content)
 
+        report_start = norm_start if norm_start is not None else 1
+        report_end = norm_end if norm_end is not None else total_lines
         locations = _find_all_match_locations(content, lines, target_str)
         if locations:
             msg = t(
                 "fs_tool.replace_target_not_found_elsewhere",
-                start=start_idx + 1,
-                end=end_idx,
+                start=report_start,
+                end=report_end,
                 total_lines=total_lines,
                 locations=_format_match_locations(locations),
             )
@@ -207,8 +241,8 @@ def resolve_replace_content(
         else:
             msg = t(
                 "fs_tool.replace_target_not_found_in_range",
-                start=start_idx + 1,
-                end=end_idx,
+                start=report_start,
+                end=report_end,
                 total_lines=total_lines,
             )
             recovery = format_edit_recovery_block(content, target_str)

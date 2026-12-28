@@ -63,6 +63,7 @@
   "doc_tool": {
     "unknown_tool": "Unknown document generation tool: {name}",
     "missing_filename": "Missing required parameter 'filename'",
+    "invalid_list_arg": "Parameter '{name}' must be a list",
     "confirm_create": "Generate document: {path}",
     "cancelled": "[操作已由使用者取消，文件未寫入]",
     "created": "✓ Document generated: {path}"

@@ -708,3 +708,51 @@ def test_search_files_small_pattern_skips_fts_and_fuzzy_preserves_order(tmp_path
     assert db_path.is_file()
     assert res_fuzzy_fts == res_fuzzy_direct
     assert res_fuzzy_fts.index("auth.py") < res_fuzzy_fts.index("my_x_auth_helper.py")
+
+
+def test_search_index_subdir_reuses_parent_cache_and_respects_allow_prune(tmp_path: Path) -> None:
+    """CR-002: 父目錄與子目錄交替搜尋重用索引不重複計數；allow_prune=False 時保留既有關聯列。"""
+    proj = tmp_path / "repo"
+    sub = proj / "src"
+    sub.mkdir(parents=True)
+    f1 = sub / "a.py"
+    f2 = sub / "b.py"
+    big = sub / "big.txt"
+    f1.write_text("ALPHA_SHARED_TOKEN = 1\n", encoding="utf-8")
+    f2.write_text("BETA_SHARED_TOKEN = 2\n", encoding="utf-8")
+    big.write_text("Z" * 300 + "\nBIG_SUB_MARKER\n", encoding="utf-8")
+
+    db_path = tmp_path / "db" / "overlap.db"
+    idx = WorkspaceSearchIndex(db_path=db_path)
+    read_calls: list[str] = []
+
+    def _counting_read(p: Path):
+        read_calls.append(p.name)
+        return fs.read_text_file_safe(p)
+
+    # 先以父根目錄建立索引（f1, f2 完成，big 因超過 200B 為 incomplete）
+    root_scanned, _ = fs.iter_workspace_files([proj], [str(proj)])
+    idx.sync_and_query_candidates(root_scanned, [proj], "ALPHA_SHARED_TOKEN", _counting_read, max_file_bytes=200)
+    assert len(read_calls) == 2
+
+    # 改以子目錄搜尋：不應重讀 f1/f2，且仍應回傳 big.txt（incomplete）
+    read_calls.clear()
+    sub_scanned, _ = fs.iter_workspace_files([sub], [str(proj)])
+    cands = idx.sync_and_query_candidates(sub_scanned, [sub], "BIG_SUB_MARKER", _counting_read, max_file_bytes=200)
+    assert read_calls == []
+    assert cands is not None
+    assert any(sf.path == big.resolve() for sf in cands)
+
+    # allow_prune=False（例如 scan_truncated=True）：缺漏檔案不應從索引刪除
+    idx.sync_and_query_candidates(
+        [sf for sf in sub_scanned if sf.path == f1.resolve()],
+        [sub],
+        "ALPHA_SHARED_TOKEN",
+        _counting_read,
+        max_file_bytes=200,
+        allow_prune=False,
+    )
+    with sqlite3.connect(db_path) as conn:
+        paths = {r[0] for r in conn.execute("SELECT path FROM file_meta").fetchall()}
+    assert str(f1.resolve()) in paths
+    assert str(f2.resolve()) in paths

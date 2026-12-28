@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pocket_agent.core.cancellation import check_cancelled
 from pocket_agent.system import paths
-from pocket_agent.system.constants import TIME_MACHINE_BACKUP_MAX_BYTES
+from pocket_agent.system.constants import BACKUP_FILENAME_MAX_NAME_CHARS, TIME_MACHINE_BACKUP_MAX_BYTES
 
 log = logging.getLogger("pocket-agent")
 
@@ -46,9 +46,10 @@ class TurnSnapshot:
     def record_file_once(self, target: Path, *, existed_before: bool, backup_path: Path | None) -> None:
         """同一 Turn 內對同一檔案僅記錄首次修改前的原始狀態。"""
         resolved_str = str(target.expanduser().resolve(strict=False))
-        if resolved_str in self._recorded_paths:
+        dedup_key = os.path.normcase(resolved_str)
+        if dedup_key in self._recorded_paths:
             return
-        self._recorded_paths.add(resolved_str)
+        self._recorded_paths.add(dedup_key)
         self.file_changes.append(
             TurnFileRecord(
                 path=resolved_str,
@@ -87,17 +88,20 @@ def restore_turn_files(records: list[TurnFileRecord]) -> tuple[list[str], list[s
         if target.is_symlink():
             log.warning("Time Machine: 目標已為符號連結，基於安全考量略過還原: %s", target)
             continue
-        if rec.existed_before:
-            if rec.backup_path:
-                bk = Path(rec.backup_path)
-                if bk.is_file() and not bk.is_symlink():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(bk, target)
-                    restored.append(rec.path)
-        else:
-            if target.exists() and target.is_file():
-                target.unlink()
-                deleted.append(rec.path)
+        try:
+            if rec.existed_before:
+                if rec.backup_path:
+                    bk = Path(rec.backup_path)
+                    if bk.is_file() and not bk.is_symlink():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(bk, target)
+                        restored.append(rec.path)
+            else:
+                if target.exists() and target.is_file():
+                    target.unlink()
+                    deleted.append(rec.path)
+        except OSError as exc:
+            log.warning("Time Machine: 還原或刪除檔案失敗 (%s): %s", target, exc)
     return restored, deleted
 
 
@@ -126,6 +130,16 @@ def is_current_workspace_scratch_target(target: Path) -> bool:
         return resolved != scratch_root and resolved.is_relative_to(scratch_root)
     except Exception:
         return False
+
+
+def _truncate_backup_leaf(name: str, suffix: str) -> str:
+    """限制備份檔名中的原始檔名長度，並保留副檔名以免超過 OS 255 字元上限。"""
+    if len(name) <= BACKUP_FILENAME_MAX_NAME_CHARS:
+        return name
+    keep_suffix = suffix[:32] if suffix and len(suffix) < BACKUP_FILENAME_MAX_NAME_CHARS else ""
+    stem_budget = BACKUP_FILENAME_MAX_NAME_CHARS - len(keep_suffix)
+    stem = name[: -len(suffix)] if suffix and name.endswith(suffix) else name
+    return f"{stem[:stem_budget]}{keep_suffix}"
 
 
 def backup_file(target: Path) -> Path | None:
@@ -161,7 +175,8 @@ def backup_file(target: Path) -> Path | None:
         except Exception:
             path_hash = hashlib.sha256(str(target).encode()).hexdigest()[:8]
 
-        backup_name = f"{timestamp}_{random_suffix}_{path_hash}_{target.name}"
+        safe_leaf = _truncate_backup_leaf(target.name, target.suffix)
+        backup_name = f"{timestamp}_{random_suffix}_{path_hash}_{safe_leaf}"
         backup_path = backup_dir / backup_name
 
         shutil.copy2(target, backup_path)

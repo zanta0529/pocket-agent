@@ -678,3 +678,53 @@ def test_restore_turn_files_skips_symlink_target(tmp_path: Path):
     assert restored == []
     assert deleted == []
     assert victim.read_text(encoding="utf-8") == "original"
+
+
+def test_doc_generation_ragged_pdf_table_string_items_and_cancelled(tmp_path: Path, monkeypatch):
+    """CR-010: PDF 不齊表格自動補齊、字串 bullets 不逐字元展開、非清單 blocks 報錯、取消回傳專屬訊息。"""
+    from pocket_agent.core.cancellation import CancellationScope, current_scope
+    from pocket_agent.system.i18n import t
+    from pocket_agent.tools.doc import call_doc_tool
+
+    monkeypatch.chdir(tmp_path)
+    ws = [str(tmp_path)]
+
+    msg_pdf, pdf_path = call_doc_tool(
+        "create_pdf",
+        {
+            "filename": "ragged",
+            "title": "Test",
+            "blocks": [
+                {"type": "bullets", "items": "single bullet"},
+                {"type": "table", "rows": [["H1", "H2", "H3"], ["only_one"]]},
+            ],
+        },
+        on_confirm=lambda _m: True,
+        workspace_dirs=ws,
+    )
+    assert pdf_path is not None and pdf_path.is_file()
+    assert "✓" in msg_pdf
+
+    err_blocks, bad_path = call_doc_tool(
+        "create_docx",
+        {"filename": "bad", "blocks": "not-a-list"},
+        on_confirm=lambda _m: True,
+        workspace_dirs=ws,
+    )
+    assert bad_path is None
+    assert err_blocks.startswith("[ERROR]")
+
+    scope = CancellationScope()
+    scope.cancel()
+    token = current_scope.set(scope)
+    try:
+        cancel_msg, cancel_path = call_doc_tool(
+            "create_docx",
+            {"filename": "cancelled", "blocks": [{"type": "paragraph", "text": "x"}]},
+            on_confirm=lambda _m: True,
+            workspace_dirs=ws,
+        )
+    finally:
+        current_scope.reset(token)
+    assert cancel_path is None
+    assert cancel_msg == t("doc_tool.cancelled")

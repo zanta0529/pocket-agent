@@ -102,18 +102,21 @@ def _decode_candidates() -> tuple[str, ...]:
     return tuple(ordered)
 
 
-def _decode(raw: bytes) -> str:
-    """把子行程輸出解成文字；全部失敗才用替代字元硬解。"""
+def _decode(raw: bytes, *, truncated: bool = False) -> str:
+    """把子行程輸出解成文字；截斷時逐編碼容忍尾端 0~3 個殘缺位元組，全部失敗才用替代字元硬解。"""
     if not raw:
         return ""
+    cuts = range(min(4, len(raw) + 1)) if truncated else (0,)
     for enc in _decode_candidates():
-        try:
-            return raw.decode(enc)
-        except (
-            UnicodeDecodeError,
-            LookupError,
-        ):
-            continue
+        for cut in cuts:
+            candidate = raw[: len(raw) - cut] if cut else raw
+            try:
+                return candidate.decode(enc)
+            except (
+                UnicodeDecodeError,
+                LookupError,
+            ):
+                continue
     return raw.decode("utf-8", errors="replace")
 
 
@@ -710,12 +713,32 @@ def call_shell_tool(
                 if _shell_cancel_generation != start_generation:
                     return t("shell_tool.cancelled_before_exec")
                 proc = subprocess.Popen(execution_plan.command, **kwargs)
-                strategy = _create_containment_strategy()
-                strategy.attach(proc)
+                strategy = None
+                try:
+                    if execution_plan.container_name:
+                        _active_sandbox_containers[proc] = execution_plan.container_name
+                    strategy = _create_containment_strategy()
+                    strategy.attach(proc)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    if strategy is not None:
+                        strategy.cleanup()
+                    if execution_plan.container_name:
+                        _cleanup_sandbox_container(proc)
+                        _active_sandbox_containers.pop(proc, None)
+                        with _sandbox_cleanup_lock:
+                            _sandbox_cleanup_results.pop(proc, None)
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
+                    proc = None
+                    raise
                 _active_shell_procs.add(proc)
                 _active_proc_strategies[proc] = strategy
-                if execution_plan.container_name:
-                    _active_sandbox_containers[proc] = execution_plan.container_name
 
         # 累積原始位元組，結束後一次解碼，避免多位元組字元被分段切斷而誤判編碼
         output_buf = bytearray()
@@ -741,9 +764,7 @@ def call_shell_tool(
 
         def collect_output() -> str:
             raw = bytes(output_buf[:MAX_OUTPUT_BYTES]) if truncated[0] else bytes(output_buf)
-            if truncated[0]:
-                raw = _trim_partial_utf8(raw)
-            text = escape_external_content_tags(_decode(raw))
+            text = escape_external_content_tags(_decode(raw, truncated=truncated[0]))
             if len(text) > MAX_OUTPUT:
                 text = text[:MAX_OUTPUT]
                 truncated[0] = True

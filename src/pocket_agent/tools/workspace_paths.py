@@ -15,11 +15,12 @@ from pocket_agent.system.constants import (
     PATH_COMPLETION_SCAN_BUDGET_SEC,
     USER_DATA_DIR_NAME,
 )
-from pocket_agent.tools.fs_search import _SEARCH_EXCLUDED_DIRS, resolve_workspace_roots
+from pocket_agent.tools.fs_search import _SEARCH_EXCLUDED_DIRS, _resolve_boundary_root, resolve_workspace_roots
 from pocket_agent.tools.fs_security import (
     _ALLOWED_GLOBAL_SUBDIRS,
     _get_ignore_spec,
     is_sensitive_part,
+    load_gitignore_file,
     validate_safe_path,
 )
 
@@ -46,19 +47,6 @@ class WorkspaceScanResult:
     indexed_dirs: frozenset[str]
 
 
-def _load_gitignore_file(gitignore_path: Path) -> Any | None:
-    """載入單一 .gitignore 檔案並回傳 PathSpec，失敗時回傳 None。"""
-    try:
-        import pathspec
-    except ImportError:
-        return None
-    try:
-        with gitignore_path.open("r", encoding="utf-8") as f:
-            return pathspec.PathSpec.from_lines("gitignore", f)
-    except Exception:
-        return None
-
-
 def _is_ignored(rel_from_root: str, is_dir: bool, ignore_stack: IgnoreStack) -> bool:
     """檢查相對於工作區根目錄的路徑是否命中任一層 .gitignore 規則。"""
     for spec, gi_base_prefix, scope_prefix in ignore_stack:
@@ -76,7 +64,7 @@ def _is_global_root_allowed(root: Path, global_user_dir: Path) -> tuple[bool, bo
     if root == global_user_dir:
         return True, True
     rel = root.relative_to(global_user_dir)
-    if len(rel.parts) == 0 or rel.parts[0] not in _ALLOWED_GLOBAL_SUBDIRS:
+    if len(rel.parts) == 0 or rel.parts[0].lower() not in _ALLOWED_GLOBAL_SUBDIRS:
         return False, False
     return True, False
 
@@ -175,7 +163,8 @@ def scan_workspace_paths(
                 )
             continue
 
-        root_spec, gi_root = _get_ignore_spec(root)
+        boundary_root = _resolve_boundary_root(root, roots)
+        root_spec, gi_root = _get_ignore_spec(root, boundary_root=boundary_root)
         ignore_stack: IgnoreStack = []
         if root_spec is not None and gi_root is not None:
             try:
@@ -200,8 +189,8 @@ def scan_workspace_paths(
 
             if rel_dir:
                 nested_gi = cur_dir / ".gitignore"
-                if nested_gi.is_file():
-                    nested_spec = _load_gitignore_file(nested_gi)
+                if not nested_gi.is_symlink() and nested_gi.is_file():
+                    nested_spec = load_gitignore_file(nested_gi)
                     if nested_spec is not None:
                         cur_ignores = [*cur_ignores, (nested_spec, "", f"{rel_dir}/")]
 
@@ -217,7 +206,7 @@ def scan_workspace_paths(
                 if is_sensitive_part(name):
                     continue
 
-                if at_global_root and name not in _ALLOWED_GLOBAL_SUBDIRS:
+                if at_global_root and name.lower() not in _ALLOWED_GLOBAL_SUBDIRS:
                     continue
 
                 try:
