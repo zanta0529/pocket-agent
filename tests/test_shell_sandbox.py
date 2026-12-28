@@ -612,7 +612,11 @@ def test_prepare_low_il_sandbox_tmp_avoids_pocket_agent_dir_and_labels_first(tmp
 
 def test_win_low_il_fails_closed_on_non_windows(monkeypatch):
     """驗證非 Windows 平台啟用 win-low-il 會於確認前拒絕且不執行子行程。"""
+    from pocket_agent.system import win_low_il
+
     monkeypatch.setattr("pocket_agent.tools.shell.sys.platform", "linux")
+    monkeypatch.setattr(win_low_il.sys, "platform", "linux")
+    assert win_low_il.is_current_process_low_integrity() is False
     called: list[str] = []
     with (
         patch("pocket_agent.tools.shell.subprocess.Popen") as mock_popen,
@@ -712,6 +716,11 @@ def test_win_low_il_confirm_context_and_fail_closed_no_fallback(tmp_path, monkey
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Low-IL kernel test")
 def test_win_low_il_real_kernel_blocks_workspace_write_and_allows_temp(tmp_path):
     """實機驗證 Windows Low-IL 核心強制阻擋寫入工作區，同時允許寫入隔離 TEMP 與 pytest 重導向。"""
+    from pocket_agent.system.win_low_il import is_current_process_low_integrity
+
+    if is_current_process_low_integrity():
+        pytest.skip("Already running inside a Low-IL sandbox; tmp_path inherits Low IL")
+
     target_blocked = tmp_path / "should_fail.txt"
     code = (
         "import os, pathlib; "

@@ -36,6 +36,7 @@ SE_GROUP_INTEGRITY = 0x00000020
 TOKEN_INTEGRITY_LEVEL = 25
 
 LOW_INTEGRITY_SID = "S-1-16-4096"
+SECURITY_MANDATORY_LOW_RID = 0x00001000
 LOW_IL_SDDL = "S:(ML;OICI;NW;;;LW)"
 SDDL_REVISION_1 = 1
 SE_FILE_OBJECT = 1
@@ -164,6 +165,18 @@ def _load_win32_apis() -> tuple[Any, Any]:
     adv.ConvertStringSidToSidW.restype = wintypes.BOOL
     adv.GetLengthSid.argtypes = [ctypes.c_void_p]
     adv.GetLengthSid.restype = wintypes.DWORD
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    adv.GetTokenInformation.restype = wintypes.BOOL
+    adv.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    adv.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    adv.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    adv.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
     adv.SetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     adv.SetTokenInformation.restype = wintypes.BOOL
     adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
@@ -281,6 +294,41 @@ def apply_low_integrity_label(target_dir: Path) -> None:
     finally:
         if p_sd.value:
             k32.LocalFree(p_sd)
+
+
+def is_current_process_low_integrity() -> bool:
+    """檢查目前行程是否已處於 Windows Low Integrity Level（或更低）；非 Windows 回傳 False。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        k32, adv = _load_win32_apis()
+        h_token = wintypes.HANDLE()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(h_token)):
+            return False
+        try:
+            needed = wintypes.DWORD(0)
+            adv.GetTokenInformation(h_token, TOKEN_INTEGRITY_LEVEL, None, 0, ctypes.byref(needed))
+            if needed.value == 0:
+                return False
+            buf = ctypes.create_string_buffer(needed.value)
+            if not adv.GetTokenInformation(h_token, TOKEN_INTEGRITY_LEVEL, buf, needed.value, ctypes.byref(needed)):
+                return False
+            tml = ctypes.cast(buf, ctypes.POINTER(_TOKEN_MANDATORY_LABEL)).contents
+            sid = tml.Label.Sid
+            if not sid:
+                return False
+            count_ptr = adv.GetSidSubAuthorityCount(sid)
+            if not count_ptr or count_ptr[0] == 0:
+                return False
+            rid_ptr = adv.GetSidSubAuthority(sid, count_ptr[0] - 1)
+            if not rid_ptr:
+                return False
+            return int(rid_ptr[0]) <= SECURITY_MANDATORY_LOW_RID
+        finally:
+            if h_token.value:
+                k32.CloseHandle(h_token)
+    except Exception:
+        return False
 
 
 def get_low_il_sandbox_tmp_root() -> Path:
