@@ -210,6 +210,8 @@ def test_codex_oauth_wham_usage_async_enrichment_and_get_quota():
     with patch("httpx.AsyncClient", return_value=mock_http_ctx):
         formatted = asyncio.run(engine.format_api_error_async(fake_exc))
         assert "💳 **API 用量已達上限** (方案：Business)" in formatted
+        assert "- Codex 5 小時視窗: 已用 100%" in formatted
+        assert "- Codex 7 天週額度視窗: 已用 32%" in formatted
         assert "⏳ **重置時間**：" in formatted
         assert "30 分" in formatted
 
@@ -810,6 +812,144 @@ def test_openai_codex_websocket_stream_and_handshake_fallback():
                 ),
             )
             assert engine.is_context_overflow(err_ctx) is True
+        finally:
+            await client.close()
+
+    asyncio.run(_run())
+
+
+def test_openai_ws_error_without_status_infers_non_retryable_and_overflow():
+    """WS 錯誤事件缺少 HTTP status 時，應依語意推導 429/400 並正確支援限流提示與超載偵測。"""
+    engine = OpenAIResponsesEngine(
+        client=SimpleNamespace(base_url="https://chatgpt.com/backend-api/codex"),
+        model="gpt-6.3-astra",
+        provider=PROVIDER_OPENAI,
+    )
+
+    err_limit = engine._build_stream_failure_error(
+        "error",
+        SimpleNamespace(
+            raw_payload={
+                "type": "error",
+                "error": {"message": "The usage limit has been reached"},
+            }
+        ),
+    )
+    assert err_limit.status_code == 429
+    assert engine.is_non_retryable_error(err_limit) is True
+    hint = engine.parse_api_error(err_limit)
+    assert hint is not None
+    assert "API 用量已達上限" in hint
+
+    err_ctx_failed = engine._build_stream_failure_error(
+        "response.failed",
+        SimpleNamespace(
+            raw_payload={
+                "type": "response.failed",
+                "response": {
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "message": "Your input exceeds the context window.",
+                    }
+                },
+            }
+        ),
+    )
+    assert err_ctx_failed.status_code == 400
+    assert engine.is_context_overflow(err_ctx_failed) is True
+    assert err_ctx_failed.body == {
+        "error": {
+            "code": "context_length_exceeded",
+            "message": "Your input exceeds the context window.",
+        }
+    }
+
+    err_str_status = engine._build_stream_failure_error(
+        "error",
+        SimpleNamespace(
+            raw_payload={
+                "type": "error",
+                "status": "429",
+                "error": {"message": "slow down"},
+            }
+        ),
+    )
+    assert err_str_status.status_code == 429
+    assert engine.is_non_retryable_error(err_str_status) is True
+
+
+def test_openai_ws_handshake_429_raises_api_error_without_http_fallback():
+    """WS 握手直接回 429 時應保留標頭與本文、不永久降級 HTTP，並產出含視窗明細的一致訊息。"""
+    from openai import AsyncOpenAI
+
+    from pocket_agent.engines.codex_ws import CodexWebSocketAPIError, CodexWebSocketHandshakeError
+
+    CodexOAuthQuotaStrategy._usage_cache = None
+
+    async def _run():
+        jwt_token = _make_fake_jwt(plan_type="business")
+        client = AsyncOpenAI(
+            api_key=jwt_token,
+            base_url="https://chatgpt.com/backend-api/codex",
+            default_headers={"originator": "pocket-agent", "chatgpt-account-id": "acc_1"},
+        )
+        future_ts = time.time() + 1800
+        wham_payload = {
+            "plan_type": "business",
+            "rate_limit": {
+                "primary_window": {
+                    "used_percent": 100,
+                    "reset_after_seconds": 1800,
+                    "reset_at": future_ts,
+                },
+                "secondary_window": {
+                    "used_percent": 40,
+                    "reset_after_seconds": 300000,
+                    "reset_at": future_ts + 300000,
+                },
+            },
+        }
+        fake_resp = Mock(status_code=200)
+        fake_resp.json.return_value = wham_payload
+        mock_http_instance = AsyncMock()
+        mock_http_instance.get.return_value = fake_resp
+        mock_http_ctx = AsyncMock()
+        mock_http_ctx.__aenter__.return_value = mock_http_instance
+
+        try:
+            engine = OpenAIResponsesEngine(client=client, model="gpt-6.3-astra", provider=PROVIDER_OPENAI)
+            ws_err = CodexWebSocketHandshakeError(
+                "WebSocket 握手失敗：HTTP/1.1 429 Too Many Requests",
+                status_code=429,
+                headers={"x-codex-primary-used-percent": "100"},
+                body_text='{"error": {"message": "The usage limit has been reached"}}',
+            )
+            with (
+                patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=True),
+                patch(
+                    "pocket_agent.engines.openai_engine.open_codex_ws_stream",
+                    new=AsyncMock(side_effect=ws_err),
+                ),
+                patch.object(client.responses, "create", new=AsyncMock()) as mock_http_create,
+            ):
+                with pytest.raises(CodexWebSocketAPIError) as exc_info:
+                    async for _ in engine.stream_chat([], "sys", [], None):
+                        pass
+
+            err = exc_info.value
+            assert err.status_code == 429
+            assert engine.is_non_retryable_error(err) is True
+            assert engine._ws_fallback_to_http is False
+            mock_http_create.assert_not_called()
+
+            with patch("httpx.AsyncClient", return_value=mock_http_ctx):
+                formatted = await engine.format_api_error_async(err)
+            assert "HTTP 429 Rate Limit Exceeded" in formatted
+            assert "伺服器回傳：The usage limit has been reached" in formatted
+            assert "💳 **API 用量已達上限** (方案：Business)" in formatted
+            assert "- Codex 5 小時視窗: 已用 100%" in formatted
+            assert "- Codex 7 天週額度視窗: 已用 40%" in formatted
+            assert "⏳ **重置時間**：" in formatted
         finally:
             await client.close()
 

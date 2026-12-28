@@ -32,9 +32,18 @@ _TERMINAL_EVENT_TYPES: frozenset[str] = frozenset(
 class CodexWebSocketHandshakeError(ConnectionError):
     """WebSocket 握手完成前失敗（TCP/Proxy/TLS/非 101 回應），可供上層安全降級 HTTP SSE。"""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        headers: dict[str, str] | None = None,
+        body_text: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.headers = headers
+        self.body_text = body_text
 
 
 class CodexWebSocketAPIError(RuntimeError):
@@ -48,12 +57,14 @@ class CodexWebSocketAPIError(RuntimeError):
         code: str | None = None,
         param: str | None = None,
         body: dict[str, Any] | None = None,
+        response: Any = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.param = param
         self.body = body
+        self.response = response
 
 
 def build_codex_ws_url(base_url: str) -> str:
@@ -124,16 +135,39 @@ async def _read_ws_frame(reader: asyncio.StreamReader) -> tuple[bool, int, bytes
 
 
 async def _read_http_head(reader: asyncio.StreamReader, max_bytes: int = _MAX_HTTP_HEAD_BYTES) -> bytes:
-    """讀取 HTTP 回應標頭區塊至 `\\r\\n\\r\\n`，並防止過長標頭耗盡記憶體。"""
-    buf = bytearray()
-    while b"\r\n\r\n" not in buf:
-        chunk = await reader.read(4096)
-        if not chunk:
-            break
-        buf.extend(chunk)
-        if len(buf) > max_bytes:
-            raise CodexWebSocketHandshakeError("HTTP 握手回應標頭超過安全上限")
-    return bytes(buf)
+    """讀取 HTTP 回應標頭區塊至 `\\r\\n\\r\\n`，精準停在標頭尾端避免吞掉後續資料。"""
+    try:
+        data = await reader.readuntil(b"\r\n\r\n")
+    except asyncio.LimitOverrunError as exc:
+        raise CodexWebSocketHandshakeError("HTTP 握手回應標頭超過安全上限") from exc
+    except asyncio.IncompleteReadError as exc:
+        return exc.partial
+    if len(data) > max_bytes:
+        raise CodexWebSocketHandshakeError("HTTP 握手回應標頭超過安全上限")
+    return data
+
+
+async def _read_handshake_error_body(
+    reader: asyncio.StreamReader,
+    resp_headers: dict[str, str],
+    *,
+    timeout: float = 2.0,
+    max_bytes: int = 8192,
+) -> str | None:
+    """於握手回傳 402/429 時嘗試讀取精簡錯誤本文，供上層解析額度與訊息。"""
+    raw_len = resp_headers.get("content-length", "").strip()
+    try:
+        if raw_len.isdigit():
+            n = int(raw_len)
+            if n <= 0:
+                return None
+            chunk = await asyncio.wait_for(reader.readexactly(min(n, max_bytes)), timeout=timeout)
+        else:
+            chunk = await asyncio.wait_for(reader.read(max_bytes), timeout=timeout)
+    except Exception:
+        return None
+    text = chunk.decode("utf-8", "replace").strip()
+    return text or None
 
 
 def _resolve_proxy_url(host: str, scheme: str) -> str | None:
@@ -407,9 +441,12 @@ async def open_codex_ws_stream(
         status_line, resp_headers = _parse_http_headers(raw_head.decode("utf-8", "replace"))
         status_code = _parse_http_status_code(status_line)
         if status_code != 101:
+            body_text = await _read_handshake_error_body(reader, resp_headers) if status_code in (402, 429) else None
             raise CodexWebSocketHandshakeError(
                 f"WebSocket 握手失敗：{status_line or '(空回應)'}",
                 status_code=status_code,
+                headers=resp_headers,
+                body_text=body_text,
             )
         accept = resp_headers.get("sec-websocket-accept", "")
         if accept != _expected_accept_key(ws_key):

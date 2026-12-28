@@ -245,15 +245,17 @@ class BaseEngine:
 
     def is_context_overflow(self, exc: Exception) -> bool:
         """
-        判斷例外是否為「上下文長度超載」。預設以 HTTP 400 搭配常見關鍵字判斷，
+        判斷例外是否為「上下文長度超載」。預設以 HTTP 400 搭配結構化錯誤碼與常見關鍵字判斷，
         子類別可覆寫以支援各供應商特有的錯誤格式。
         """
         if getattr(exc, "status_code", None) != 400:
             return False
-        _, clean_msg = self.extract_error_payload(exc)
-        err_msg = f"{clean_msg}\n{exc}".lower()
+        payload, clean_msg = self.extract_error_payload(exc)
+        err_code = str(getattr(exc, "code", None) or (payload.get("code") if isinstance(payload, dict) else "") or "")
+        err_msg = f"{err_code}\n{clean_msg}\n{exc}".lower()
         return any(
-            key in err_msg for key in ("context_length_exceeded", "context length", "too large", "maximum context")
+            key in err_msg
+            for key in ("context_length_exceeded", "context length", "context window", "too large", "maximum context")
         )
 
     @classmethod

@@ -332,3 +332,44 @@ def test_open_codex_ws_through_http_proxy_connect():
         assert [ev.type for ev in events] == ["response.completed"]
 
     asyncio.run(_run())
+
+
+def test_open_codex_ws_handshake_429_preserves_headers_and_body():
+    async def _run():
+        err_body = json.dumps({"error": {"message": "The usage limit has been reached"}}).encode("utf-8")
+
+        async def _handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            try:
+                await _read_http_request(reader)
+                writer.write(
+                    (
+                        "HTTP/1.1 429 Too Many Requests\r\n"
+                        "Content-Type: application/json\r\n"
+                        "x-codex-primary-used-percent: 100\r\n"
+                        f"Content-Length: {len(err_body)}\r\n\r\n"
+                    ).encode("ascii")
+                    + err_body
+                )
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_server(_handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            with pytest.raises(CodexWebSocketHandshakeError) as exc_info:
+                await open_codex_ws_stream(
+                    ws_url=f"ws://127.0.0.1:{port}/responses",
+                    headers={},
+                    payload={"type": "response.create"},
+                    ping_interval_sec=0,
+                )
+
+        err = exc_info.value
+        assert err.status_code == 429
+        assert isinstance(err.headers, dict)
+        assert err.headers["x-codex-primary-used-percent"] == "100"
+        assert err.body_text == err_body.decode("utf-8")
+
+    asyncio.run(_run())
