@@ -1004,3 +1004,31 @@ def test_welcome_and_toolbar_display_sandbox_status(monkeypatch):
         renderer.welcome(state)
         assert expected_welcome in stream.getvalue()
         assert expected_badge in fragment_list_to_text(toolbar(state, 160))
+
+
+@pytest.mark.parametrize(
+    ("loc", "expected_suffix"),
+    [
+        ("zh_TW", "（已達本輪網路檢索上限）"),
+        ("en_US", " (web research limit reached)"),
+    ],
+)
+def test_tool_done_web_limit_blocked_renders_without_tool_start(loc: str, expected_suffix: str):
+    """web_guard 硬上限攔截直接發出 tool_done（無前置 tool_start）時應顯示工具與雙語系後綴。"""
+    set_locale(loc)
+    stream, renderer = _make_renderer(width=120)
+    renderer.event(
+        "tool_done",
+        {
+            "call_id": "web-11",
+            "name": "read_url_content",
+            "arguments": '{"url": "https://example.com/report"}',
+            "result": "[調研上限攔截] 已達上限",
+            "ok": True,
+            "status": "web_limit_blocked",
+        },
+    )
+    out = stream.getvalue()
+    assert "read_url_content" in out
+    assert "https://example.com/report" in out
+    assert expected_suffix in out

@@ -208,18 +208,22 @@ def test_agent_web_research_convergence_limits(monkeypatch):
         agent.web_research_soft_limit = 5
         agent.web_research_hard_limit = 10
 
-        emitted_tool_results = []
+        emitted_tool_events = []
 
         def stream_listener(kind, data):
             if kind == "tool_done" and isinstance(data, dict):
-                emitted_tool_results.append(data.get("result", ""))
+                emitted_tool_events.append(data)
 
         agent.on_stream = stream_listener
 
         _thinking, reply, _usage = await agent.chat("進行調研任務")
         assert "完成任務輸出" in reply
+        emitted_tool_results = [ev.get("result", "") for ev in emitted_tool_events]
         assert any("系統提醒：調研收斂" in out for out in emitted_tool_results)
         assert any("調研上限攔截" in out for out in emitted_tool_results)
+        blocked_events = [ev for ev in emitted_tool_events if ev.get("status") == "web_limit_blocked"]
+        assert len(blocked_events) == 1
+        assert blocked_events[0].get("arguments") == '{"query": "q_11"}'
 
     asyncio.run(_test())
 

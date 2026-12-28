@@ -22,6 +22,7 @@ from pocket_agent.engines.base import (
     usage_field,
 )
 from pocket_agent.system.constants import PROVIDER_OPENAI, PROVIDER_OPENAI_API
+from pocket_agent.system.paths import get_active_session_id
 from pocket_agent.tools.image import disable_model_param
 
 log = logging.getLogger("pocket-agent")
@@ -496,6 +497,7 @@ class OpenAIApiQuotaStrategy(OpenAIErrorQuotaStrategy):
 class OpenAIResponsesEngine(BaseEngine):
     supports_image_generation = True
     supports_reasoning_effort = True
+    supports_prompt_cache_key = True
     _PROGRESS_EVENT_TYPES: frozenset[str] = frozenset(
         {
             "response.created",
@@ -633,6 +635,40 @@ class OpenAIResponsesEngine(BaseEngine):
             "reasoning": reasoning,
         }
 
+    def _resolve_prompt_cache_key(self) -> str | None:
+        if not self.supports_prompt_cache_key:
+            return None
+        sid = get_active_session_id()
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()[:64]
+        return None
+
+    def _build_stream_extra_headers(self) -> dict[str, str]:
+        headers = {"Accept": "text/event-stream"}
+        base_url = str(getattr(self.client, "base_url", "") or "")
+        if _url_matches_domain(base_url, "chatgpt.com"):
+            sid = get_active_session_id()
+            if isinstance(sid, str) and sid.strip():
+                headers["session_id"] = sid.strip()[:64]
+        return headers
+
+    def _prepare_stream_kwargs(
+        self,
+        input_items: list,
+        instructions: str,
+        tools: list,
+        reasoning: Any,
+        req_timeout: Any | None,
+    ) -> dict:
+        kwargs = self._build_request_kwargs(input_items, instructions, tools, reasoning)
+        cache_key = self._resolve_prompt_cache_key()
+        if cache_key:
+            kwargs["prompt_cache_key"] = cache_key
+        kwargs["extra_headers"] = self._build_stream_extra_headers()
+        if req_timeout is not None:
+            kwargs["timeout"] = req_timeout
+        return kwargs
+
     async def stream_chat(
         self,
         input_items: list,
@@ -647,10 +683,14 @@ class OpenAIResponsesEngine(BaseEngine):
         input_items = self.sanitize_input_items(input_items)
         effective_reasoning = NOT_GIVEN if reasoning_param is None else reasoning_param
 
-        request_kwargs = self._build_request_kwargs(input_items, instructions, tools, effective_reasoning)
         req_timeout = self._build_request_timeout(effective_reasoning)
-        if req_timeout is not None:
-            request_kwargs["timeout"] = req_timeout
+        request_kwargs = self._prepare_stream_kwargs(
+            input_items,
+            instructions,
+            tools,
+            effective_reasoning,
+            req_timeout,
+        )
 
         try:
             stream = await self.client.responses.create(**request_kwargs)
@@ -658,9 +698,13 @@ class OpenAIResponsesEngine(BaseEngine):
             if self._is_recoverable_image_tool_model_error(e, tools):
                 disable_model_param()
                 retry_tools = self._strip_image_tool_model_param(tools)
-                retry_kwargs = self._build_request_kwargs(input_items, instructions, retry_tools, effective_reasoning)
-                if req_timeout is not None:
-                    retry_kwargs["timeout"] = req_timeout
+                retry_kwargs = self._prepare_stream_kwargs(
+                    input_items,
+                    instructions,
+                    retry_tools,
+                    effective_reasoning,
+                    req_timeout,
+                )
                 stream = await self.client.responses.create(**retry_kwargs)
             else:
                 raise

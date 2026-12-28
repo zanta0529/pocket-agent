@@ -886,7 +886,14 @@ class TurnLoopRunner:
                     pass
                 self.agent._emit(
                     "tool_done",
-                    {"call_id": fc["call_id"], "name": fc["name"], "result": blocked_result, "ok": True},
+                    {
+                        "call_id": fc["call_id"],
+                        "name": fc["name"],
+                        "arguments": fc["arguments"],
+                        "result": blocked_result,
+                        "ok": True,
+                        "status": "web_limit_blocked",
+                    },
                 )
                 _commit_tool_pair(fc, blocked_result)
                 all_errors = False

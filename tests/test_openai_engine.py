@@ -580,3 +580,75 @@ def test_openai_resolve_stream_idle_timeout_and_request_timeout():
             assert engine_real._build_request_timeout({"effort": "medium", "summary": "auto"}) is None
     finally:
         asyncio.run(real_client.close())
+
+
+def test_openai_responses_stream_accept_header_and_prompt_cache_key():
+    """驗證 SSE Accept 標頭、prompt_cache_key 與 Codex session_id 標頭注入規則。"""
+    from pocket_agent.engines.github_copilot_engine import GitHubCopilotEngine
+    from pocket_agent.engines.openai_siwc_engine import OpenAISiwcEngine
+    from pocket_agent.system.paths import session_scope
+
+    async def _call(engine):
+        fake_stream = _ResponsesFakeStream(
+            [SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))]
+        )
+        engine.client.responses.create = AsyncMock(return_value=fake_stream)
+        async for _ in engine.stream_chat(input_items=[], instructions="", tools=[], reasoning_param=None):
+            pass
+        return engine.client.responses.create.call_args.kwargs
+
+    def _mock_client(base_url: str):
+        return SimpleNamespace(base_url=base_url, responses=SimpleNamespace(create=AsyncMock()))
+
+    async def _run():
+        # 1. 無 session_scope 時不送 prompt_cache_key / session_id
+        eng_no_sess = OpenAIResponsesEngine(
+            client=_mock_client("https://chatgpt.com/backend-api/codex"),
+            model="gpt-6.3-astra",
+        )
+        kw_no_sess = await _call(eng_no_sess)
+        assert kw_no_sess["extra_headers"] == {"Accept": "text/event-stream"}
+        assert "prompt_cache_key" not in kw_no_sess
+
+        with session_scope("20261228-test-sess"):
+            # 2. Codex OAuth
+            eng_codex = OpenAIResponsesEngine(
+                client=_mock_client("https://chatgpt.com/backend-api/codex"),
+                model="gpt-6.3-astra",
+            )
+            kw_codex = await _call(eng_codex)
+            assert kw_codex["prompt_cache_key"] == "20261228-test-sess"
+            assert kw_codex["extra_headers"] == {
+                "Accept": "text/event-stream",
+                "session_id": "20261228-test-sess",
+            }
+
+            # 3. OpenAI API & SIWC
+            eng_api = OpenAIResponsesEngine(
+                client=_mock_client("https://api.openai.com/v1"),
+                model="gpt-6.3-astra",
+                provider=PROVIDER_OPENAI_API,
+            )
+            kw_api = await _call(eng_api)
+            assert kw_api["prompt_cache_key"] == "20261228-test-sess"
+            assert kw_api["extra_headers"] == {"Accept": "text/event-stream"}
+
+            eng_siwc = OpenAISiwcEngine(
+                client=_mock_client("https://api.openai.com/v1"),
+                model="gpt-6.3-astra",
+            )
+            kw_siwc = await _call(eng_siwc)
+            assert kw_siwc["prompt_cache_key"] == "20261228-test-sess"
+            assert kw_siwc["extra_headers"] == {"Accept": "text/event-stream"}
+
+            # 4. GitHub Copilot Responses route: sends Accept, omits prompt_cache_key
+            eng_copilot = GitHubCopilotEngine(
+                client=_mock_client("https://api.githubcopilot.com"),
+                model="gpt-5.4",
+            )
+            assert eng_copilot._responses_engine is not None
+            kw_copilot = await _call(eng_copilot._responses_engine)
+            assert "prompt_cache_key" not in kw_copilot
+            assert kw_copilot["extra_headers"] == {"Accept": "text/event-stream"}
+
+    asyncio.run(_run())

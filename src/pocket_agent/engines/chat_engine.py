@@ -348,6 +348,7 @@ class StandardChatCompletionsEngine(BaseEngine):
             "messages": messages,
             "tools": chat_tools,
             "stream": True,
+            "extra_headers": {"Accept": "text/event-stream"},
         }
         if self.supports_stream_usage:
             create_kwargs["stream_options"] = {"include_usage": True}

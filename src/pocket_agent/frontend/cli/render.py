@@ -600,6 +600,7 @@ _SOFT_TOOL_STATUS_STYLES: dict[str, tuple[str, str]] = {
     "not_found": ("bold green", "cli.tool_not_found_suffix"),
     "overwrite_required": ("bold yellow", "cli.tool_overwrite_required_suffix"),
     "target_not_found": ("bold yellow", "cli.tool_target_not_found_suffix"),
+    "web_limit_blocked": ("bold yellow", "cli.tool_web_limit_suffix"),
 }
 
 TargetExtractor = Callable[[str, dict[str, Any]], tuple[str, bool] | None]
@@ -1230,6 +1231,30 @@ class CliRenderer:
         self._active_status = status
         status.start()
 
+    def _build_tool_display_info(
+        self,
+        name: str,
+        args_raw: str,
+        *,
+        is_safe_read: bool = False,
+    ) -> dict[str, Any]:
+        real_name = name.split("::")[-1]
+        sa_name = name.split("::", 1)[0] if "::" in name else None
+        server_tag, real_name = parse_mcp_tool_name(real_name)
+        action = _classify_tool_action(real_name.lower())
+        target = self._extract_tool_target(name, args_raw)
+        return {
+            "name": name,
+            "real_name": real_name,
+            "action": action,
+            "action_color": "bold yellow",
+            "name_color": "bold green" if is_safe_read else "bold cyan",
+            "target": plain(target) if target else "",
+            "summary": plain(target) if target else "",
+            "sa_name": sa_name,
+            "server_tag": server_tag,
+        }
+
     def _on_tool_start(self, data: object) -> None:
         raw_input_name = data.get("name", str(data)) if isinstance(data, dict) else str(data)
         if raw_input_name.split("::")[-1] == AUTO_ROUTE_STEPS_TOOL:
@@ -1252,27 +1277,14 @@ class CliRenderer:
             is_safe_read = False
             call_id = name
 
-        real_name = name.split("::")[-1]
-        sa_name = name.split("::", 1)[0] if "::" in name else None
-        server_tag, real_name = parse_mcp_tool_name(real_name)
-
-        action = _classify_tool_action(real_name.lower())
-        action_color = "bold yellow"
-        name_color = "bold green" if is_safe_read else "bold cyan"
-        target = self._extract_tool_target(name, args_raw)
+        info = self._build_tool_display_info(name, args_raw, is_safe_read=is_safe_read)
+        action = info["action"]
+        real_name = info["real_name"]
+        sa_name = info["sa_name"]
+        target = info["target"]
 
         # 暫存供 tool_done 使用
-        self._pending_tools[call_id] = {
-            "name": name,
-            "real_name": real_name,
-            "action": action,
-            "action_color": action_color,
-            "name_color": name_color,
-            "target": plain(target) if target else "",
-            "summary": plain(target) if target else "",
-            "sa_name": sa_name,
-            "server_tag": server_tag,
-        }
+        self._pending_tools[call_id] = info
 
         if is_multi:
             if sa_name and self._active_status is not None:
@@ -1388,6 +1400,12 @@ class CliRenderer:
             status = data.get("status") or ("ok" if ok else "error")
 
             info = self._pending_tools.pop(call_id, None)
+            if info is None and status in _SOFT_TOOL_STATUS_STYLES and name:
+                info = self._build_tool_display_info(
+                    name,
+                    str(data.get("arguments") or ""),
+                    is_safe_read=True,
+                )
             if info:
                 is_error = status == "error" or not ok
                 if is_error:
