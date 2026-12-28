@@ -10,6 +10,7 @@ from openai import AsyncAzureOpenAI as _DefaultAsyncAzureOpenAI
 from openai import AsyncOpenAI as _DefaultAsyncOpenAI
 
 from pocket_agent.system.config import MissingKeyException, config, resolve_stream_timeout_sec
+from pocket_agent.system.constants import DEFAULT_SDK_MAX_RETRIES
 from pocket_agent.system.i18n import t
 from pocket_agent.system.providers.base import OpenAICompatibleProvider
 
@@ -98,12 +99,20 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
         effective_timeout = (
             max(self.timeout_seconds, read_timeout) if read_timeout is not None else self.timeout_seconds
         )
-        timeout = httpx.Timeout(
+        if read_timeout is not None:
+            http_timeout = httpx.Timeout(
+                timeout=effective_timeout,
+                connect=self.connect_timeout_seconds,
+                read=read_timeout,
+            )
+        else:
+            http_timeout = httpx.Timeout(timeout=effective_timeout, connect=self.connect_timeout_seconds)
+        sdk_timeout = self.build_sdk_timeout(
             timeout=effective_timeout,
             connect=self.connect_timeout_seconds,
             read=read_timeout,
         )
-        http_client = self.build_async_http_client(timeout)
+        http_client = self.build_async_http_client(http_timeout)
         mod = sys.modules.get(self.__class__.__module__)
 
         if api_version and not _is_v1_endpoint(endpoint):
@@ -113,7 +122,8 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
                 api_key=str(api_key).strip(),
                 api_version=api_version,
                 http_client=http_client,
-                timeout=timeout,
+                timeout=sdk_timeout,
+                max_retries=DEFAULT_SDK_MAX_RETRIES,
             )
 
         v1_base_url = _normalize_v1_base_url(endpoint)
@@ -122,7 +132,8 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
             api_key=str(api_key).strip(),
             base_url=v1_base_url,
             http_client=http_client,
-            timeout=timeout,
+            timeout=sdk_timeout,
+            max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
     def fetch_models(self) -> List[str]:

@@ -892,3 +892,43 @@ def test_turn_loop_abort_message_includes_format_error_summary():
         assert "unsupported field foo" in reply
 
     asyncio.run(_run())
+
+
+def test_chat_engine_sends_sse_accept_header():
+    async def _run():
+        stream = _AsyncChunkStream([_make_chunk(content="ok", finish_reason="stop")])
+        create_mock = AsyncMock(return_value=stream)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_mock)))
+        engine = StandardChatCompletionsEngine(client=client, model="test-model")
+
+        events = [ev async for ev in engine.stream_chat([{"role": "user", "content": "hi"}], "sys", [], None)]
+
+        assert any(isinstance(ev, EventText) and ev.delta == "ok" for ev in events)
+        call_kwargs = create_mock.call_args.kwargs
+        assert call_kwargs["extra_headers"] == {"Accept": "text/event-stream"}
+        assert "prompt_cache_key" not in call_kwargs
+
+    asyncio.run(_run())
+
+
+def test_chat_engine_raw_response_sends_sse_accept_header():
+    async def _run():
+        stream = _AsyncChunkStream([_make_chunk(content="ok", finish_reason="stop")])
+        raw_resp = SimpleNamespace(headers={}, parse=lambda: stream)
+        raw_create_mock = AsyncMock(return_value=raw_resp)
+        completions = SimpleNamespace(
+            create=AsyncMock(),
+            with_raw_response=SimpleNamespace(create=raw_create_mock),
+        )
+        client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        engine = GroqEngine(client=client, model="llama-3.3-70b-versatile")
+
+        events = [ev async for ev in engine.stream_chat([{"role": "user", "content": "hi"}], "sys", [], None)]
+
+        assert any(isinstance(ev, EventText) and ev.delta == "ok" for ev in events)
+        call_kwargs = raw_create_mock.call_args.kwargs
+        assert call_kwargs["extra_headers"] == {"Accept": "text/event-stream"}
+        assert "prompt_cache_key" not in call_kwargs
+        completions.create.assert_not_called()
+
+    asyncio.run(_run())

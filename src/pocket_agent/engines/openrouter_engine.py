@@ -213,7 +213,7 @@ class OpenRouterEngine(StandardChatCompletionsEngine):
             if status_code is not None and str(status_code) not in clean_msg:
                 return f"Error code: {status_code} - {clean_msg}"
             return clean_msg
-        return raw_str
+        return super().format_error_summary(exc)
 
     def parse_api_error(self, exc: Exception) -> str | None:
         """Parse OpenRouter APIStatusError for reset time or remedy hint."""

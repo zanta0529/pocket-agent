@@ -7,6 +7,7 @@ from openai import AsyncOpenAI
 
 from pocket_agent.system.config import resolve_stream_timeout_sec
 from pocket_agent.system.constants import (
+    DEFAULT_SDK_MAX_RETRIES,
     DEFAULT_STREAM_READ_TIMEOUT_SEC,
     PROVIDER_OPENAI_SIWC,
     SIWC_MODELS_TIMEOUT_SEC,
@@ -68,6 +69,7 @@ class OpenAISiwcProvider(BaseProvider):
             base_url=SIWC_RESOURCE,
             http_client=http_client,
             timeout=sdk_timeout,
+            max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
     def fetch_models(self) -> List[str]:

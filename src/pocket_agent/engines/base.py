@@ -245,15 +245,17 @@ class BaseEngine:
 
     def is_context_overflow(self, exc: Exception) -> bool:
         """
-        判斷例外是否為「上下文長度超載」。預設以 HTTP 400 搭配常見關鍵字判斷，
+        判斷例外是否為「上下文長度超載」。預設以 HTTP 400 搭配結構化錯誤碼與常見關鍵字判斷，
         子類別可覆寫以支援各供應商特有的錯誤格式。
         """
         if getattr(exc, "status_code", None) != 400:
             return False
-        _, clean_msg = self.extract_error_payload(exc)
-        err_msg = f"{clean_msg}\n{exc}".lower()
+        payload, clean_msg = self.extract_error_payload(exc)
+        err_code = str(getattr(exc, "code", None) or (payload.get("code") if isinstance(payload, dict) else "") or "")
+        err_msg = f"{err_code}\n{clean_msg}\n{exc}".lower()
         return any(
-            key in err_msg for key in ("context_length_exceeded", "context length", "too large", "maximum context")
+            key in err_msg
+            for key in ("context_length_exceeded", "context length", "context window", "too large", "maximum context")
         )
 
     @classmethod
@@ -765,9 +767,49 @@ class BaseEngine:
 
         return None, err_msg
 
+    @staticmethod
+    def _format_cause_chain(
+        exc: Exception,
+        *,
+        max_depth: int = 3,
+        max_part_chars: int = 200,
+    ) -> str:
+        """沿 __cause__（或未抑制之 __context__）展開精簡底層例外原因。"""
+        parts: list[str] = []
+        seen: set[int] = {id(exc)}
+        prev_msg = " ".join(str(exc).split())
+        cur: BaseException | None = exc
+
+        for _ in range(max_depth):
+            if cur is None:
+                break
+            next_exc = cur.__cause__
+            if next_exc is None and not cur.__suppress_context__:
+                next_exc = cur.__context__
+            if not isinstance(next_exc, BaseException) or id(next_exc) in seen:
+                break
+            seen.add(id(next_exc))
+            cur = next_exc
+
+            clean_msg = " ".join(str(next_exc).split())
+            if len(clean_msg) > max_part_chars:
+                clean_msg = clean_msg[:max_part_chars] + "…"
+            type_name = type(next_exc).__name__
+            if clean_msg and clean_msg != prev_msg:
+                parts.append(f"{type_name}: {clean_msg}")
+            else:
+                parts.append(type_name)
+            prev_msg = clean_msg
+
+        return " <- ".join(parts)
+
     def format_error_summary(self, exc: Exception) -> str:
         """回傳用於日誌與錯誤中止訊息的精簡例外摘要；子類別可覆寫補充協定細節。"""
-        return str(exc)
+        cause_chain = self._format_cause_chain(exc)
+        if not cause_chain:
+            return str(exc)
+        base = " ".join(str(exc).split()) or type(exc).__name__
+        return f"{base} (caused by {cause_chain})"
 
     @staticmethod
     def format_reset_time_hint(

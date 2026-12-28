@@ -43,7 +43,6 @@ class OpenCodeProvider(OpenAICompatibleProvider):
     timeout_seconds = 180.0
     connect_timeout_seconds = 15.0
     read_timeout_seconds = DEFAULT_STREAM_READ_TIMEOUT_SEC
-    use_shared_http_client = True
     fail_on_auth_error = True
     fallback_models = ()
 

@@ -119,6 +119,7 @@
     "tool_not_found_suffix": "（不存在）",
     "tool_overwrite_required_suffix": "（已存在，需確認覆寫）",
     "tool_target_not_found_suffix": "（未找到相符內容）",
+    "tool_web_limit_suffix": "（已達本輪網路檢索上限）",
     "session_invalid_id": "無效的 Session ID 格式：{id}",
     "session_id_not_found": "找不到指定對話（或簽章驗證失敗）：{id}",
     "cli_resume_conflict": "--resume 與 -c/--conversation 不可同時使用。",

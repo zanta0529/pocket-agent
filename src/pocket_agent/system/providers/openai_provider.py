@@ -5,7 +5,11 @@ import httpx
 from openai import AsyncOpenAI
 
 from pocket_agent.system.config import config, resolve_stream_timeout_sec
-from pocket_agent.system.constants import DEFAULT_STREAM_READ_TIMEOUT_SEC, PROVIDER_OPENAI
+from pocket_agent.system.constants import (
+    DEFAULT_SDK_MAX_RETRIES,
+    DEFAULT_STREAM_READ_TIMEOUT_SEC,
+    PROVIDER_OPENAI,
+)
 from pocket_agent.system.providers.base import BaseProvider, OpenAICompatibleProvider
 
 log = logging.getLogger("pocket-agent")
@@ -48,13 +52,16 @@ class OpenAIProvider(BaseProvider):
             extra_headers["chatgpt-account-id"] = account_id
 
         read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
-        timeout = httpx.Timeout(timeout=max(1800.0, read_timeout), connect=15.0, read=read_timeout)
+        effective_timeout = max(1800.0, read_timeout)
+        http_timeout = httpx.Timeout(timeout=effective_timeout, connect=15.0, read=read_timeout)
+        sdk_timeout = self.build_sdk_timeout(timeout=effective_timeout, connect=15.0, read=read_timeout)
         return AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             default_headers=extra_headers,
-            http_client=self.build_async_http_client(timeout),
-            timeout=timeout,
+            http_client=self.build_async_http_client(http_timeout),
+            timeout=sdk_timeout,
+            max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
     def fetch_models(self) -> List[str]:
@@ -120,6 +127,5 @@ class OpenAIApiProvider(OpenAICompatibleProvider):
     timeout_seconds = 180.0
     connect_timeout_seconds = 15.0
     read_timeout_seconds = DEFAULT_STREAM_READ_TIMEOUT_SEC
-    use_shared_http_client = True
     fail_on_auth_error = True
     fallback_models = ("gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "o1-preview", "o1-mini")

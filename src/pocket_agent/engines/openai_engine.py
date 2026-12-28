@@ -1,7 +1,9 @@
+import json
 import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable, Optional
 from urllib.parse import urlparse
 
@@ -21,7 +23,19 @@ from pocket_agent.engines.base import (
     QuotaInfo,
     usage_field,
 )
-from pocket_agent.system.constants import PROVIDER_OPENAI, PROVIDER_OPENAI_API
+from pocket_agent.engines.codex_ws import (
+    CodexWebSocketAPIError,
+    CodexWebSocketHandshakeError,
+    build_codex_ws_url,
+    open_codex_ws_stream,
+)
+from pocket_agent.system.config import is_codex_websocket_enabled
+from pocket_agent.system.constants import (
+    CODEX_WEBSOCKET_BETA_HEADER,
+    PROVIDER_OPENAI,
+    PROVIDER_OPENAI_API,
+)
+from pocket_agent.system.paths import get_active_session_id
 from pocket_agent.tools.image import disable_model_param
 
 log = logging.getLogger("pocket-agent")
@@ -68,6 +82,7 @@ class OpenAIRateLimitDetails:
     plan_type: str | None = None
     resets_at: float | None = None
     resets_in_seconds: float | None = None
+    window_lines: tuple[str, ...] = ()
 
 
 class OpenAIErrorQuotaStrategy(ABC):
@@ -254,6 +269,11 @@ class OpenAIErrorQuotaStrategy(ABC):
                     resets_at = w_at
                 if resets_in_seconds is None and w_in is not None:
                     resets_in_seconds = w_in
+                window_lines = tuple(self._format_codex_window_lines(rate_limit))
+            else:
+                window_lines = ()
+        else:
+            window_lines = ()
 
         if not is_usage_limit and "usage limit has been reached" in err_text.lower():
             is_usage_limit = True
@@ -263,7 +283,34 @@ class OpenAIErrorQuotaStrategy(ABC):
             plan_type=format_plan_name(plan_raw),
             resets_at=resets_at,
             resets_in_seconds=resets_in_seconds,
+            window_lines=window_lines,
         )
+
+    @classmethod
+    def _format_codex_window_lines(cls, rate_limit: Any) -> list[str]:
+        """將 Codex rate_limit 視窗資料格式化為與 /quota 一致的明細清單。"""
+        if not isinstance(rate_limit, dict):
+            return []
+        from pocket_agent.system.i18n import t
+
+        extra_lines: list[str] = []
+        window_defs = (
+            ("primary_window", t("quota.codex_5h_window")),
+            ("secondary_window", t("quota.codex_7d_window")),
+        )
+        prefix = t("quota.reset_hint_prefix")
+        unknown_label = t("quota.unknown")
+        for key, label in window_defs:
+            win = rate_limit.get(key)
+            if not isinstance(win, dict):
+                continue
+            used_pct = win.get("used_percent")
+            w_at, w_in = cls._extract_window_reset(win)
+            reset_hint = BaseEngine.format_reset_time_hint(resets_at=w_at, resets_in_seconds=w_in)
+            clean_reset = reset_hint.replace(prefix, "") if reset_hint else unknown_label
+            if used_pct is not None:
+                extra_lines.append(t("quota.codex_window_line", label=label, used=used_pct, reset=clean_reset))
+        return extra_lines
 
     @abstractmethod
     def parse_error_details(self, exc: Exception) -> OpenAIRateLimitDetails:
@@ -283,8 +330,9 @@ class OpenAIErrorQuotaStrategy(ABC):
         lines: list[str] = []
         if details.is_usage_limit:
             plan_suffix = t("quota.plan_suffix", plan=details.plan_type) if details.plan_type else ""
-            lines.append(t("quota.usage_limit_reached", plan_suffix=plan_suffix))
-
+            lines.append(t("quota.usage_limit_reached", plan_suffix=plan_suffix).strip())
+        if details.window_lines:
+            lines.append("\n".join(f"- {line}" for line in details.window_lines))
         if hint:
             lines.append(hint.strip())
 
@@ -408,7 +456,8 @@ class CodexOAuthQuotaStrategy(OpenAIErrorQuotaStrategy):
     async def enrich_error_details_async(self, details: OpenAIRateLimitDetails) -> OpenAIRateLimitDetails:
         if not details.is_usage_limit:
             return details
-        if details.plan_type and (details.resets_at is not None or details.resets_in_seconds is not None):
+        has_reset = details.resets_at is not None or details.resets_in_seconds is not None
+        if details.plan_type and has_reset and details.window_lines:
             return details
 
         data = await self._fetch_wham_usage_data(use_cache=False)
@@ -418,9 +467,11 @@ class CodexOAuthQuotaStrategy(OpenAIErrorQuotaStrategy):
         if not details.plan_type and data.get("plan_type"):
             details.plan_type = format_plan_name(str(data["plan_type"]))
 
-        if details.resets_at is None and details.resets_in_seconds is None:
-            rate_limit = data.get("rate_limit")
-            if isinstance(rate_limit, dict):
+        rate_limit = data.get("rate_limit")
+        if isinstance(rate_limit, dict):
+            if not details.window_lines:
+                details.window_lines = tuple(self._format_codex_window_lines(rate_limit))
+            if details.resets_at is None and details.resets_in_seconds is None:
                 pri_win = rate_limit.get("primary_window")
                 sec_win = rate_limit.get("secondary_window")
                 target_win = (
@@ -451,25 +502,7 @@ class CodexOAuthQuotaStrategy(OpenAIErrorQuotaStrategy):
                 )
             return QuotaInfo(is_supported=False, message=t("quota.codex_oauth_unavailable"))
 
-        extra_lines: list[str] = []
-        rate_limit = data.get("rate_limit")
-        if isinstance(rate_limit, dict):
-            window_defs = (
-                ("primary_window", t("quota.codex_5h_window")),
-                ("secondary_window", t("quota.codex_7d_window")),
-            )
-            prefix = t("quota.reset_hint_prefix")
-            unknown_label = t("quota.unknown")
-            for key, label in window_defs:
-                win = rate_limit.get(key)
-                if not isinstance(win, dict):
-                    continue
-                used_pct = win.get("used_percent")
-                w_at, w_in = self._extract_window_reset(win)
-                reset_hint = BaseEngine.format_reset_time_hint(resets_at=w_at, resets_in_seconds=w_in)
-                clean_reset = reset_hint.replace(prefix, "") if reset_hint else unknown_label
-                if used_pct is not None:
-                    extra_lines.append(t("quota.codex_window_line", label=label, used=used_pct, reset=clean_reset))
+        extra_lines = self._format_codex_window_lines(data.get("rate_limit"))
 
         return QuotaInfo(
             is_supported=True,
@@ -496,8 +529,14 @@ class OpenAIApiQuotaStrategy(OpenAIErrorQuotaStrategy):
 class OpenAIResponsesEngine(BaseEngine):
     supports_image_generation = True
     supports_reasoning_effort = True
+    supports_prompt_cache_key = True
+    supports_codex_websocket = True
     _PROGRESS_EVENT_TYPES: frozenset[str] = frozenset(
         {
+            "codex.rate_limits",
+            "codex.response.metadata",
+            "response.metadata",
+            "responsesapi.websocket_timing",
             "response.created",
             "response.in_progress",
             "response.reasoning_summary_part.added",
@@ -511,6 +550,7 @@ class OpenAIResponsesEngine(BaseEngine):
     def __init__(self, client: Any, model: str, provider: str | None = None):
         super().__init__(client=client, model=model, provider=provider)
         self._quota_strategy: OpenAIErrorQuotaStrategy | None = None
+        self._ws_fallback_to_http: bool = False
 
     async def fetch_context_window(self) -> int | None:
         """針對 Codex OAuth 後端非同步查詢 `/models` 取得模型視窗並寫入快取。"""
@@ -633,6 +673,228 @@ class OpenAIResponsesEngine(BaseEngine):
             "reasoning": reasoning,
         }
 
+    def _resolve_prompt_cache_key(self) -> str | None:
+        if not self.supports_prompt_cache_key:
+            return None
+        sid = get_active_session_id()
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()[:64]
+        return None
+
+    def _build_stream_extra_headers(self) -> dict[str, str]:
+        headers = {"Accept": "text/event-stream"}
+        base_url = str(getattr(self.client, "base_url", "") or "")
+        if _url_matches_domain(base_url, "chatgpt.com"):
+            sid = get_active_session_id()
+            if isinstance(sid, str) and sid.strip():
+                headers["session_id"] = sid.strip()[:64]
+        return headers
+
+    def _prepare_stream_kwargs(
+        self,
+        input_items: list,
+        instructions: str,
+        tools: list,
+        reasoning: Any,
+        req_timeout: Any | None,
+    ) -> dict:
+        kwargs = self._build_request_kwargs(input_items, instructions, tools, reasoning)
+        cache_key = self._resolve_prompt_cache_key()
+        if cache_key:
+            kwargs["prompt_cache_key"] = cache_key
+        kwargs["extra_headers"] = self._build_stream_extra_headers()
+        if req_timeout is not None:
+            kwargs["timeout"] = req_timeout
+        return kwargs
+
+    def _should_use_codex_websocket(self) -> bool:
+        """僅對啟用開關的真實 OpenAI SDK Codex OAuth (chatgpt.com) 連線啟用 WebSocket 傳輸。"""
+        if not self.supports_codex_websocket or self._ws_fallback_to_http:
+            return False
+        if not is_codex_websocket_enabled():
+            return False
+        client_mod = type(self.client).__module__ if self.client is not None else ""
+        if client_mod != "openai" and not client_mod.startswith("openai."):
+            return False
+        base_url = str(getattr(self.client, "base_url", "") or "")
+        if not _url_matches_domain(base_url, "chatgpt.com"):
+            return False
+        api_key = getattr(self.client, "api_key", None)
+        return isinstance(api_key, str) and bool(api_key.strip())
+
+    def _build_ws_headers(self) -> dict[str, str]:
+        """組裝 Codex WebSocket 握手標頭（保留帳號識別標頭並切換 responses_websockets beta）。"""
+        headers: dict[str, str] = {}
+        default_headers = getattr(self.client, "default_headers", None)
+        if default_headers and hasattr(default_headers, "items"):
+            for k, v in default_headers.items():
+                key = str(k)
+                if key.lower() in ("authorization", "accept", "openai-beta"):
+                    continue
+                if isinstance(v, str) and v.strip():
+                    headers[key] = v
+        if not any(k.lower() == "originator" for k in headers):
+            headers["originator"] = "pocket-agent"
+        api_key = str(getattr(self.client, "api_key", "") or "").strip()
+        headers["Authorization"] = f"Bearer {api_key}"
+        headers["OpenAI-Beta"] = CODEX_WEBSOCKET_BETA_HEADER
+        sid = get_active_session_id()
+        if isinstance(sid, str) and sid.strip():
+            headers["session_id"] = sid.strip()[:64]
+        return headers
+
+    @staticmethod
+    def _build_ws_payload(request_kwargs: dict[str, Any]) -> dict[str, Any]:
+        """將 responses.create 參數轉為 WebSocket `response.create` JSON 荷載。"""
+        payload: dict[str, Any] = {"type": "response.create"}
+        for k, v in request_kwargs.items():
+            if k in ("stream", "extra_headers", "timeout"):
+                continue
+            if v is None or type(v).__name__ in ("NotGiven", "Omit"):
+                continue
+            payload[k] = v
+        return payload
+
+    @staticmethod
+    def _build_stream_failure_error(etype: str, event: Any) -> CodexWebSocketAPIError:
+        """將串流失敗／錯誤事件轉為保留結構化欄位的 CodexWebSocketAPIError。"""
+        raw_payload = getattr(event, "raw_payload", None)
+        raw_dict = raw_payload if isinstance(raw_payload, dict) else None
+        err_obj = getattr(event, "error", None) or getattr(event, "response", None)
+        err_dict: dict[str, Any] = {}
+        nested_in_response = False
+        if isinstance(raw_dict, dict):
+            nested = raw_dict.get("error")
+            if isinstance(nested, dict):
+                err_dict = nested
+            elif isinstance(raw_dict.get("response"), dict) and isinstance(raw_dict["response"].get("error"), dict):
+                err_dict = raw_dict["response"]["error"]
+                nested_in_response = True
+            else:
+                err_dict = raw_dict
+
+        raw_status = (
+            (raw_dict or {}).get("status")
+            or (raw_dict or {}).get("status_code")
+            or err_dict.get("status_code")
+            or err_dict.get("status")
+            or getattr(err_obj, "status_code", None)
+            or getattr(err_obj, "status", None)
+        )
+        status_code: int | None = None
+        if isinstance(raw_status, int) and not isinstance(raw_status, bool):
+            status_code = raw_status
+        elif isinstance(raw_status, str) and raw_status.strip().isdigit():
+            status_code = int(raw_status.strip())
+
+        err_type = str(err_dict.get("type") or getattr(err_obj, "type", None) or "").strip()
+        code = str(err_dict.get("code") or getattr(err_obj, "code", None) or "").strip() or None
+        param = str(err_dict.get("param") or getattr(err_obj, "param", None) or "").strip() or None
+        err_msg = str(err_dict.get("message") or getattr(err_obj, "message", None) or err_obj or etype)
+
+        if status_code is None:
+            type_low = err_type.lower()
+            code_low = (code or "").lower()
+            msg_low = err_msg.lower()
+            if (
+                any(k in type_low or k in code_low for k in ("usage_limit", "rate_limit", "insufficient_quota"))
+                or "too_many_requests" in type_low
+                or "too_many_requests" in code_low
+                or "usage limit" in msg_low
+                or "rate limit" in msg_low
+                or err_dict.get("limit_reached") is True
+            ):
+                status_code = 429
+            elif (
+                "context_length_exceeded" in code_low
+                or "context_length_exceeded" in type_low
+                or any(k in msg_low for k in ("context length", "maximum context", "too large"))
+                or type_low == "invalid_request_error"
+                or code_low
+                in (
+                    "unknown_parameter",
+                    "unsupported_parameter",
+                    "invalid_value",
+                    "unsupported_value",
+                    "model_not_found",
+                )
+            ):
+                status_code = 400
+            elif type_low == "server_error" or code_low == "server_error":
+                status_code = 500
+
+        if nested_in_response:
+            body: dict[str, Any] | None = {"error": err_dict}
+        elif raw_dict is not None:
+            body = raw_dict
+        else:
+            body = {"error": err_dict} if err_dict else None
+
+        return CodexWebSocketAPIError(
+            f"OpenAI 串流回應失敗 ({etype}): {err_msg}",
+            status_code=status_code,
+            code=code,
+            param=param,
+            body=body,
+        )
+
+    async def _open_responses_stream(
+        self,
+        request_kwargs: dict[str, Any],
+        req_timeout: Any | None,
+        effective_reasoning: Any,
+    ) -> Any:
+        """優先走 Codex WebSocket 串流，握手失敗時記錄警告並自動降級 HTTP SSE。"""
+        if self._should_use_codex_websocket():
+            base_url = str(getattr(self.client, "base_url", "") or "")
+            ws_url = build_codex_ws_url(base_url)
+            connect_timeout = 15.0
+            cur_timeout = getattr(self.client, "timeout", None)
+            raw_connect = getattr(req_timeout, "connect", None) or getattr(cur_timeout, "connect", None)
+            if isinstance(raw_connect, (int, float)) and not isinstance(raw_connect, bool) and raw_connect > 0:
+                connect_timeout = float(raw_connect)
+            raw_read = getattr(req_timeout, "read", None)
+            if isinstance(raw_read, (int, float)) and not isinstance(raw_read, bool) and raw_read > 0:
+                read_timeout: float | None = float(raw_read)
+            else:
+                read_timeout = self.resolve_stream_idle_timeout(reasoning_param=effective_reasoning)
+            try:
+                return await open_codex_ws_stream(
+                    ws_url=ws_url,
+                    headers=self._build_ws_headers(),
+                    payload=self._build_ws_payload(request_kwargs),
+                    connect_timeout=connect_timeout,
+                    read_timeout=read_timeout,
+                )
+            except CodexWebSocketHandshakeError as ws_err:
+                if ws_err.status_code in (402, 429):
+                    parsed_body: dict[str, Any] | None = None
+                    if ws_err.body_text:
+                        try:
+                            candidate = json.loads(ws_err.body_text)
+                            if isinstance(candidate, dict):
+                                parsed_body = candidate
+                        except ValueError:
+                            parsed_body = None
+                    err_msg = ws_err.body_text or str(ws_err)
+                    if isinstance(parsed_body, dict):
+                        inner = parsed_body.get("error")
+                        if isinstance(inner, dict) and inner.get("message"):
+                            err_msg = str(inner["message"])
+                        elif parsed_body.get("message"):
+                            err_msg = str(parsed_body["message"])
+                    resp_obj = SimpleNamespace(headers=ws_err.headers) if ws_err.headers else None
+                    raise CodexWebSocketAPIError(
+                        err_msg,
+                        status_code=ws_err.status_code,
+                        body=parsed_body,
+                        response=resp_obj,
+                    ) from ws_err
+                self._ws_fallback_to_http = True
+                log.warning("Codex WebSocket 握手失敗，自動降級為 HTTP SSE 連線：%s", ws_err)
+
+        return await self.client.responses.create(**request_kwargs)
+
     async def stream_chat(
         self,
         input_items: list,
@@ -647,21 +909,32 @@ class OpenAIResponsesEngine(BaseEngine):
         input_items = self.sanitize_input_items(input_items)
         effective_reasoning = NOT_GIVEN if reasoning_param is None else reasoning_param
 
-        request_kwargs = self._build_request_kwargs(input_items, instructions, tools, effective_reasoning)
         req_timeout = self._build_request_timeout(effective_reasoning)
-        if req_timeout is not None:
-            request_kwargs["timeout"] = req_timeout
+        active_tools = tools
+        image_fallback_used = False
+        request_kwargs = self._prepare_stream_kwargs(
+            input_items,
+            instructions,
+            active_tools,
+            effective_reasoning,
+            req_timeout,
+        )
 
         try:
-            stream = await self.client.responses.create(**request_kwargs)
+            stream = await self._open_responses_stream(request_kwargs, req_timeout, effective_reasoning)
         except Exception as e:
-            if self._is_recoverable_image_tool_model_error(e, tools):
+            if self._is_recoverable_image_tool_model_error(e, active_tools):
+                image_fallback_used = True
                 disable_model_param()
-                retry_tools = self._strip_image_tool_model_param(tools)
-                retry_kwargs = self._build_request_kwargs(input_items, instructions, retry_tools, effective_reasoning)
-                if req_timeout is not None:
-                    retry_kwargs["timeout"] = req_timeout
-                stream = await self.client.responses.create(**retry_kwargs)
+                active_tools = self._strip_image_tool_model_param(active_tools)
+                retry_kwargs = self._prepare_stream_kwargs(
+                    input_items,
+                    instructions,
+                    active_tools,
+                    effective_reasoning,
+                    req_timeout,
+                )
+                stream = await self._open_responses_stream(retry_kwargs, req_timeout, effective_reasoning)
             else:
                 raise
 
@@ -669,98 +942,135 @@ class OpenAIResponsesEngine(BaseEngine):
         usage_emitted = False
         cancelled = False
         completed_cleanly = False
+        emitted_any = False
 
-        try:
-            async for event in stream:
-                if cancel_check and cancel_check():
-                    cancelled = True
-                    break
+        while True:
+            retry_stream = None
+            try:
+                async for event in stream:
+                    if cancel_check and cancel_check():
+                        cancelled = True
+                        break
 
-                etype = getattr(event, "type", "")
+                    etype = getattr(event, "type", "")
 
-                if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
-                    delta = getattr(event, "delta", "")
-                    if isinstance(delta, str) and delta:
-                        yield EventThinking(delta)
+                    if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                        delta = getattr(event, "delta", "")
+                        if isinstance(delta, str) and delta:
+                            emitted_any = True
+                            yield EventThinking(delta)
 
-                elif etype == "response.output_text.delta":
-                    yield EventText(getattr(event, "delta", ""))
+                    elif etype == "response.output_text.delta":
+                        emitted_any = True
+                        yield EventText(getattr(event, "delta", ""))
 
-                elif etype == "response.output_item.added":
-                    item = getattr(event, "item", None)
-                    item_type = getattr(item, "type", "") if item else ""
-                    if item_type == "function_call":
-                        cid = item.call_id
-                        active_tool_calls.add(cid)
-                        yield EventToolCallStart(cid, item.name)
-                    elif item_type == "reasoning":
-                        yield EventStreamProgress("reasoning.added")
+                    elif etype == "response.output_item.added":
+                        item = getattr(event, "item", None)
+                        item_type = getattr(item, "type", "") if item else ""
+                        if item_type == "function_call":
+                            cid = item.call_id
+                            active_tool_calls.add(cid)
+                            emitted_any = True
+                            yield EventToolCallStart(cid, item.name)
+                        elif item_type == "reasoning":
+                            emitted_any = True
+                            yield EventStreamProgress("reasoning.added")
 
-                elif etype == "response.function_call_arguments.delta":
-                    cid = getattr(event, "call_id", None)
-                    delta = getattr(event, "delta", "")
-                    if cid and cid in active_tool_calls:
-                        yield EventToolCallDelta(cid, delta)
+                    elif etype == "response.function_call_arguments.delta":
+                        cid = getattr(event, "call_id", None)
+                        delta = getattr(event, "delta", "")
+                        if cid and cid in active_tool_calls:
+                            emitted_any = True
+                            yield EventToolCallDelta(cid, delta)
 
-                elif etype == "response.output_item.done":
-                    item = getattr(event, "item", None)
-                    item_type = getattr(item, "type", "") if item else ""
-                    if item_type == "function_call":
-                        cid = item.call_id
-                        full_args = getattr(item, "arguments", "") or ""
-                        if cid in active_tool_calls:
-                            yield EventToolCallDone(cid, item.name, full_args)
+                    elif etype == "response.output_item.done":
+                        item = getattr(event, "item", None)
+                        item_type = getattr(item, "type", "") if item else ""
+                        if item_type == "function_call":
+                            cid = item.call_id
+                            full_args = getattr(item, "arguments", "") or ""
+                            if cid in active_tool_calls:
+                                emitted_any = True
+                                yield EventToolCallDone(cid, item.name, full_args)
 
-                    elif item_type == "image_generation_call":
-                        b64 = getattr(item, "result", None)
-                        if b64:
-                            yield EventImageGenerationDone(b64)
-                    elif item_type == "reasoning":
-                        yield EventStreamProgress("reasoning.done")
+                        elif item_type == "image_generation_call":
+                            b64 = getattr(item, "result", None)
+                            if b64:
+                                emitted_any = True
+                                yield EventImageGenerationDone(b64)
+                        elif item_type == "reasoning":
+                            emitted_any = True
+                            yield EventStreamProgress("reasoning.done")
 
-                elif etype in self._PROGRESS_EVENT_TYPES:
-                    yield EventStreamProgress(etype)
+                    elif etype in self._PROGRESS_EVENT_TYPES:
+                        emitted_any = True
+                        yield EventStreamProgress(etype)
 
-                elif etype in ("response.failed", "error"):
-                    err = getattr(event, "error", None) or getattr(event, "response", None)
-                    err_msg = getattr(err, "message", None) or str(err or etype)
-                    raise RuntimeError(f"OpenAI 串流回應失敗 ({etype}): {err_msg}")
+                    elif etype in ("response.failed", "error"):
+                        fail_err = self._build_stream_failure_error(etype, event)
+                        if (
+                            not emitted_any
+                            and not image_fallback_used
+                            and self._is_recoverable_image_tool_model_error(fail_err, active_tools)
+                        ):
+                            image_fallback_used = True
+                            disable_model_param()
+                            active_tools = self._strip_image_tool_model_param(active_tools)
+                            retry_kwargs = self._prepare_stream_kwargs(
+                                input_items,
+                                instructions,
+                                active_tools,
+                                effective_reasoning,
+                                req_timeout,
+                            )
+                            retry_stream = await self._open_responses_stream(
+                                retry_kwargs,
+                                req_timeout,
+                                effective_reasoning,
+                            )
+                            break
+                        raise fail_err
 
-                elif etype == "response.incomplete":
-                    resp_obj = getattr(event, "response", None)
-                    reason = getattr(resp_obj, "incomplete_details", None) or "incomplete"
-                    raise RuntimeError(f"OpenAI 串流回應未完成 (incomplete): {reason}")
-
-                elif etype in ("response.done", "response.completed"):
-                    resp_obj = getattr(event, "response", None)
-                    resp_status = getattr(resp_obj, "status", None)
-                    if resp_status == "failed":
-                        err = getattr(resp_obj, "error", None) or resp_obj
-                        err_msg = getattr(err, "message", None) or str(err or etype)
-                        raise RuntimeError(f"OpenAI 串流回應失敗 ({etype}): {err_msg}")
-                    if resp_status == "incomplete":
+                    elif etype == "response.incomplete":
+                        resp_obj = getattr(event, "response", None)
                         reason = getattr(resp_obj, "incomplete_details", None) or "incomplete"
                         raise RuntimeError(f"OpenAI 串流回應未完成 (incomplete): {reason}")
-                    completed_cleanly = True
-                    if not usage_emitted:
-                        usage = getattr(resp_obj, "usage", None)
-                        if usage:
-                            total_tokens = usage_field(usage, "total_tokens")
-                            input_tokens = usage_field(usage, "input_tokens")
-                            output_tokens = usage_field(usage, "output_tokens")
-                            if total_tokens <= 0 and (input_tokens > 0 or output_tokens > 0):
-                                total_tokens = input_tokens + output_tokens
-                            usage_emitted = True
-                            yield EventUsage(total_tokens, input_tokens)
 
-            if not cancelled and not completed_cleanly:
-                yield EventIncomplete(reason="unexpected_eof")
-        finally:
-            if stream:
-                try:
-                    await stream.close()
-                except Exception:
-                    pass
+                    elif etype in ("response.done", "response.completed"):
+                        resp_obj = getattr(event, "response", None)
+                        resp_status = getattr(resp_obj, "status", None)
+                        if resp_status == "failed":
+                            raise self._build_stream_failure_error(etype, event)
+                        if resp_status == "incomplete":
+                            reason = getattr(resp_obj, "incomplete_details", None) or "incomplete"
+                            raise RuntimeError(f"OpenAI 串流回應未完成 (incomplete): {reason}")
+                        completed_cleanly = True
+                        if not usage_emitted:
+                            usage = getattr(resp_obj, "usage", None)
+                            if usage:
+                                total_tokens = usage_field(usage, "total_tokens")
+                                input_tokens = usage_field(usage, "input_tokens")
+                                output_tokens = usage_field(usage, "output_tokens")
+                                if total_tokens <= 0 and (input_tokens > 0 or output_tokens > 0):
+                                    total_tokens = input_tokens + output_tokens
+                                usage_emitted = True
+                                yield EventUsage(total_tokens, input_tokens)
+                else:
+                    if not cancelled and not completed_cleanly:
+                        yield EventIncomplete(reason="unexpected_eof")
+                    break
+            finally:
+                if stream:
+                    try:
+                        await stream.close()
+                    except Exception:
+                        pass
+
+            if retry_stream is not None:
+                stream = retry_stream
+                continue
+            if cancelled or completed_cleanly:
+                break
 
     def parse_api_error(self, exc: Exception) -> str | None:
         """透過對應的 OpenAI / Codex Strategy 解析限流與額度耗盡錯誤（含方案類型與重置時間）。"""

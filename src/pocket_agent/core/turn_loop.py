@@ -156,6 +156,8 @@ class _LoopState:
     truncated_continue_count: int = 0
     accumulated_truncated_parts: list[str] = field(default_factory=list)
     tool_rounds_executed: int = 0
+    round_limit_notice_injected: bool = False
+    penultimate_reminder_injected: bool = False
 
 
 @dataclass
@@ -227,30 +229,39 @@ class TurnLoopRunner:
         """最後一輪強制清空工具並注入收斂指示，或於倒數第二輪附加提醒。"""
         if round_idx == max_rounds:
             self.agent._last_loop_hit_round_limit = True
-            if self.agent._is_subagent:
-                input_items.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "[系統通知] 本次研究探勘已達工具呼叫上限。請勿再呼叫工具，"
-                            "請直接依據先前所有探索到的檔案與資訊，產出完整、結構化的研究分析報告。"
-                        ),
-                    }
-                )
-            elif round_idx > 1:
-                input_items.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "[系統通知] 本階段已達工具呼叫輪次上限，系統已停用本輪的工具呼叫以強制收斂。"
-                            "請勿宣稱環境缺少編輯或執行工具；請直接總結目前已完成進度、"
-                            "已掌握的關鍵事實與尚未完成的項目，供使用者決定是否接續執行。"
-                        ),
-                    }
-                )
+            if not self.state.round_limit_notice_injected:
+                if self.agent._is_subagent:
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統通知] 本次研究探勘已達工具呼叫上限。請勿再呼叫工具，"
+                                "請直接依據先前所有探索到的檔案與資訊，產出完整、結構化的研究分析報告。"
+                            ),
+                        }
+                    )
+                    self.state.round_limit_notice_injected = True
+                elif round_idx > 1:
+                    input_items.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[系統通知] 本階段已達工具呼叫輪次上限，系統已停用本輪的工具呼叫以強制收斂。"
+                                "請勿宣稱環境缺少編輯或執行工具；請直接總結目前已完成進度、"
+                                "已掌握的關鍵事實與尚未完成的項目，供使用者決定是否接續執行。"
+                            ),
+                        }
+                    )
+                    self.state.round_limit_notice_injected = True
             return []
-        if max_rounds >= 4 and round_idx == max_rounds - 1 and self.opts.penultimate_reminder:
+        if (
+            max_rounds >= 4
+            and round_idx == max_rounds - 1
+            and self.opts.penultimate_reminder
+            and not self.state.penultimate_reminder_injected
+        ):
             input_items.append({"role": "user", "content": self.opts.penultimate_reminder})
+            self.state.penultimate_reminder_injected = True
         return tools
 
     async def _consume_stream_round(
@@ -875,7 +886,14 @@ class TurnLoopRunner:
                     pass
                 self.agent._emit(
                     "tool_done",
-                    {"call_id": fc["call_id"], "name": fc["name"], "result": blocked_result, "ok": True},
+                    {
+                        "call_id": fc["call_id"],
+                        "name": fc["name"],
+                        "arguments": fc["arguments"],
+                        "result": blocked_result,
+                        "ok": True,
+                        "status": "web_limit_blocked",
+                    },
                 )
                 _commit_tool_pair(fc, blocked_result)
                 all_errors = False
