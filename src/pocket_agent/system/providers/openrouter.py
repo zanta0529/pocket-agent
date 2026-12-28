@@ -49,13 +49,15 @@ class OpenRouterProvider(BaseProvider):
         }
 
         read_timeout = resolve_stream_timeout_sec(DEFAULT_STREAM_READ_TIMEOUT_SEC)
-        timeout = httpx.Timeout(timeout=max(1800.0, read_timeout), connect=10.0, read=read_timeout)
+        effective_timeout = max(1800.0, read_timeout)
+        http_timeout = httpx.Timeout(timeout=effective_timeout, connect=10.0, read=read_timeout)
+        sdk_timeout = self.build_sdk_timeout(timeout=effective_timeout, connect=10.0, read=read_timeout)
         return AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             default_headers=extra_headers,
-            http_client=self.build_async_http_client(timeout),
-            timeout=timeout,
+            http_client=self.build_async_http_client(http_timeout),
+            timeout=sdk_timeout,
             max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 

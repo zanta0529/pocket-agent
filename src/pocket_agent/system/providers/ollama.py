@@ -38,14 +38,16 @@ class OllamaLocalProvider(BaseProvider):
             base_url = "http://localhost:11434/v1"
 
         read_timeout = resolve_stream_timeout_sec(DEFAULT_LOCAL_STREAM_READ_TIMEOUT_SEC)
-        timeout = httpx.Timeout(timeout=max(1800.0, read_timeout), connect=60.0, read=read_timeout)
-        http_client = httpx.AsyncClient(trust_env=False, timeout=timeout)
+        effective_timeout = max(1800.0, read_timeout)
+        http_timeout = httpx.Timeout(timeout=effective_timeout, connect=60.0, read=read_timeout)
+        sdk_timeout = self.build_sdk_timeout(timeout=effective_timeout, connect=60.0, read=read_timeout)
+        http_client = self.build_async_http_client(http_timeout, trust_env=False)
         return AsyncOpenAI(
             api_key="ollama",
             base_url=base_url,
             default_headers={},
             http_client=http_client,
-            timeout=timeout,
+            timeout=sdk_timeout,
             max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 

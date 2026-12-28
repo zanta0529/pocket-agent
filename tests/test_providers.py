@@ -331,8 +331,8 @@ def test_openai_compatible_get_client_local_and_remote(
     with (
         patch("pocket_agent.system.providers.openai_compatible_provider.config") as mock_cfg,
         patch(
-            "pocket_agent.system.providers.openai_compatible_provider.httpx.AsyncClient",
-            side_effect=lambda **kw: (captured_http_kwargs.update(kw), MagicMock())[1],
+            "pocket_agent.system.providers.base.BaseProvider.build_async_http_client",
+            side_effect=lambda timeout, **kw: (captured_http_kwargs.update(kw), MagicMock())[1],
         ),
         patch(
             "pocket_agent.system.providers.openai_compatible_provider._DefaultAsyncOpenAI",
@@ -345,6 +345,7 @@ def test_openai_compatible_get_client_local_and_remote(
     assert captured_http_kwargs["trust_env"] is expected_trust_env
     assert captured_openai_kwargs["base_url"] == expected_url
     assert captured_openai_kwargs["api_key"] == expected_api_key
+    assert captured_openai_kwargs["max_retries"] == 0
 
 
 def test_openai_compatible_get_client_propagates_auth_exception_when_vault_locked():
@@ -576,7 +577,7 @@ def test_fetch_available_models_ollama_exception_returns_empty():
 def test_explicit_ollama_client_uses_config_or_env_fallback(use_config_override: bool):
     with (
         patch("dotenv.load_dotenv"),
-        patch("pocket_agent.system.providers.ollama.httpx.AsyncClient") as http,
+        patch("pocket_agent.system.providers.base.BaseProvider.build_async_http_client") as http,
         patch("pocket_agent.system.providers.ollama.AsyncOpenAI") as client,
     ):
         if use_config_override:
@@ -594,7 +595,7 @@ def test_explicit_ollama_client_uses_config_or_env_fallback(use_config_override:
             ):
                 result = get_provider_client(provider="ollama")
 
-    http.assert_called_once_with(trust_env=False, timeout=ANY)
+    http.assert_called_once_with(ANY, trust_env=False)
     client.assert_called_once_with(
         api_key="ollama",
         base_url="http://environment:11434/v1",
@@ -653,10 +654,16 @@ def test_openai_compatible_providers_instantiate_real_async_openai_client(provid
         client = provider.get_client()
 
     try:
+        import socket
+
         assert isinstance(client, AsyncOpenAI)
         assert isinstance(client.timeout, OpenAITimeout)
         assert client.timeout.read == DEFAULT_STREAM_READ_TIMEOUT_SEC
         assert client.max_retries == 0
+        assert isinstance(client._client, httpx.AsyncClient)
+        assert client._client._transport._pool._http2 is False
+        expected_opt = (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        assert expected_opt in (client._client._transport._pool._socket_options or ())
     finally:
         asyncio.run(client.close())
 
@@ -919,8 +926,11 @@ def test_build_async_http_client_http2_toggle_fallback_and_keepalive_proxy(monke
 
 
 def test_remaining_providers_disable_sdk_retries():
-    """驗證非 OpenAICompatibleProvider 子類與自訂 Client 建置皆設 max_retries=0。"""
+    """驗證非 OpenAICompatibleProvider 子類與自訂 Client 建置皆統一設定與 Keep-Alive。"""
+    import socket
+
     from pocket_agent.system.providers.github_copilot_provider import GitHubCopilotProvider
+    from pocket_agent.system.providers.ollama import OllamaLocalProvider
     from pocket_agent.system.providers.ollama_cloud import OllamaCloudProvider
     from pocket_agent.system.providers.openai_provider import OpenAIProvider
     from pocket_agent.system.providers.openai_siwc_provider import OpenAISiwcProvider
@@ -929,6 +939,7 @@ def test_remaining_providers_disable_sdk_retries():
     mapping = {
         "providers.openrouter.base_url": "https://openrouter.ai/api/v1",
         "providers.openrouter.api_key": "or-key",
+        "providers.ollama.base_url": "http://localhost:11434",
         "providers.ollama_cloud.base_url": "https://ollama.com/v1",
         "providers.ollama_cloud.api_key": "oc-key",
         "providers.azure.endpoint": "https://my-res.openai.azure.com",
@@ -956,13 +967,18 @@ def test_remaining_providers_disable_sdk_retries():
                 GitHubCopilotProvider().get_client(),
                 OpenRouterProvider().get_client(),
                 AzureOpenAIProvider().get_client(),
+                OllamaLocalProvider().get_client(),
                 OllamaCloudProvider().get_client(),
                 OpenAICompatibleCustomProvider().get_client(),
             ]
         )
     try:
+        expected_opt = (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         for client in clients:
             assert client.max_retries == 0
+            assert isinstance(client._client, httpx.AsyncClient)
+            assert client._client._transport._pool._http2 is False
+            assert expected_opt in (client._client._transport._pool._socket_options or ())
     finally:
         for client in clients:
             asyncio.run(client.close())

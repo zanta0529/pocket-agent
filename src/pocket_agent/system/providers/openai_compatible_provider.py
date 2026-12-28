@@ -92,12 +92,20 @@ class OpenAICompatibleCustomProvider(OpenAICompatibleProvider):
             max(self.timeout_seconds, read_timeout) if read_timeout is not None else self.timeout_seconds
         )
 
-        timeout = httpx.Timeout(
+        if read_timeout is not None:
+            http_timeout = httpx.Timeout(
+                timeout=effective_timeout,
+                connect=self.connect_timeout_seconds,
+                read=read_timeout,
+            )
+        else:
+            http_timeout = httpx.Timeout(timeout=effective_timeout, connect=self.connect_timeout_seconds)
+        sdk_timeout = self.build_sdk_timeout(
             timeout=effective_timeout,
             connect=self.connect_timeout_seconds,
             read=read_timeout,
         )
-        http_client = httpx.AsyncClient(trust_env=trust_env, timeout=timeout)
+        http_client = self.build_async_http_client(http_timeout, trust_env=trust_env)
 
         mod = sys.modules.get(self.__class__.__module__)
         client_cls = getattr(mod, "AsyncOpenAI", _DefaultAsyncOpenAI)
@@ -105,7 +113,7 @@ class OpenAICompatibleCustomProvider(OpenAICompatibleProvider):
             api_key=api_key or _PLACEHOLDER_API_KEY,
             base_url=base_url,
             http_client=http_client,
-            timeout=timeout,
+            timeout=sdk_timeout,
             max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 

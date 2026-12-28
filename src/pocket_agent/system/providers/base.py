@@ -364,7 +364,6 @@ class OpenAICompatibleProvider(BaseProvider):
     timeout_seconds: float = 180.0
     connect_timeout_seconds: float = 10.0
     read_timeout_seconds: float | None = DEFAULT_STREAM_READ_TIMEOUT_SEC
-    use_shared_http_client: bool = False
     fail_on_auth_error: bool = False
 
     @classmethod
@@ -440,17 +439,15 @@ class OpenAICompatibleProvider(BaseProvider):
             connect=self.connect_timeout_seconds,
             read=read_timeout,
         )
-        http_client: httpx.AsyncClient | None = None
-        if self.use_shared_http_client:
-            if read_timeout is not None:
-                http_timeout = httpx.Timeout(
-                    timeout=effective_timeout,
-                    connect=self.connect_timeout_seconds,
-                    read=read_timeout,
-                )
-            else:
-                http_timeout = httpx.Timeout(timeout=effective_timeout, connect=self.connect_timeout_seconds)
-            http_client = self.build_async_http_client(http_timeout)
+        if read_timeout is not None:
+            http_timeout = httpx.Timeout(
+                timeout=effective_timeout,
+                connect=self.connect_timeout_seconds,
+                read=read_timeout,
+            )
+        else:
+            http_timeout = httpx.Timeout(timeout=effective_timeout, connect=self.connect_timeout_seconds)
+        http_client = self.build_async_http_client(http_timeout)
 
         kwargs: dict[str, Any] = {
             "api_key": api_key,

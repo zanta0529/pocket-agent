@@ -99,12 +99,20 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
         effective_timeout = (
             max(self.timeout_seconds, read_timeout) if read_timeout is not None else self.timeout_seconds
         )
-        timeout = httpx.Timeout(
+        if read_timeout is not None:
+            http_timeout = httpx.Timeout(
+                timeout=effective_timeout,
+                connect=self.connect_timeout_seconds,
+                read=read_timeout,
+            )
+        else:
+            http_timeout = httpx.Timeout(timeout=effective_timeout, connect=self.connect_timeout_seconds)
+        sdk_timeout = self.build_sdk_timeout(
             timeout=effective_timeout,
             connect=self.connect_timeout_seconds,
             read=read_timeout,
         )
-        http_client = self.build_async_http_client(timeout)
+        http_client = self.build_async_http_client(http_timeout)
         mod = sys.modules.get(self.__class__.__module__)
 
         if api_version and not _is_v1_endpoint(endpoint):
@@ -114,7 +122,7 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
                 api_key=str(api_key).strip(),
                 api_version=api_version,
                 http_client=http_client,
-                timeout=timeout,
+                timeout=sdk_timeout,
                 max_retries=DEFAULT_SDK_MAX_RETRIES,
             )
 
@@ -124,7 +132,7 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
             api_key=str(api_key).strip(),
             base_url=v1_base_url,
             http_client=http_client,
-            timeout=timeout,
+            timeout=sdk_timeout,
             max_retries=DEFAULT_SDK_MAX_RETRIES,
         )
 
