@@ -46,6 +46,12 @@ class CodexWebSocketHandshakeError(ConnectionError):
         self.body_text = body_text
 
 
+class CodexWebSocketSendError(ConnectionError):
+    """WebSocket 握手完成後，送出請求荷載時失敗；無法確認伺服器是否已受理，禁止自動重送。"""
+
+    retryable: bool = False
+
+
 class CodexWebSocketAPIError(RuntimeError):
     """由 WebSocket 錯誤事件轉換而成的結構化 API 例外，相容既有限流／超載解析介面。"""
 
@@ -320,6 +326,21 @@ class CodexWebSocketStream:
             pass
 
 
+def _create_default_ssl_context() -> ssl.SSLContext:
+    # 確保 Windows 環境下已套用 truststore 企業憑證庫注入
+    import pocket_agent.system.auth  # noqa: F401
+
+    return ssl.create_default_context()
+
+
+async def _close_writer_quietly(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    try:
+        await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+    except Exception:
+        pass
+
+
 async def _connect_socket(
     host: str,
     port: int,
@@ -337,15 +358,30 @@ async def _connect_socket(
         return reader, writer
 
     parsed_proxy = urlparse(proxy_url if "://" in proxy_url else f"http://{proxy_url}")
+    proxy_scheme = (parsed_proxy.scheme or "http").lower()
+    if proxy_scheme not in ("http", "https"):
+        raise CodexWebSocketHandshakeError(f"不支援的 Proxy 協定：{proxy_scheme}")
     proxy_host = parsed_proxy.hostname
-    proxy_port = parsed_proxy.port or 8080
+    proxy_port = parsed_proxy.port or (443 if proxy_scheme == "https" else 8080)
     if not proxy_host:
         raise CodexWebSocketHandshakeError("無法解析 Proxy 主機位址")
 
-    reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(proxy_host, proxy_port),
-        timeout=connect_timeout,
-    )
+    if proxy_scheme == "https":
+        proxy_ssl_ctx = ssl_ctx if ssl_ctx is not None else _create_default_ssl_context()
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(
+                proxy_host,
+                proxy_port,
+                ssl=proxy_ssl_ctx,
+                server_hostname=proxy_host,
+            ),
+            timeout=connect_timeout,
+        )
+    else:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(proxy_host, proxy_port),
+            timeout=connect_timeout,
+        )
     _apply_keepalive(writer)
     try:
         connect_lines = [f"CONNECT {host}:{port} HTTP/1.1", f"Host: {host}:{port}"]
@@ -370,11 +406,7 @@ async def _connect_socket(
             await asyncio.wait_for(writer.start_tls(ssl_ctx, server_hostname=host), timeout=connect_timeout)
         return reader, writer
     except Exception:
-        writer.close()
-        try:
-            await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
-        except Exception:
-            pass
+        await _close_writer_quietly(writer)
         raise
 
 
@@ -405,13 +437,7 @@ async def open_codex_ws_stream(
 
     ssl_ctx: ssl.SSLContext | None = None
     if scheme == "wss":
-        if ssl_context is not None:
-            ssl_ctx = ssl_context
-        else:
-            # 確保 Windows 環境下已套用 truststore 企業憑證庫注入
-            import pocket_agent.system.auth  # noqa: F401
-
-            ssl_ctx = ssl.create_default_context()
+        ssl_ctx = ssl_context if ssl_context is not None else _create_default_ssl_context()
 
     try:
         reader, writer = await _connect_socket(host, port, scheme, ssl_ctx, connect_timeout)
@@ -451,19 +477,24 @@ async def open_codex_ws_stream(
         accept = resp_headers.get("sec-websocket-accept", "")
         if accept != _expected_accept_key(ws_key):
             raise CodexWebSocketHandshakeError("WebSocket Sec-WebSocket-Accept 驗證失敗", status_code=status_code)
-
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        writer.write(_encode_ws_frame(0x1, body))
-        await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
     except Exception as exc:
-        writer.close()
-        try:
-            await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
-        except Exception:
-            pass
+        await _close_writer_quietly(writer)
         if isinstance(exc, CodexWebSocketHandshakeError):
             raise
         raise CodexWebSocketHandshakeError(f"WebSocket 握手異常：{exc}") from exc
+
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    except Exception:
+        await _close_writer_quietly(writer)
+        raise
+
+    try:
+        writer.write(_encode_ws_frame(0x1, body))
+        await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+    except Exception as exc:
+        await _close_writer_quietly(writer)
+        raise CodexWebSocketSendError(f"WebSocket 請求送出異常：{exc}") from exc
 
     return CodexWebSocketStream(
         reader,

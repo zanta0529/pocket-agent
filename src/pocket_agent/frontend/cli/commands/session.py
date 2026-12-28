@@ -17,9 +17,14 @@ def _load_session_into_context(ctx: CommandContext, session_id: str) -> None:
     """載入指定 session 至當前上下文，並同步重設相關狀態。"""
     from pocket_agent.core.sessions import load_session, save_session
 
-    data = load_session(session_id)
+    target_id = session_id.strip()
+    if target_id == ctx.state.session_id:
+        ctx.renderer.message(t("session_cmd.already_current", id=target_id), "dim")
+        return
+
+    data = load_session(target_id)
     if data is None:
-        raise ValueError(t("session_cmd.not_found", id=session_id))
+        raise ValueError(t("session_cmd.not_found", id=target_id))
     if ctx.agent.history and getattr(ctx.agent, "is_sensitive_session", False) is not True:
         save_session(ctx.state.session_id, ctx.agent.history)
 

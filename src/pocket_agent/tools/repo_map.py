@@ -329,7 +329,7 @@ class RepoMapGenerator:
     def __init__(self, db_path: Path | None = None):
         self._explicit_db_path: Path | None = db_path
         self._initialized_db_path: Path | None = None
-        self._map_cache: dict[tuple[int, int, str], str] = {}
+        self._map_cache: dict[tuple[int, int, str, tuple[str, ...]], str] = {}
         self._lock = threading.RLock()
         if db_path is not None:
             self._ensure_db(db_path)
@@ -606,7 +606,8 @@ class RepoMapGenerator:
         state_fingerprint = hash(
             tuple(sorted((str(sf.path), sf.mtime_ns if sf.mtime_ns is not None else sf.mtime) for sf in filtered_files))
         )
-        cache_key = (state_fingerprint, budget_tokens, str(cwd))
+        roots_key = tuple(str(rp) for rp in root_paths)
+        cache_key = (state_fingerprint, budget_tokens, str(cwd), roots_key)
         with self._lock:
             if cache_key in self._map_cache:
                 return self._map_cache[cache_key]

@@ -312,7 +312,28 @@ class WorkspaceSearchIndex:
                     total_indexed = max(0, total_indexed - 1)
                 continue
 
-            text, enc = read_text_fn(sf.path)
+            try:
+                text, enc = read_text_fn(sf.path)
+            except OSError:
+                conn.execute(
+                    _META_UPSERT_SQL,
+                    (
+                        str_path,
+                        str(sf.root),
+                        sf.display_path,
+                        sf.path.name,
+                        sf_mtime_ns,
+                        sf.size,
+                        1,
+                        "",
+                        0,
+                        now_ts,
+                        None,
+                    ),
+                )
+                if was_counted:
+                    total_indexed = max(0, total_indexed - 1)
+                continue
             if text is None:
                 conn.execute(
                     _META_UPSERT_SQL,

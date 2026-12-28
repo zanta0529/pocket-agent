@@ -64,6 +64,7 @@
     "hint": "Tip: To view full details of a skill, type /skills <skill_name>"
   },
   "session_cmd": {
+    "already_current": "Already in session {id}; no reload needed.",
     "not_found": "Session not found: {id}",
     "loaded": "Loaded: {title} · {count} message(s)",
     "deleted": "Deleted: {title}",

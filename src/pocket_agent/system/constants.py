@@ -712,6 +712,7 @@ ALWAYS_CONFIRM_MCP_TOOLS: frozenset[str] = frozenset(
         "netdiag_dns_compare",
     }
 )
+MCP_LIST_TOOLS_MAX_PAGES = 100  # 單一 MCP 伺服器 tools/list 分頁拉取最大頁數上限（防無窮游標迴圈）
 
 # 統一權限規則檔與確認面板摘要預覽常數
 PERMISSIONS_FILENAME = "permissions.json"

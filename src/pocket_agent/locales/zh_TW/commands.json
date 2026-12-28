@@ -64,6 +64,7 @@
     "hint": "提示：若要檢視某個技能的完整內容，請輸入 /skills <skill_name>"
   },
   "session_cmd": {
+    "already_current": "目前已位於此會話（{id}），無需重新載入。",
     "not_found": "找不到 session：{id}",
     "loaded": "已載入：{title} · {count} 則訊息",
     "deleted": "已刪除：{title}",

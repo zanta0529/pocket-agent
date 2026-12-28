@@ -756,3 +756,55 @@ def test_search_index_subdir_reuses_parent_cache_and_respects_allow_prune(tmp_pa
         paths = {r[0] for r in conn.execute("SELECT path FROM file_meta").fetchall()}
     assert str(f1.resolve()) in paths
     assert str(f2.resolve()) in paths
+
+
+def test_search_index_transient_read_oserror_retries_without_mtime_change(tmp_path: Path) -> None:
+    """CR-006: 暫時性 OSError 應保留為可重試未完成項目，恢復後即使 mtime/size 未變也能重新命中。"""
+    from pocket_agent.tools import fs_search
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    target = proj / "target.py"
+    target.write_text("TRANSIENT_RECOVERY_TOKEN = 1\n", encoding="utf-8")
+    blob = proj / "blob.bin"
+    blob.write_bytes(b"\x00\x01\x02BINARY")
+
+    db_path = tmp_path / "db" / "transient_idx.db"
+    idx = WorkspaceSearchIndex(db_path=db_path)
+    scanned, _ = fs.iter_workspace_files([proj], [str(proj)])
+
+    attempts: dict[str, int] = {}
+
+    def _flaky_read(p: Path) -> tuple[str | None, str | None]:
+        attempts[p.name] = attempts.get(p.name, 0) + 1
+        if p.name == "target.py" and attempts[p.name] == 1:
+            raise PermissionError("temporarily locked")
+        return fs_search.read_text_file_for_index(p)
+
+    cands_first = idx.sync_and_query_candidates(scanned, [proj], "TRANSIENT_RECOVERY_TOKEN", _flaky_read)
+    assert cands_first is not None
+    assert any(sf.path == target.resolve() for sf in cands_first)
+
+    with sqlite3.connect(db_path) as conn:
+        rows = {
+            r[0]: (r[1], r[2], r[3])
+            for r in conn.execute("SELECT path, is_text, indexed_complete, fts_rowid FROM file_meta").fetchall()
+        }
+    assert rows[str(target.resolve())] == (1, 0, None)
+    assert rows[str(blob.resolve())] == (0, 1, None)
+
+    # 第二次同步（mtime_ns 與 size 皆未變更）應重試 target.py 並完成索引，且不重讀已確認的二進位檔
+    cands_second = idx.sync_and_query_candidates(scanned, [proj], "TRANSIENT_RECOVERY_TOKEN", _flaky_read)
+    assert cands_second is not None
+    assert [sf.path for sf in cands_second] == [target.resolve()]
+    assert attempts["target.py"] == 2
+    assert attempts["blob.bin"] == 1
+
+    with sqlite3.connect(db_path) as conn:
+        target_row = conn.execute(
+            "SELECT is_text, indexed_complete, fts_rowid FROM file_meta WHERE path = ?",
+            (str(target.resolve()),),
+        ).fetchone()
+    assert target_row[0] == 1
+    assert target_row[1] == 1
+    assert target_row[2] is not None

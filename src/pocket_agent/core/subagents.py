@@ -643,7 +643,8 @@ class BackgroundSubagentManager:
         if job.sub_agent is not None:
             job.sub_agent.request_stop()
         if job.asyncio_task is not None and not job.asyncio_task.done():
-            job.asyncio_task.cancel()
+            if not job._draining:
+                job.asyncio_task.cancel()
             try:
                 await asyncio.wait_for(asyncio.shield(job.asyncio_task), timeout=1.0)
             except asyncio.TimeoutError, asyncio.CancelledError, Exception:

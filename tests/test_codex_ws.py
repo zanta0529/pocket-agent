@@ -11,6 +11,7 @@ import pytest
 
 from pocket_agent.engines.codex_ws import (
     CodexWebSocketHandshakeError,
+    CodexWebSocketSendError,
     _encode_ws_frame,
     _read_ws_frame,
     build_codex_ws_url,
@@ -371,5 +372,181 @@ def test_open_codex_ws_handshake_429_preserves_headers_and_body():
         assert isinstance(err.headers, dict)
         assert err.headers["x-codex-primary-used-percent"] == "100"
         assert err.body_text == err_body.decode("utf-8")
+
+    asyncio.run(_run())
+
+
+def test_open_codex_ws_https_proxy_uses_tls_and_blocks_credentials_on_tls_error():
+    import ssl
+    from unittest.mock import AsyncMock, MagicMock
+
+    async def _run():
+        # 1. HTTPS Proxy 須先建立 TLS（預設 443 埠 + server_hostname）再送 CONNECT 與認證
+        open_calls: list[tuple[tuple, dict]] = []
+        written_before_tls: list[bytes] = []
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        writer = MagicMock()
+        writer.get_extra_info.return_value = None
+        writer.drain = AsyncMock()
+        writer.start_tls = AsyncMock()
+        writer.wait_closed = AsyncMock()
+
+        def _make_accept_response(req_bytes: bytes) -> bytes:
+            text = req_bytes.decode("latin-1")
+            key = ""
+            for line in text.split("\r\n"):
+                if line.lower().startswith("sec-websocket-key:"):
+                    key = line.split(":", 1)[1].strip()
+                    break
+            accept = _accept_for(key)
+            return (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode("ascii")
+
+        def _on_write(data: bytes):
+            written_before_tls.append(data)
+            if b"Upgrade: websocket" in data:
+                reader.feed_data(_make_accept_response(data))
+
+        writer.write.side_effect = _on_write
+
+        async def _fake_open_conn(*args, **kwargs):
+            open_calls.append((args, kwargs))
+            return reader, writer
+
+        dummy_ctx = ssl.create_default_context()
+        with (
+            patch("pocket_agent.engines.codex_ws.proxy_bypass", return_value=False),
+            patch(
+                "pocket_agent.engines.codex_ws.getproxies",
+                return_value={"https": "https://user:secret@proxy.internal"},
+            ),
+            patch("pocket_agent.engines.codex_ws._create_default_ssl_context", return_value=dummy_ctx),
+            patch("pocket_agent.engines.codex_ws.asyncio.open_connection", side_effect=_fake_open_conn),
+        ):
+            stream = await open_codex_ws_stream(
+                ws_url="wss://chatgpt.com/backend-api/codex/responses",
+                headers={},
+                payload={"type": "response.create"},
+                ping_interval_sec=0,
+            )
+            await stream.close()
+
+        assert len(open_calls) == 1
+        call_args, call_kwargs = open_calls[0]
+        assert call_args == ("proxy.internal", 443)
+        assert call_kwargs["ssl"] is dummy_ctx
+        assert call_kwargs["server_hostname"] == "proxy.internal"
+        writer.start_tls.assert_awaited_once()
+        assert any(b"Proxy-Authorization: Basic " in chunk for chunk in written_before_tls)
+
+        # 2. HTTPS Proxy TLS 驗證失敗時，不得送出 Proxy-Authorization 或 CONNECT
+        async def _tls_fail(*_args, **_kwargs):
+            raise ssl.SSLCertVerificationError("certificate verify failed")
+
+        with (
+            patch("pocket_agent.engines.codex_ws.proxy_bypass", return_value=False),
+            patch(
+                "pocket_agent.engines.codex_ws.getproxies",
+                return_value={"https": "https://user:secret@proxy.internal:8443"},
+            ),
+            patch("pocket_agent.engines.codex_ws._create_default_ssl_context", return_value=dummy_ctx),
+            patch("pocket_agent.engines.codex_ws.asyncio.open_connection", side_effect=_tls_fail),
+        ):
+            with pytest.raises(CodexWebSocketHandshakeError):
+                await open_codex_ws_stream(
+                    ws_url="wss://chatgpt.com/backend-api/codex/responses",
+                    headers={},
+                    payload={"type": "response.create"},
+                    ping_interval_sec=0,
+                )
+
+        # 3. 不支援的 Proxy scheme 應直接拒絕，不嘗試建立連線
+        with (
+            patch("pocket_agent.engines.codex_ws.proxy_bypass", return_value=False),
+            patch(
+                "pocket_agent.engines.codex_ws.getproxies",
+                return_value={"https": "socks5://user:pass@127.0.0.1:1080"},
+            ),
+            patch("pocket_agent.engines.codex_ws.asyncio.open_connection") as mock_open,
+        ):
+            with pytest.raises(CodexWebSocketHandshakeError, match="不支援"):
+                await open_codex_ws_stream(
+                    ws_url="wss://chatgpt.com/backend-api/codex/responses",
+                    headers={},
+                    payload={"type": "response.create"},
+                    ping_interval_sec=0,
+                )
+        mock_open.assert_not_called()
+
+    asyncio.run(_run())
+
+
+def test_open_codex_ws_payload_drain_failure_raises_send_error_not_handshake():
+    async def _run():
+        async def _handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            try:
+                _, headers = await _read_http_request(reader)
+                accept = _accept_for(headers["sec-websocket-key"])
+                writer.write(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                    ).encode("ascii")
+                )
+                await writer.drain()
+                await asyncio.sleep(0.05)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_server(_handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        real_open = asyncio.open_connection
+        drain_count = 0
+        close_called = False
+
+        async def _wrapped_open(*args, **kwargs):
+            reader, writer = await real_open(*args, **kwargs)
+            orig_drain = writer.drain
+            orig_close = writer.close
+
+            async def _drain():
+                nonlocal drain_count
+                drain_count += 1
+                if drain_count == 2:
+                    raise ConnectionResetError("reset after write")
+                return await orig_drain()
+
+            def _close():
+                nonlocal close_called
+                close_called = True
+                return orig_close()
+
+            writer.drain = _drain  # type: ignore[method-assign]
+            writer.close = _close  # type: ignore[method-assign]
+            return reader, writer
+
+        async with server:
+            with patch("pocket_agent.engines.codex_ws.asyncio.open_connection", side_effect=_wrapped_open):
+                with pytest.raises(CodexWebSocketSendError) as exc_info:
+                    await open_codex_ws_stream(
+                        ws_url=f"ws://127.0.0.1:{port}/responses",
+                        headers={},
+                        payload={"type": "response.create"},
+                        ping_interval_sec=0,
+                    )
+
+        err = exc_info.value
+        assert not isinstance(err, CodexWebSocketHandshakeError)
+        assert err.retryable is False
+        assert drain_count == 2
+        assert close_called is True
 
     asyncio.run(_run())
