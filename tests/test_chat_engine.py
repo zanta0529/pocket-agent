@@ -895,6 +895,8 @@ def test_turn_loop_abort_message_includes_format_error_summary():
 
 
 def test_chat_engine_sends_sse_accept_header():
+    """Accept 標頭應優先要求 text/event-stream，並保留 application/json 與 */* 以避免嚴格協商端點回 406。"""
+
     async def _run():
         stream = _AsyncChunkStream([_make_chunk(content="ok", finish_reason="stop")])
         create_mock = AsyncMock(return_value=stream)
@@ -905,7 +907,7 @@ def test_chat_engine_sends_sse_accept_header():
 
         assert any(isinstance(ev, EventText) and ev.delta == "ok" for ev in events)
         call_kwargs = create_mock.call_args.kwargs
-        assert call_kwargs["extra_headers"] == {"Accept": "text/event-stream"}
+        assert call_kwargs["extra_headers"] == {"Accept": "text/event-stream, application/json;q=0.9, */*;q=0.8"}
         assert "prompt_cache_key" not in call_kwargs
 
     asyncio.run(_run())
@@ -927,7 +929,7 @@ def test_chat_engine_raw_response_sends_sse_accept_header():
 
         assert any(isinstance(ev, EventText) and ev.delta == "ok" for ev in events)
         call_kwargs = raw_create_mock.call_args.kwargs
-        assert call_kwargs["extra_headers"] == {"Accept": "text/event-stream"}
+        assert call_kwargs["extra_headers"] == {"Accept": "text/event-stream, application/json;q=0.9, */*;q=0.8"}
         assert "prompt_cache_key" not in call_kwargs
         completions.create.assert_not_called()
 

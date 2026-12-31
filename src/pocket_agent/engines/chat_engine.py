@@ -25,6 +25,7 @@ _KNOWN_DELTA_FIELDS: frozenset[str] = frozenset(
     {"role", "content", "tool_calls", "refusal", "function_call", "reasoning", "reasoning_content"}
 )
 _UNHANDLED_DELTA_KEY_LIMIT = 4
+_STREAM_ACCEPT_HEADER = "text/event-stream, application/json;q=0.9, */*;q=0.8"
 
 
 class ThinkTagStreamParser:
@@ -348,7 +349,7 @@ class StandardChatCompletionsEngine(BaseEngine):
             "messages": messages,
             "tools": chat_tools,
             "stream": True,
-            "extra_headers": {"Accept": "text/event-stream"},
+            "extra_headers": {"Accept": _STREAM_ACCEPT_HEADER},
         }
         if self.supports_stream_usage:
             create_kwargs["stream_options"] = {"include_usage": True}
