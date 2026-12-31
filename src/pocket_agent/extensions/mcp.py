@@ -35,7 +35,42 @@ from pocket_agent.extensions.mcp_secrets import (
     normalize_secret_placeholder,
     update_mcp_config_env_value,
 )
+from pocket_agent.system.constants import LOG_BACKUP_COUNT, LOG_FILE_MAX_BYTES
 from pocket_agent.system.paths import bundle_dir, is_frozen, log_dir, mcp_config_path, mcp_example_path
+
+_STDIO_ERRLOG_ROTATE_LOCK = threading.Lock()
+
+
+def _daily_stdio_errlog_path() -> Path:
+    """回傳當日 MCP stdio 子行程 stderr 日誌路徑（mcp_stdio_YYYY-MM-DD.log）。"""
+    return log_dir() / f"mcp_stdio_{time.strftime('%Y-%m-%d')}.log"
+
+
+def _rotate_log_file_if_needed(
+    log_path: Path,
+    *,
+    max_bytes: int = LOG_FILE_MAX_BYTES,
+    backup_count: int = LOG_BACKUP_COUNT,
+) -> bool:
+    """開啟前檢查單日日誌大小並執行 .1 ~ .N 輪轉；Windows 鎖檔或競爭失敗時安全略過。"""
+    if max_bytes <= 0 or backup_count <= 0:
+        return False
+    with _STDIO_ERRLOG_ROTATE_LOCK:
+        try:
+            if not log_path.is_file():
+                return False
+            if log_path.stat().st_size < max_bytes:
+                return False
+            for idx in range(backup_count - 1, 0, -1):
+                src = Path(f"{log_path}.{idx}")
+                dst = Path(f"{log_path}.{idx + 1}")
+                if src.exists():
+                    src.replace(dst)
+            log_path.replace(Path(f"{log_path}.1"))
+            return True
+        except OSError:
+            return False
+
 
 try:
     import truststore
@@ -486,6 +521,12 @@ class MCPManager:
 
         async def _connect_one(name: str, spec: dict) -> ClientSession:
             return await self._connect(name, spec)
+
+        has_stdio = any(
+            (spec.get("transport") or "stdio") == "stdio" and "command" in spec for spec in servers.values()
+        )
+        if has_stdio:
+            _rotate_log_file_if_needed(_daily_stdio_errlog_path())
 
         items = list(servers.items())
         connect_results = await asyncio.gather(
@@ -1217,7 +1258,10 @@ class MCPManager:
             env_dict = scrub_subprocess_env()
             env_dict.setdefault("PYTHONUTF8", "1")
             env_dict.setdefault("PYTHONIOENCODING", "utf-8")
-            env_dict.setdefault("POCKET_AGENT_LOG_FILE", str(log_dir() / "agent.log"))
+            env_dict.setdefault("POCKET_AGENT_LOG_DIR", str(log_dir()))
+            parent_log_file = (os.getenv("POCKET_AGENT_LOG_FILE") or "").strip()
+            if parent_log_file:
+                env_dict.setdefault("POCKET_AGENT_LOG_FILE", parent_log_file)
             if isinstance(raw_env, dict):
                 for k, v in raw_env.items():
                     if v is not None and not is_secret_placeholder(str(v)):
@@ -1226,10 +1270,11 @@ class MCPManager:
         return StdioServerParameters(command=command, args=resolved_args, env=env_dict)
 
     def _open_stdio_errlog_handle(self) -> tuple[Any, Callable[[], Any] | None]:
-        """將 stdio 子行程的 stderr 導向日誌檔案並回傳獨立關閉函式，避免單一服務卸載誤關共用資源。"""
+        """將 stdio 子行程的 stderr 導向按日輪轉日誌檔案並回傳獨立關閉函式，避免單一服務卸載誤關共用資源。"""
         try:
-            err_path = log_dir() / "mcp_stdio.log"
+            err_path = _daily_stdio_errlog_path()
             err_path.parent.mkdir(parents=True, exist_ok=True)
+            _rotate_log_file_if_needed(err_path)
             fh = open(err_path, "a", encoding="utf-8")
 
             async def _close_errlog() -> None:

@@ -24,11 +24,19 @@ from pocket_agent.system.constants import (
     DEFAULT_HOUSEKEEPING_LOG_TTL_MULTIPLIER,
     DEFAULT_HOUSEKEEPING_MAX_FILES,
     DEFAULT_HOUSEKEEPING_MAX_SIZE_MB,
+    DEFAULT_HOUSEKEEPING_SESSION_TTL_DAYS,
     DEFAULT_HOUSEKEEPING_TTL_DAYS,
     DEFAULT_SANDBOX_TMP_STALE_SECONDS,
+    DEFAULT_SESSION_TMP_STALE_SECONDS,
     SEARCH_FTS_MAX_DB_SIZE_MB,
 )
-from pocket_agent.system.paths import log_dir, scratch_dir, user_dir
+from pocket_agent.system.paths import (
+    delete_session_scratch,
+    get_active_session_id,
+    log_dir,
+    scratch_dir,
+    user_dir,
+)
 from pocket_agent.system.win_low_il import get_low_il_sandbox_tmp_root
 
 log = logging.getLogger("pocket-agent")
@@ -136,6 +144,21 @@ def _parse_int_config(val: Any, default: int, min_value: int = 1, name: str = ""
     return parsed
 
 
+def _extract_session_timestamp(session_file: Path, fallback_mtime: float) -> float:
+    """從會話 payload 讀取可信 updated_at；無效、毀損或檔名不符時退回檔案 mtime（不採信未受保護 meta）。"""
+    try:
+        raw = json.loads(session_file.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("payload"), str):
+            payload = json.loads(raw["payload"])
+            if isinstance(payload, dict) and payload.get("id") == session_file.stem:
+                ts = payload.get("updated_at")
+                if isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > 0:
+                    return float(ts)
+    except Exception:
+        pass
+    return fallback_mtime
+
+
 class Housekeeper:
     """自動維護管家，負責日誌與暫存檔案的生命週期管理。"""
 
@@ -145,11 +168,13 @@ class Housekeeper:
         target_scratch_dir: Path | None = None,
         cwd: Path | None = None,
         timestamp_file: Path | None = None,
+        target_sessions_dir: Path | None = None,
     ):
         self._custom_log_dir = target_log_dir
         self._custom_scratch_dir = target_scratch_dir
         self._custom_cwd = cwd
         self._custom_timestamp_file = timestamp_file
+        self._custom_sessions_dir = target_sessions_dir
         self._is_custom_scratch = target_scratch_dir is not None
         self._lock = threading.Lock()
 
@@ -160,6 +185,10 @@ class Housekeeper:
     @property
     def scratch_dir(self) -> Path:
         return self._custom_scratch_dir if self._custom_scratch_dir is not None else scratch_dir()
+
+    @property
+    def sessions_dir(self) -> Path:
+        return self._custom_sessions_dir if self._custom_sessions_dir is not None else (user_dir() / "sessions")
 
     @property
     def cwd(self) -> Path:
@@ -176,6 +205,15 @@ class Housekeeper:
             DEFAULT_TTL_DAYS,
             min_value=1,
             name="housekeeping_ttl_days",
+        )
+
+    @property
+    def session_ttl_days(self) -> int:
+        return _parse_int_config(
+            config.get("system.housekeeping_session_ttl_days"),
+            DEFAULT_HOUSEKEEPING_SESSION_TTL_DAYS,
+            min_value=1,
+            name="housekeeping_session_ttl_days",
         )
 
     @property
@@ -402,7 +440,7 @@ class Housekeeper:
         return self._clean_scratch_target(_SCRATCH_SPECS_BY_KEY["checkpoints"], ttl_days, max_files, max_size_mb)
 
     def clean_logs(self, ttl_days: int | None = None) -> tuple[int, int]:
-        """清理 `logs/` 下的過期舊日誌（保護當日按日日誌與向下相容的 agent.log）。
+        """清理 `logs/` 下的過期舊日誌（保護當日 agent/mcp_stdio/mcp_audit 按日日誌與其同日滾動檔）。
 
         回傳 (已刪除檔案數, 釋放位元組數)。
         """
@@ -413,7 +451,12 @@ class Housekeeper:
         effective_ttl = base_ttl * DEFAULT_HOUSEKEEPING_LOG_TTL_MULTIPLIER
         now = time.time()
         ttl_threshold = now - (effective_ttl * 86400)
-        today_log_name = f"agent_{time.strftime('%Y-%m-%d')}.log"
+        today_str = time.strftime("%Y-%m-%d")
+        protected_today_bases = (
+            f"agent_{today_str}.log",
+            f"mcp_stdio_{today_str}.log",
+            f"mcp_audit_{today_str}.log",
+        )
 
         deleted_count = 0
         freed_bytes = 0
@@ -421,8 +464,8 @@ class Housekeeper:
         for p in self.log_dir.iterdir():
             if not p.is_file():
                 continue
-            # 絕對白名單保護：當日作用中按日日誌（含同日滾動檔）與舊版 agent.log 不可刪除
-            if p.name == "agent.log" or p.name == today_log_name or p.name.startswith(f"{today_log_name}."):
+            # 絕對白名單保護：當日作用中按日日誌（含同日滾動備份檔）不可刪除
+            if any(p.name == base or p.name.startswith(f"{base}.") for base in protected_today_bases):
                 continue
             try:
                 st = p.stat()
@@ -432,6 +475,66 @@ class Housekeeper:
                     freed_bytes += st.st_size
             except OSError as e:
                 log.warning("刪除過期日誌失敗: %s: %s", p, e)
+
+        return (deleted_count, freed_bytes)
+
+    def clean_sessions(
+        self,
+        ttl_days: int | None = None,
+        sessions_dir: Path | None = None,
+        exclude_session_id: str | None = None,
+        tmp_max_age_sec: int | None = None,
+    ) -> tuple[int, int]:
+        """清理 `~/.pocket-agent/sessions/` 下超過 TTL 的歷史對話（無總筆數保留下限）與逾時 `.tmp` 殘留檔。
+
+        永遠排除目前作用中的會話，並於刪除 `.json` 後同步移除對應之 `scratch/<session_id>/`。
+        """
+        target_dir = sessions_dir if sessions_dir is not None else self.sessions_dir
+        if target_dir.is_symlink() or not target_dir.is_dir():
+            return (0, 0)
+
+        eff_ttl = max(1, ttl_days) if ttl_days is not None else self.session_ttl_days
+        eff_tmp_age = DEFAULT_SESSION_TMP_STALE_SECONDS if tmp_max_age_sec is None else max(0, int(tmp_max_age_sec))
+        active_sid = exclude_session_id if exclude_session_id is not None else get_active_session_id()
+        now = time.time()
+        session_threshold = now - (eff_ttl * 86400)
+        tmp_threshold = now - eff_tmp_age
+
+        deleted_count = 0
+        freed_bytes = 0
+
+        for p in list(target_dir.iterdir()):
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+
+            if p.suffix == ".tmp":
+                if st.st_mtime < tmp_threshold:
+                    try:
+                        p.unlink()
+                        deleted_count += 1
+                        freed_bytes += st.st_size
+                    except OSError as e:
+                        log.warning("刪除過期會話暫存檔失敗: %s: %s", p, e)
+            elif p.suffix == ".json":
+                if active_sid and p.stem == active_sid:
+                    continue
+                eff_ts = _extract_session_timestamp(p, st.st_mtime)
+                if eff_ts < session_threshold:
+                    try:
+                        p.unlink()
+                        deleted_count += 1
+                        freed_bytes += st.st_size
+                    except OSError as e:
+                        log.warning("刪除過期歷史對話失敗: %s: %s", p, e)
+                        continue
+                    try:
+                        freed_bytes += delete_session_scratch(p.stem)
+                    except ValueError:
+                        pass
 
         return (deleted_count, freed_bytes)
 
@@ -881,6 +984,24 @@ class Housekeeper:
                 except OSError:
                     continue
 
+        if not self._is_custom_scratch or self._custom_sessions_dir is not None:
+            sess_dir = self.sessions_dir
+            if sess_dir.is_dir() and not sess_dir.is_symlink():
+                try:
+                    resolved_sess = sess_dir.resolve(strict=False)
+                except OSError:
+                    resolved_sess = sess_dir
+                if resolved_sess not in seen_dirs:
+                    seen_dirs.add(resolved_sess)
+                    for p in sess_dir.iterdir():
+                        if p.is_symlink() or not p.is_file() or p.suffix not in (".json", ".tmp"):
+                            continue
+                        try:
+                            total_bytes += p.stat().st_size
+                            file_count += 1
+                        except OSError:
+                            continue
+
         if not self._is_custom_scratch:
             db_dir = user_dir() / "db"
             if db_dir.is_dir():
@@ -911,6 +1032,11 @@ class Housekeeper:
             _CleanupStep("scratch_sandbox_tmp", self.clean_sandbox_tmp),
             _CleanupStep("logs", self.clean_logs),
             _CleanupStep("backups", self.clean_backups),
+            _CleanupStep(
+                "sessions",
+                self.clean_sessions,
+                enabled=(not self._is_custom_scratch or self._custom_sessions_dir is not None),
+            ),
             _CleanupStep("all_session_scratches", self.clean_all_session_scratches),
             _CleanupStep("all_workspaces", self.clean_all_workspaces),
             _CleanupStep("fallback_dirs", self._clean_fallback_dirs),
@@ -941,6 +1067,7 @@ class Housekeeper:
             self.mark_executed()
             remaining_files, remaining_bytes = self._collect_managed_stats()
             eff_ttl = self.ttl_days
+            eff_session_ttl = self.session_ttl_days
 
         res = {
             "status": "success",
@@ -952,6 +1079,7 @@ class Housekeeper:
             "remaining_mb": round(remaining_bytes / (1024 * 1024), 2),
             "ttl_days": eff_ttl,
             "log_ttl_days": eff_ttl * DEFAULT_HOUSEKEEPING_LOG_TTL_MULTIPLIER,
+            "session_ttl_days": eff_session_ttl,
         }
         if total_files > 0:
             log.info("Housekeeping 完成：清理 %d 個檔案，釋放 %.2f MB", total_files, res["freed_mb"])

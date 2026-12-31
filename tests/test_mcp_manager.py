@@ -957,3 +957,68 @@ def test_get_missing_required_args_respects_stripped_schema_and_falsy_values():
         == []
     )
     assert mgr.get_missing_required_args("mcp__demo__nonexistent", {}) == []
+
+
+def test_stdio_errlog_daily_naming_rotation_and_lock_resilience(tmp_path, monkeypatch):
+    """驗證 mcp_stdio 按日命名、超過門檻輪轉 .1~.N 及 Windows 鎖檔時安全略過不拋錯。"""
+    import time
+
+    from pocket_agent.extensions import mcp as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "log_dir", lambda: tmp_path)
+    today_str = time.strftime("%Y-%m-%d")
+    expected_path = tmp_path / f"mcp_stdio_{today_str}.log"
+
+    mgr = MCPManager()
+    fh, close_fn = mgr._open_stdio_errlog_handle()
+    try:
+        fh.write("hello stdio\n")
+        fh.flush()
+    finally:
+        if close_fn is not None:
+            asyncio.run(close_fn())
+    assert expected_path.is_file()
+    assert "hello stdio" in expected_path.read_text(encoding="utf-8")
+
+    # 測試超過上限時輪轉 .1 / .2 並丟棄超出 backup_count 之舊備份
+    rot_path = tmp_path / "rotate_demo.log"
+    rot_path.write_text("current-12345", encoding="utf-8")
+    (tmp_path / "rotate_demo.log.1").write_text("old-1", encoding="utf-8")
+    (tmp_path / "rotate_demo.log.2").write_text("old-2", encoding="utf-8")
+    assert mcp_mod._rotate_log_file_if_needed(rot_path, max_bytes=5, backup_count=2) is True
+    assert not rot_path.exists()
+    assert (tmp_path / "rotate_demo.log.1").read_text(encoding="utf-8") == "current-12345"
+    assert (tmp_path / "rotate_demo.log.2").read_text(encoding="utf-8") == "old-1"
+
+    # 模擬 Windows 鎖檔 PermissionError -> 安全回傳 False 不中斷
+    rot_path.write_text("locked-content", encoding="utf-8")
+    with patch.object(Path, "replace", side_effect=PermissionError("locked")):
+        assert mcp_mod._rotate_log_file_if_needed(rot_path, max_bytes=5, backup_count=2) is False
+    assert rot_path.exists()
+
+
+def test_resolve_stdio_params_uses_log_dir_and_preserves_explicit_log_file(tmp_path, monkeypatch):
+    """驗證預設改傳 POCKET_AGENT_LOG_DIR 而非寫死 agent.log，並保留顯式 POCKET_AGENT_LOG_FILE。"""
+    from pocket_agent.extensions import mcp as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "log_dir", lambda: tmp_path)
+    monkeypatch.delenv("POCKET_AGENT_LOG_FILE", raising=False)
+    mgr = MCPManager()
+
+    params_default = mgr._resolve_stdio_params({"command": "python", "args": ["dummy.py"]})
+    assert params_default.env is not None
+    assert params_default.env.get("POCKET_AGENT_LOG_DIR") == str(tmp_path)
+    assert "POCKET_AGENT_LOG_FILE" not in params_default.env
+
+    custom_file = str(tmp_path / "custom_audit.log")
+    params_spec = mgr._resolve_stdio_params(
+        {"command": "python", "args": ["dummy.py"], "env": {"POCKET_AGENT_LOG_FILE": custom_file}}
+    )
+    assert params_spec.env is not None
+    assert params_spec.env.get("POCKET_AGENT_LOG_FILE") == custom_file
+
+    env_file = str(tmp_path / "parent_env_audit.log")
+    monkeypatch.setenv("POCKET_AGENT_LOG_FILE", env_file)
+    params_env = mgr._resolve_stdio_params({"command": "python", "args": ["dummy.py"]})
+    assert params_env.env is not None
+    assert params_env.env.get("POCKET_AGENT_LOG_FILE") == env_file

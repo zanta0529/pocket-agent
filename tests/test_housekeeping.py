@@ -112,27 +112,27 @@ def test_housekeeper_clean_scratch_outputs_max_files(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("protected_name", "expired_name", "use_today_content"),
+    ("protected_template", "expired_name"),
     [
-        ("agent.log", "agent.log.1", False),
-        ("DAILY_TODAY", "agent.2020-01-01.log", True),
+        ("agent_{today}.log", "agent.log"),
+        ("agent_{today}.log.1", "agent.log.1"),
+        ("mcp_stdio_{today}.log", "mcp_stdio.log"),
+        ("mcp_stdio_{today}.log.1", "mcp_stdio_2020-01-01.log"),
+        ("mcp_audit_{today}.log", "mcp_audit_2020-01-01.log"),
+        ("mcp_audit_{today}.log.1", "agent_2020-01-01.log"),
     ],
 )
-def test_housekeeper_clean_logs_preserves_protected_logs(
-    tmp_path, protected_name: str, expired_name: str, use_today_content: bool
-):
+def test_housekeeper_clean_logs_preserves_protected_logs(tmp_path, protected_template: str, expired_name: str):
     log_dir = tmp_path / "logs"
     log_dir.mkdir(parents=True)
 
     twenty_days_ago = time.time() - (20 * 86400)
-    if protected_name == "DAILY_TODAY":
-        today_str = time.strftime("%Y-%m-%d")
-        protected_name = f"agent.{today_str}.log"
+    today_str = time.strftime("%Y-%m-%d")
+    protected_name = protected_template.format(today=today_str)
 
     protected_log = log_dir / protected_name
     protected_log.write_text("protected", encoding="utf-8")
-    if not use_today_content:
-        os.utime(protected_log, (twenty_days_ago, twenty_days_ago))
+    os.utime(protected_log, (twenty_days_ago, twenty_days_ago))
 
     old_rotated = log_dir / expired_name
     old_rotated.write_text("old rotated", encoding="utf-8")
@@ -166,6 +166,12 @@ def test_housekeeper_env_config_parsing(tmp_path, monkeypatch):
     assert hk.max_files == 1
     monkeypatch.setenv("POCKET_AGENT_HOUSEKEEPING_MAX_SIZE_MB", "0")
     assert hk.max_size_mb == 1
+    monkeypatch.setenv("POCKET_AGENT_HOUSEKEEPING_SESSION_TTL_DAYS", "not_a_number")
+    assert hk.session_ttl_days == 30
+    monkeypatch.setenv("POCKET_AGENT_HOUSEKEEPING_SESSION_TTL_DAYS", "0")
+    assert hk.session_ttl_days == 1
+    monkeypatch.setenv("POCKET_AGENT_HOUSEKEEPING_SESSION_TTL_DAYS", "45")
+    assert hk.session_ttl_days == 45
 
 
 def test_housekeeper_clean_scratch_clipboard_and_checkpoints(tmp_path):
@@ -254,6 +260,7 @@ def test_cli_clean_command_output():
             "remaining_mb": 0.12,
             "ttl_days": 7,
             "log_ttl_days": 14,
+            "session_ttl_days": 30,
         },
     ):
         asyncio.run(handler.dispatch("/clean"))
@@ -262,7 +269,7 @@ def test_cli_clean_command_output():
     assert len(messages) == 2
     assert "保留 3 個未過期或受保護檔案" in messages[0]
     assert "0.12 MB" in messages[0]
-    assert "暫存 7 天／日誌 14 天" in messages[0]
+    assert "暫存 7 天／日誌 14 天／對話 30 天" in messages[0]
     assert "/prune" in messages[1]
 
 
@@ -469,6 +476,7 @@ def test_housekeeper_pipeline_and_scratch_spec_consistency(tmp_path, monkeypatch
     )
     custom_steps = {step.name: step for step in custom_hk._build_cleanup_pipeline()}
     assert custom_steps["search_index"].enabled is False
+    assert custom_steps["sessions"].enabled is False
     for spec in _SCRATCH_TARGET_SPECS:
         assert f"scratch_{spec.key}" in custom_steps
         assert custom_steps[f"scratch_{spec.key}"].enabled is True
@@ -476,6 +484,7 @@ def test_housekeeper_pipeline_and_scratch_spec_consistency(tmp_path, monkeypatch
     default_hk = Housekeeper(cwd=tmp_path, timestamp_file=tmp_path / "ts_default")
     default_steps = {step.name: step for step in default_hk._build_cleanup_pipeline()}
     assert default_steps["search_index"].enabled is True
+    assert default_steps["sessions"].enabled is True
     assert default_steps["scratch_sandbox_tmp"].enabled is True
 
 
@@ -564,3 +573,74 @@ def test_housekeeper_cleans_stale_sandbox_tmp_and_preserves_active_runs(tmp_path
     assert (cleaned_sys, freed_sys) == (1, 30)
     assert not sys_stale.exists()
     assert sys_active_file.is_file()
+
+
+def test_housekeeper_clean_sessions_ttl_active_guard_and_tmp(tmp_path, monkeypatch):
+    """驗證 clean_sessions 無總筆數保留下限、保護作用中會話、同步清除 scratch 與清理逾時 .tmp。"""
+    from pocket_agent.system.paths import session_scope
+
+    fake_user = tmp_path / "user"
+    sess_dir = fake_user / "sessions"
+    sess_dir.mkdir(parents=True)
+    monkeypatch.setattr("pocket_agent.system.housekeeping.user_dir", lambda: fake_user)
+    monkeypatch.setattr("pocket_agent.system.paths.user_dir", lambda: fake_user)
+
+    now = time.time()
+    forty_days_ago = now - (40 * 86400)
+    two_hours_ago = now - 7200
+
+    # 1. 合法但超過 30 天的歷史對話（總數 < 20 仍應刪除，含對應 scratch）
+    old_valid = sess_dir / "old-valid.json"
+    old_valid.write_text(
+        json.dumps({"payload": json.dumps({"id": "old-valid", "updated_at": forty_days_ago})}),
+        encoding="utf-8",
+    )
+    old_scratch = fake_user / "scratch" / "old-valid"
+    old_scratch.mkdir(parents=True)
+    (old_scratch / "notes.md").write_text("stale scratch", encoding="utf-8")
+
+    # 2. 合法且未滿 30 天的近期對話（應保留）
+    recent_valid = sess_dir / "recent-valid.json"
+    recent_valid.write_text(
+        json.dumps({"payload": json.dumps({"id": "recent-valid", "updated_at": now - (5 * 86400)})}),
+        encoding="utf-8",
+    )
+
+    # 3. 作用中會話（即使超過 30 天亦應保護）
+    active_old = sess_dir / "active-old.json"
+    active_old.write_text(
+        json.dumps({"payload": json.dumps({"id": "active-old", "updated_at": forty_days_ago})}),
+        encoding="utf-8",
+    )
+
+    # 4. 毀損／未簽章且 mtime 超過 30 天的孤兒 .json（應刪除）
+    corrupt_old = sess_dir / "corrupt-old.json"
+    corrupt_old.write_text("{broken json", encoding="utf-8")
+    os.utime(corrupt_old, (forty_days_ago, forty_days_ago))
+
+    # 5. 逾時與新鮮 .tmp 殘留檔
+    stale_tmp = sess_dir / "old-valid-abc.tmp"
+    stale_tmp.write_text("stale tmp", encoding="utf-8")
+    os.utime(stale_tmp, (two_hours_ago, two_hours_ago))
+    fresh_tmp = sess_dir / "recent-xyz.tmp"
+    fresh_tmp.write_text("fresh tmp", encoding="utf-8")
+
+    hk = Housekeeper(
+        target_log_dir=tmp_path / "logs",
+        target_scratch_dir=tmp_path / "scratch",
+        target_sessions_dir=sess_dir,
+        cwd=tmp_path,
+        timestamp_file=tmp_path / "ts",
+    )
+    with session_scope("active-old"):
+        cleaned, freed = hk.clean_sessions(ttl_days=30)
+
+    assert cleaned == 3
+    assert freed > 0
+    assert not old_valid.exists()
+    assert not old_scratch.exists()
+    assert not corrupt_old.exists()
+    assert not stale_tmp.exists()
+    assert recent_valid.exists()
+    assert active_old.exists()
+    assert fresh_tmp.exists()
