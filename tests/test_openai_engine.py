@@ -1010,3 +1010,67 @@ def test_openai_ws_send_error_does_not_fallback_to_http_or_auto_retry():
             await client.close()
 
     asyncio.run(_run())
+
+
+def test_openai_codex_ws_fallback_shared_across_engines_on_same_client():
+    """共用同一 AsyncOpenAI client 的 Planner／Executor 引擎應共享 WebSocket 降級狀態，不影響其他 client。"""
+    from openai import AsyncOpenAI
+
+    from pocket_agent.engines.codex_ws import CodexWebSocketHandshakeError
+
+    async def _run():
+        shared_client = AsyncOpenAI(
+            api_key="eyJ.fake.jwt",
+            base_url="https://chatgpt.com/backend-api/codex",
+            default_headers={"originator": "pocket-agent", "chatgpt-account-id": "acc_1"},
+        )
+        other_client = AsyncOpenAI(
+            api_key="eyJ.fake.jwt",
+            base_url="https://chatgpt.com/backend-api/codex",
+            default_headers={"originator": "pocket-agent", "chatgpt-account-id": "acc_2"},
+        )
+        try:
+            planner_eng = OpenAIResponsesEngine(
+                client=shared_client,
+                model="gpt-6.3-astra",
+                provider=PROVIDER_OPENAI,
+            )
+            executor_eng = OpenAIResponsesEngine(
+                client=shared_client,
+                model="gpt-6.2-sol",
+                provider=PROVIDER_OPENAI,
+            )
+            other_eng = OpenAIResponsesEngine(
+                client=other_client,
+                model="gpt-6.3-astra",
+                provider=PROVIDER_OPENAI,
+            )
+
+            http_stream = _ResponsesFakeStream(
+                [
+                    SimpleNamespace(type="response.output_text.delta", delta="HTTP"),
+                    SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None)),
+                ]
+            )
+            with (
+                patch("pocket_agent.engines.openai_engine.is_codex_websocket_enabled", return_value=True),
+                patch(
+                    "pocket_agent.engines.openai_engine.open_codex_ws_stream",
+                    new=AsyncMock(side_effect=CodexWebSocketHandshakeError("HTTP 403", status_code=403)),
+                ) as mock_ws_fail,
+                patch.object(shared_client.responses, "create", new=AsyncMock(return_value=http_stream)) as mock_http,
+            ):
+                _ = [ev async for ev in planner_eng.stream_chat([], "sys", [], None)]
+                assert planner_eng._ws_fallback_to_http is True
+                assert executor_eng._should_use_codex_websocket() is False
+                assert other_eng._should_use_codex_websocket() is True
+
+                _ = [ev async for ev in executor_eng.stream_chat([], "sys", [], None)]
+
+            assert mock_ws_fail.await_count == 1
+            assert mock_http.await_count == 2
+        finally:
+            await shared_client.close()
+            await other_client.close()
+
+    asyncio.run(_run())

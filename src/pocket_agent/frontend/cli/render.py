@@ -127,11 +127,13 @@ class TimedStatus:
         heading: str = "",
     ) -> None:
         from rich.live import Live
+        from rich.spinner import Spinner
 
         self.console = console
         self.status_text = status_text
         self._heading: str = plain(heading).strip()
         self._started_at: float = monotonic()
+        self._spinner = Spinner("dots")
         self._live = Live(
             None,
             get_renderable=self._build_renderable,
@@ -160,9 +162,8 @@ class TimedStatus:
         return Text.assemble((clip(base, max_base), "default"), (timer_suffix, "dim"))
 
     def _build_renderable(self) -> Any:
-        from rich.spinner import Spinner
-
-        return Spinner("dots", text=self.build_text())
+        self._spinner.update(text=self.build_text())
+        return self._spinner
 
     def start(self) -> None:
         self._live.start()
@@ -198,11 +199,13 @@ class PlanStepStatus:
         total: int | None = None,
     ) -> None:
         from rich.live import Live
+        from rich.spinner import Spinner
 
         self.console = console
         self.status_text = status_text
         self._heading: str = ""
         self._started_at: float = monotonic()
+        self._spinner = Spinner("dots")
         self._steps: list[dict[str, Any]] = [dict(s) for s in steps]
         self.completed = completed
         self.total = total if total is not None else len(self._steps)
@@ -217,7 +220,6 @@ class PlanStepStatus:
 
     def _build_renderable(self) -> Any:
         from rich.console import Group
-        from rich.spinner import Spinner
 
         from pocket_agent.system.i18n import t
 
@@ -243,7 +245,8 @@ class PlanStepStatus:
         else:
             max_header = max(20, term_w - 4 - cell_len(timer_suffix))
             header_text = Text.assemble((clip(header_msg, max_header), "default"), (timer_suffix, "dim"))
-        items: list[Any] = [Spinner("dots", text=header_text)]
+        self._spinner.update(text=header_text)
+        items: list[Any] = [self._spinner]
         visible = self._steps[:AUTO_ROUTE_MAX_DISPLAY_STEPS]
         for idx, step in enumerate(visible):
             status = str(step.get("status") or "pending").strip().lower()
@@ -1477,6 +1480,7 @@ class CliRenderer:
 
     def _start_phase_status(self, message: str) -> None:
         """依目前是否存在交棒步驟清單啟動對應之 Live Spinner（Status 或 PlanStepStatus）。"""
+        self._stop_status()
         if not self.console.is_terminal:
             return
         if self._plan_steps:
