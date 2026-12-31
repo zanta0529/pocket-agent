@@ -6,6 +6,7 @@ import logging
 import sys
 import time
 from logging.handlers import RotatingFileHandler
+from typing import Any
 
 from pocket_agent.system.config import config
 from pocket_agent.system.constants import LOG_BACKUP_COUNT, LOG_FILE_MAX_BYTES
@@ -48,10 +49,33 @@ class ConsoleFormatter(logging.Formatter):
 
             lines = formatted.splitlines()
             body = "\n".join(f"{color_code}│ {icon} {line}{reset_code}" for line in lines)
+            # 若目前 sys.stderr 已被 Rich.Live 導向 FileProxy，Live 會自動在區塊上方新行印出，無須前置換行
+            if getattr(sys.stderr, "rich_proxied_file", None) is not None:
+                return body
             # 在前置補上換行，確保日誌不與即時 Spinner (如「⠸ 思考中…」) 擠在同一行
             return f"\n{body}"
         finally:
             record.exc_info, record.exc_text, record.stack_info = exc_info, exc_text, stack_info
+
+
+class DynamicStderrHandler(logging.StreamHandler):
+    """動態解析目前 sys.stderr 的終端機日誌處理器，確保自動跟隨 Rich.Live 的 FileProxy。"""
+
+    def __init__(self) -> None:
+        logging.Handler.__init__(self)
+
+    @property
+    def stream(self) -> Any:
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, _value: Any) -> None:
+        pass
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self.stream is None:
+            return
+        super().emit(record)
 
 
 def setup_logging() -> None:
@@ -74,7 +98,7 @@ def setup_logging() -> None:
     handlers: list[logging.Handler] = [file_handler]
 
     if sys.stderr is not None:
-        console_handler = logging.StreamHandler()
+        console_handler = DynamicStderrHandler()
         console_handler.setFormatter(ConsoleFormatter(LOG_FORMAT))
         handlers.append(console_handler)
 

@@ -707,9 +707,22 @@ class OpenAIResponsesEngine(BaseEngine):
             kwargs["timeout"] = req_timeout
         return kwargs
 
+    def _is_ws_fallback_active(self) -> bool:
+        """檢查目前引擎或共用 client 是否已因握手失敗降級為 HTTP SSE。"""
+        return self._ws_fallback_to_http is True or getattr(self.client, "_codex_ws_fallback_to_http", False) is True
+
+    def _mark_ws_fallback_to_http(self) -> None:
+        """標記本引擎與共用 client 已降級為 HTTP SSE，避免 Auto-Route 交棒後重複嘗試握手。"""
+        self._ws_fallback_to_http = True
+        if self.client is not None:
+            try:
+                setattr(self.client, "_codex_ws_fallback_to_http", True)
+            except AttributeError, TypeError:
+                pass
+
     def _should_use_codex_websocket(self) -> bool:
         """僅對啟用開關的真實 OpenAI SDK Codex OAuth (chatgpt.com) 連線啟用 WebSocket 傳輸。"""
-        if not self.supports_codex_websocket or self._ws_fallback_to_http:
+        if not self.supports_codex_websocket or self._is_ws_fallback_active():
             return False
         if not is_codex_websocket_enabled():
             return False
@@ -890,7 +903,7 @@ class OpenAIResponsesEngine(BaseEngine):
                         body=parsed_body,
                         response=resp_obj,
                     ) from ws_err
-                self._ws_fallback_to_http = True
+                self._mark_ws_fallback_to_http()
                 log.warning("Codex WebSocket 握手失敗，自動降級為 HTTP SSE 連線：%s", ws_err)
 
         return await self.client.responses.create(**request_kwargs)

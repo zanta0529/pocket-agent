@@ -1032,3 +1032,84 @@ def test_tool_done_web_limit_blocked_renders_without_tool_start(loc: str, expect
     assert "read_url_content" in out
     assert "https://example.com/report" in out
     assert expected_suffix in out
+
+
+def test_dynamic_stderr_handler_routes_through_live_file_proxy(monkeypatch):
+    """DynamicStderrHandler 應動態跟隨 sys.stderr 至 Rich.Live 的 FileProxy，且不遺失 WARNING 或多補前置換行。"""
+    import logging
+    import sys
+
+    from pocket_agent.frontend.cli.render import PlanStepStatus
+    from pocket_agent.system.logging_setup import LOG_FORMAT, ConsoleFormatter, DynamicStderrHandler
+
+    stream = StringIO()
+    console = Console(file=stream, force_terminal=True, color_system="truecolor", width=100)
+    original_stderr = sys.stderr
+
+    handler = DynamicStderrHandler()
+    formatter = ConsoleFormatter(LOG_FORMAT)
+    handler.setFormatter(formatter)
+
+    # 非 Live 狀態下，ConsoleFormatter 維持前置換行
+    record = logging.LogRecord("pocket-agent", logging.WARNING, __file__, 1, "retry warning", (), None)
+    assert handler.stream is original_stderr
+    assert formatter.format(record).startswith("\n")
+
+    steps = [
+        {"index": 1, "title": "Step 1", "status": "pending"},
+        {"index": 2, "title": "Step 2", "status": "pending"},
+    ]
+    status = PlanStepStatus("執行中", steps, console, completed=0, total=2)
+    status.start()
+    try:
+        assert handler.stream is sys.stderr
+        assert getattr(handler.stream, "rich_proxied_file", None) is not None
+        assert not formatter.format(record).startswith("\n")
+
+        handler.emit(record)
+        assert "retry warning" in stream.getvalue()
+    finally:
+        status.stop()
+
+    assert handler.stream is original_stderr
+
+
+def test_timed_and_plan_step_status_reuse_spinner_and_advance_frames():
+    """TimedStatus 與 PlanStepStatus 應複用單一 Spinner 實例，使動畫幀隨時間推進。"""
+    from pocket_agent.frontend.cli.render import PlanStepStatus, TimedStatus
+
+    console = Console(file=StringIO(), force_terminal=False, no_color=True, width=100)
+
+    timed = TimedStatus("思考中…", console)
+    sp1 = timed._build_renderable()
+    sp2 = timed._build_renderable()
+    assert sp1 is sp2
+    frame_a = sp1.render(0.0).plain.split()[0]
+    frame_b = sp1.render(0.25).plain.split()[0]
+    assert frame_a != frame_b
+
+    steps = [{"index": 1, "title": "Edit README", "status": "in_progress"}]
+    plan_status = PlanStepStatus("執行中", steps, console, completed=0, total=1)
+    grp1 = plan_status._build_renderable()
+    grp2 = plan_status._build_renderable()
+    p_sp1 = grp1.renderables[0]
+    p_sp2 = grp2.renderables[0]
+    assert p_sp1 is p_sp2
+    p_frame_a = p_sp1.render(0.0).plain.split()[0]
+    p_frame_b = p_sp1.render(0.25).plain.split()[0]
+    assert p_frame_a != p_frame_b
+
+
+def test_start_phase_status_stops_existing_active_status():
+    """_start_phase_status 啟動新 Live 狀態前應先停止既有的 _active_status。"""
+    from unittest.mock import Mock
+
+    _, renderer = _make_renderer(force_terminal=True)
+    old_status = Mock()
+    renderer._active_status = old_status
+    renderer._start_phase_status("執行中")
+    try:
+        old_status.stop.assert_called_once()
+        assert renderer._active_status is not old_status
+    finally:
+        renderer._stop_status()

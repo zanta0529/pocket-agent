@@ -822,9 +822,10 @@ class CliFrontend(FrontendStrategy):
 
         _lvl = config.get("system.log_level", "WARNING").upper()
         if _lvl == "WARNING":
-            for h in logging.getLogger("pocket-agent").handlers:
-                if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
-                    h.setLevel(logging.WARNING)
+            for target_logger in (logging.getLogger(), logging.getLogger("pocket-agent")):
+                for h in target_logger.handlers:
+                    if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
+                        h.setLevel(logging.WARNING)
 
         # F1.5 / F2：由核心統一載入全域規範 (instructions.md) 與工作區規範 (AGENTS.md)
         from pocket_agent.core.instructions import load_system_instructions
