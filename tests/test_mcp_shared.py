@@ -161,6 +161,30 @@ def test_audit_logger_writes_sanitized_single_line_record(monkeypatch, tmp_path)
     assert "target=user_host_evil_line" in entry
 
 
+def test_audit_logger_daily_path_and_rotation(monkeypatch, tmp_path):
+    import time
+
+    from mcp_servers._shared.audit import get_audit_log_path
+
+    monkeypatch.delenv("POCKET_AGENT_LOG_FILE", raising=False)
+    monkeypatch.setenv("POCKET_AGENT_LOG_DIR", str(tmp_path))
+
+    today_str = time.strftime("%Y-%m-%d")
+    expected_path = (tmp_path / f"mcp_audit_{today_str}.log").resolve()
+    assert get_audit_log_path() == expected_path
+
+    logger = AuditLogger("rot-mcp", max_bytes=40, backup_count=3)
+    for idx in range(5):
+        logger.log("rot_tool", f"cmd_{idx}", status="OK")
+
+    assert expected_path.is_file()
+    assert (tmp_path / f"mcp_audit_{today_str}.log.1").is_file()
+    assert (tmp_path / f"mcp_audit_{today_str}.log.2").is_file()
+    assert (tmp_path / f"mcp_audit_{today_str}.log.3").is_file()
+    assert not (tmp_path / f"mcp_audit_{today_str}.log.4").exists()
+    assert "cmd_4" in expected_path.read_text(encoding="utf-8")
+
+
 def test_credential_cache_ttl_and_target_clear():
     clock = _FakeClock()
     cache = CredentialCache(ttl_seconds=60.0, clock=clock)

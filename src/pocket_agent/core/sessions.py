@@ -13,6 +13,7 @@ from pathlib import Path
 from pocket_agent.core.instructions import extract_goal_display_text
 from pocket_agent.system import paths
 from pocket_agent.system.constants import (
+    DEFAULT_SESSION_TMP_STALE_SECONDS,
     SESSION_HMAC_KEYRING_NAME,
     SESSION_SIG_VERSION_CURRENT,
     SESSION_SIG_VERSION_LEGACY,
@@ -418,15 +419,100 @@ def _session_total_size(session_id: str) -> int:
     return _session_file_size(session_id) + paths.get_session_scratch_size(session_id)
 
 
+def _list_orphan_session_files(
+    *,
+    exclude_session_id: str | None = None,
+    tmp_max_age_sec: int = DEFAULT_SESSION_TMP_STALE_SECONDS,
+) -> list[dict]:
+    """列出 sessions/ 下無法載入的異常/未簽章/毀損 .json 與逾時 .tmp 殘留檔。
+
+    安全保護：當檔案為 sig_version == v2 且目前無法取得 v2 金鑰（如 JWE 未解鎖）時，
+    絕不將其視為毀損或孤兒檔。
+    """
+    sessions_dir = _sessions_dir()
+    if sessions_dir.is_symlink() or not sessions_dir.is_dir():
+        return []
+
+    now = time.time()
+    tmp_threshold = now - max(0, tmp_max_age_sec)
+    orphans: list[dict] = []
+
+    for f in sessions_dir.iterdir():
+        if f.is_symlink() or not f.is_file():
+            continue
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+
+        if f.suffix == ".tmp":
+            if st.st_mtime < tmp_threshold:
+                orphans.append(
+                    {
+                        "id": f.name,
+                        "filename": f.name,
+                        "title": f.name,
+                        "updated_at": st.st_mtime,
+                        "size_bytes": st.st_size,
+                        "is_orphan": True,
+                        "orphan_kind": "tmp",
+                    }
+                )
+        elif f.suffix == ".json":
+            if exclude_session_id and f.stem == exclude_session_id:
+                continue
+            is_valid = False
+            is_locked_v2 = False
+            try:
+                raw_data = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(raw_data, dict):
+                    if (
+                        raw_data.get("sig_version") == SESSION_SIG_VERSION_CURRENT
+                        and _get_v2_hmac_key(create_if_missing=False) is None
+                    ):
+                        is_locked_v2 = True
+                    elif "signature" in raw_data and "payload" in raw_data:
+                        if _verify_payload_signature(
+                            raw_data["payload"],
+                            raw_data["signature"],
+                            sig_version=raw_data.get("sig_version"),
+                        ):
+                            d = json.loads(raw_data["payload"])
+                            if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"] == f.stem:
+                                is_valid = True
+            except Exception:
+                pass
+            if is_valid or is_locked_v2:
+                continue
+            sz = st.st_size
+            try:
+                sz += paths.get_session_scratch_size(f.stem)
+            except ValueError:
+                pass
+            orphans.append(
+                {
+                    "id": f.name,
+                    "filename": f.name,
+                    "title": f.name,
+                    "updated_at": st.st_mtime,
+                    "size_bytes": sz,
+                    "is_orphan": True,
+                    "orphan_kind": "json",
+                }
+            )
+
+    return sorted(orphans, key=lambda m: m["updated_at"], reverse=True)
+
+
 def find_prunable_sessions(
     *,
     days: int | None = None,
     keep: int | None = None,
     exclude_session_id: str | None = None,
 ) -> tuple[list[dict], int, int]:
-    """依天數或保留筆數找出可清理的歷史對話，永遠排除指定進行中之對話。
+    """依天數或保留筆數找出可清理的歷史對話與殘留孤兒檔，永遠排除指定進行中之對話。
 
-    回傳 (候選清單[{id, title, updated_at, size_bytes}], 對話總數, 對話總位元組數)。
+    回傳 (候選清單[{id, title, updated_at, size_bytes, ...}], 對話總數, 對話總位元組數)。
     """
     if days is None and keep is None:
         raise ValueError("必須指定 days 或 keep 其中一項條件。")
@@ -436,13 +522,15 @@ def find_prunable_sessions(
         raise ValueError("keep 不得為負數。")
 
     all_sessions = list_sessions()
-    total_count = len(all_sessions)
+    orphan_files = _list_orphan_session_files(exclude_session_id=exclude_session_id)
+    total_count = len(all_sessions) + len(orphan_files)
     total_bytes = 0
     enriched: list[dict] = []
     for s in all_sessions:
         sz = _session_total_size(s["id"])
         total_bytes += sz
         enriched.append({**s, "size_bytes": sz})
+    total_bytes += sum(item.get("size_bytes", 0) for item in orphan_files)
 
     candidates: list[dict] = []
     if days is not None:
@@ -451,6 +539,9 @@ def find_prunable_sessions(
             if exclude_session_id and item["id"] == exclude_session_id:
                 continue
             if item.get("updated_at", 0) < cutoff:
+                candidates.append(item)
+        for item in orphan_files:
+            if item.get("orphan_kind") == "tmp" or item.get("updated_at", 0) < cutoff:
                 candidates.append(item)
     elif keep is not None:
         kept = 0
@@ -461,15 +552,42 @@ def find_prunable_sessions(
                 kept += 1
             else:
                 candidates.append(item)
+        candidates.extend(orphan_files)
 
     return candidates, total_count, total_bytes
 
 
 def prune_sessions(session_ids: list[str], exclude_session_id: str | None = None) -> tuple[int, int]:
-    """刪除指定的歷史對話清單（跳過進行中對話），回傳 (已刪除數, 釋放位元組數)。"""
+    """刪除指定的歷史對話或孤兒殘留檔清單（跳過進行中對話），回傳 (已刪除數, 釋放位元組數)。"""
     deleted = 0
     freed = 0
     for sid in session_ids:
+        if sid.endswith(".json") or sid.endswith(".tmp"):
+            if Path(sid).name != sid or Path(sid).is_absolute():
+                continue
+            sessions_dir = _sessions_dir()
+            try:
+                sessions_root = sessions_dir.resolve()
+                raw_target = sessions_dir / sid
+                if raw_target.is_symlink() or not raw_target.is_file():
+                    continue
+                target = raw_target.resolve()
+                if target.parent != sessions_root:
+                    continue
+                if exclude_session_id and target.stem == exclude_session_id:
+                    continue
+                sz = target.stat().st_size
+                target.unlink()
+            except OSError, ValueError:
+                continue
+            if target.suffix == ".json":
+                try:
+                    sz += paths.delete_session_scratch(target.stem)
+                except ValueError:
+                    pass
+            deleted += 1
+            freed += sz
+            continue
         if exclude_session_id and sid == exclude_session_id:
             continue
         sz = _session_total_size(sid)

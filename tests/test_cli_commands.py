@@ -830,3 +830,71 @@ def test_thought_command_empty_single_multi_and_clear(tmp_path, monkeypatch):
     state.last_turn_thoughts = [("Planner", "Stale thought")]
     asyncio.run(handler_multi.dispatch("/new"))
     assert state.last_turn_thoughts == []
+
+
+def test_prune_handles_orphan_sessions_and_protects_locked_v2(tmp_path, monkeypatch):
+    """/prune 應找出並清理過期未簽章/毀損 .json 與逾時 .tmp，但絕不誤刪金鑰鎖定中之 v2 會話。"""
+    import json
+    import os
+    import time
+
+    from pocket_agent.core import sessions as sess_mod
+    from pocket_agent.system.constants import SESSION_SIG_VERSION_CURRENT
+
+    fake_sessions_dir = tmp_path / "sessions"
+    fake_sessions_dir.mkdir(parents=True)
+    monkeypatch.setattr(sess_mod, "SESSIONS_DIR", fake_sessions_dir)
+    monkeypatch.setattr(sess_mod, "_get_v2_hmac_key", lambda *, create_if_missing=False: None)
+    sess_mod._reset_hmac_key_cache()
+
+    now = time.time()
+    forty_days_ago = now - (40 * 86400)
+    two_hours_ago = now - 7200
+
+    # 1. 目前作用中會話
+    sess_mod.save_session("cur-sess", [{"role": "user", "content": "current"}], title="目前對話")
+
+    # 2. 未簽章／毀損且 mtime 超過 30 天的孤兒 .json
+    corrupt_file = fake_sessions_dir / "corrupt-orphan.json"
+    corrupt_file.write_text("{not valid json", encoding="utf-8")
+    os.utime(corrupt_file, (forty_days_ago, forty_days_ago))
+
+    # 3. 逾時 .tmp 與新鮮 .tmp
+    stale_tmp = fake_sessions_dir / "cur-sess-stale.tmp"
+    stale_tmp.write_text("stale tmp", encoding="utf-8")
+    os.utime(stale_tmp, (two_hours_ago, two_hours_ago))
+    fresh_tmp = fake_sessions_dir / "cur-sess-fresh.tmp"
+    fresh_tmp.write_text("fresh tmp", encoding="utf-8")
+
+    # 4. sig_version == 2 且目前無法取得 v2 金鑰的會話（即使 mtime 很舊亦不可視為毀損刪除）
+    locked_v2 = fake_sessions_dir / "locked-v2.json"
+    locked_v2.write_text(
+        json.dumps(
+            {
+                "sig_version": SESSION_SIG_VERSION_CURRENT,
+                "signature": "deadbeef",
+                "payload": json.dumps({"id": "locked-v2", "title": "鎖定中", "updated_at": forty_days_ago}),
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.utime(locked_v2, (forty_days_ago, forty_days_ago))
+
+    # 先確認 --keep 20 也會將孤兒檔列為候選，但排除鎖定中之 v2 與新鮮 .tmp
+    keep_candidates, _, _ = sess_mod.find_prunable_sessions(keep=20, exclude_session_id="cur-sess")
+    keep_ids = {c["id"] for c in keep_candidates}
+    assert keep_ids == {"corrupt-orphan.json", "cur-sess-stale.tmp"}
+
+    state = CliState("openai", "model")
+    state.session_id = "cur-sess"
+    renderer = Mock()
+    reader = SimpleNamespace(choose=AsyncMock(return_value="確認刪除"))
+    handler = CommandHandler(Mock(), state, reader, renderer, [])
+
+    asyncio.run(handler.dispatch("/prune 30"))
+    assert not corrupt_file.exists()
+    assert not stale_tmp.exists()
+    assert fresh_tmp.exists()
+    assert locked_v2.exists()
+    assert sess_mod._path("cur-sess").exists()
+    assert "已清理 2 筆歷史對話" in renderer.message.call_args.args[0]

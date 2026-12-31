@@ -295,7 +295,11 @@ async def _run_prune_flow(ctx: CommandContext, args: str) -> None:
     )
     for item in candidates[:5]:
         dt = time.strftime("%Y-%m-%d %H:%M", time.localtime(item.get("updated_at", 0)))
-        ctx.renderer.message(f"  • [{dt}] {item.get('title', t('cli.session_untitled'))}", "dim")
+        if item.get("is_orphan"):
+            display_title = t("session_cmd.prune_orphan_item", name=item.get("filename") or item.get("id", ""))
+        else:
+            display_title = item.get("title", t("cli.session_untitled"))
+        ctx.renderer.message(f"  • [{dt}] {display_title}", "dim")
     if len(candidates) > 5:
         ctx.renderer.message(t("session_cmd.prune_more", count=len(candidates) - 5), "dim")
 

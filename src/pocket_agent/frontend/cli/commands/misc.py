@@ -175,6 +175,7 @@ class CleanCommand(CliCommand):
         rem_mb = res.get("remaining_mb", 0.0)
         ttl_days = res.get("ttl_days", default_housekeeper.ttl_days)
         log_ttl_days = res.get("log_ttl_days", ttl_days * 2)
+        session_ttl_days = res.get("session_ttl_days", default_housekeeper.session_ttl_days)
 
         if files > 0:
             ctx.renderer.message(t("misc_cmd.clean_freed", files=files, mb=mb), "green")
@@ -186,12 +187,13 @@ class CleanCommand(CliCommand):
                     rem_mb=rem_mb,
                     ttl=ttl_days,
                     log_ttl=log_ttl_days,
+                    session_ttl=session_ttl_days,
                 ),
                 "green",
             )
         else:
             ctx.renderer.message(
-                t("misc_cmd.clean_ok_empty", ttl=ttl_days, log_ttl=log_ttl_days),
+                t("misc_cmd.clean_ok_empty", ttl=ttl_days, log_ttl=log_ttl_days, session_ttl=session_ttl_days),
                 "green",
             )
         ctx.renderer.message(t("misc_cmd.clean_tip"), "dim")
